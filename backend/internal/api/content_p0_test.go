@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -105,15 +106,20 @@ func TestManualSubscriptionDrainsConditionalBatch(t *testing.T) {
 	defer cleanup()
 	var uid, fid int
 	db.QueryRow(`INSERT INTO users(username,password_hash) VALUES('manual-batch','x') RETURNING id`).Scan(&uid)
+	var moved atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("If-None-Match") == `"batch"` {
+		host, etag := "example.org", `"batch"`
+		if moved.Load() {
+			host, etag = "new.example.org", `"moved"`
+		}
+		if r.Header.Get("If-None-Match") == etag {
 			w.WriteHeader(304)
 			return
 		}
-		w.Header().Set("ETag", `"batch"`)
+		w.Header().Set("ETag", etag)
 		fmt.Fprint(w, `<rss version="2.0"><channel><title>Batch</title><link>https://example.org</link><description>Batch</description>`)
 		for i := 0; i < 13; i++ {
-			fmt.Fprintf(w, `<item><title>Article</title><link>https://example.org/%d</link><description>Body</description></item>`, i)
+			fmt.Fprintf(w, `<item><title>Article</title><link>https://%s/%d</link><guid isPermaLink="false">issue%d</guid><description>Body</description></item>`, host, i, i)
 		}
 		fmt.Fprint(w, `</channel></rss>`)
 	}))
@@ -137,5 +143,14 @@ func TestManualSubscriptionDrainsConditionalBatch(t *testing.T) {
 	db.QueryRow(`SELECT count(*) FROM articles WHERE feed_id=$1`, fid).Scan(&count)
 	if count != 13 {
 		t.Fatalf("manual batch=%d want13", count)
+	}
+	moved.Store(true)
+	response := httptest.NewRecorder()
+	r.ServeHTTP(response, httptest.NewRequest("POST", fmt.Sprintf("/feeds/%d/fetch", fid), nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"new_articles":0`) {
+		t.Fatalf("moved items were not deduplicated: %d %s", response.Code, response.Body.String())
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM articles WHERE feed_id=$1 AND url LIKE 'https://example.org/%'`, fid).Scan(&count); err != nil || count != 13 {
+		t.Fatalf("original items after link change=%d, err=%v, want 13", count, err)
 	}
 }

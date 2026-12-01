@@ -89,3 +89,54 @@ func TestBestBlogsNewsletterHTTPExtractionRetainsResolvedLinks(t *testing.T) {
 		t.Fatalf("recommendations = %d, want 2", count)
 	}
 }
+
+func TestDujianWeeklyExtractsEntireIllustratedIssue(t *testing.T) {
+	file, err := os.Open("testdata/dujian-weekly.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	result, err := NewContentFetcher().FetchContentWithMetadataFromReaderURL(file, "https://dujian.net/columns/ai-featured-weekly/issues/2026-W45")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# 把工作交出去", "![本期封面](https://dujian.net/covers/45.jpg)", "本期导语",
+		"## 整期图文", "### 第一节", "第一段。\n\n第二段含有**重点**。", "条目一\n", "条目二",
+		"![正文图片](https://dujian.net/images/full.jpg)",
+		"### [第一篇推荐](https://dujian.net/content/one)", "### [第二篇推荐](https://dujian.net/content/two)",
+		"![第二篇配图](https://dujian.net/images/second.jpg)",
+	} {
+		if !strings.Contains(result.Content, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"在新标签页打开", "查看往期", "本期播客", "已到本期末尾", "登录后订阅"} {
+		if strings.Contains(result.Content, unwanted) {
+			t.Errorf("included page chrome %q", unwanted)
+		}
+	}
+}
+
+func TestDujianWeeklyResolvesRelativeImagesAfterRedirect(t *testing.T) {
+	html, err := os.ReadFile("testdata/dujian-weekly.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html = []byte(strings.ReplaceAll(string(html), `src="/covers/`, `src="covers/`))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/newsletter/issue120" {
+			http.Redirect(w, r, "/weekly/issue45", http.StatusFound)
+			return
+		}
+		_, _ = w.Write(html)
+	}))
+	defer server.Close()
+	got, status, err := extractArticleSource(t.Context(), server.URL+"/newsletter/issue120", server.Client())
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("status=%d error=%v", status, err)
+	}
+	if want := server.URL + "/weekly/covers/45.jpg"; !strings.Contains(got.Content, want) {
+		t.Errorf("missing cover resolved against redirect destination %q", want)
+	}
+}

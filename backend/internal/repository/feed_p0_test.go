@@ -70,7 +70,7 @@ func TestSubscriptionDuplicateKeepsTransactionUsable(t *testing.T) {
 	defer tx.Rollback()
 	r := (&ArticleRepository{db: tx})
 	for i := 0; i < 2; i++ {
-		created, err := r.CreateSubscriptionArticle(&model.Article{FeedID: fid, Title: "test", URL: "https://example.org/article", Content: "body"})
+		created, err := r.CreateSubscriptionArticle(&model.Article{FeedID: fid, Title: "test", URL: "https://example.org/article", Content: "body"}, "")
 		if err != nil || created != (i == 0) {
 			t.Fatalf("insert %d created=%t err=%v", i, created, err)
 		}

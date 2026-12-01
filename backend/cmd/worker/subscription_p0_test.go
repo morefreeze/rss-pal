@@ -217,3 +217,45 @@ func TestSubscriptionDoesNotAcknowledgeFailedIngestion(t *testing.T) {
 		t.Fatalf("stored=%d want1", n)
 	}
 }
+
+func TestSubscriptionWorkerKeepsArticleWhenGUIDLinkChanges(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	oldBudgets := workerBudgets
+	workerBudgets = nil
+	defer func() { workerBudgets = oldBudgets }()
+
+	var moved atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		host := "old.example.org"
+		if moved.Load() {
+			host = "new.example.org"
+		}
+		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Weekly</title><link>https://example.org</link><description>Feed</description>
+			<item><title>Issue 42</title><link>https://%s/issue42</link><guid isPermaLink="false">issue42</guid><description>Body</description></item>
+			</channel></rss>`, host)
+	}))
+	defer server.Close()
+	feeds := repository.NewFeedRepository(db)
+	articles := repository.NewArticleRepository(db)
+	feed := model.Feed{URL: server.URL, FeedType: "podcast", FetchIntervalMin: 60}
+	if err := feeds.Create(&feed); err != nil {
+		t.Fatal(err)
+	}
+	fetcher := rss.NewFetcher("")
+	for range 2 {
+		if _, err := db.Exec(`UPDATE feeds SET next_attempt_at=NOW()-interval '1 second' WHERE id=$1`, feed.ID); err != nil {
+			t.Fatal(err)
+		}
+		processFeed(t.Context(), feeds, articles, fetcher, nil, nil, feed)
+		moved.Store(true)
+	}
+	var count int
+	var articleURL string
+	if err := db.QueryRow(`SELECT count(*), COALESCE(min(url),'') FROM articles WHERE feed_id=$1`, feed.ID).Scan(&count, &articleURL); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || articleURL != "https://old.example.org/issue42" {
+		t.Fatalf("stored=%d url=%q, want the original article", count, articleURL)
+	}
+}

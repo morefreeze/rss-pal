@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -526,16 +527,16 @@ func (r *ArticleRepository) GetByIDWithFeedType(id, userID int) (*model.Article,
 }
 
 func (r *ArticleRepository) Create(article *model.Article) error {
-	_, err := r.createArticle(article, false)
+	_, err := r.createArticle(article, false, "")
 	return err
 }
 
-func (r *ArticleRepository) CreateSubscriptionArticle(article *model.Article) (bool, error) {
-	return r.createArticle(article, true)
+func (r *ArticleRepository) CreateSubscriptionArticle(article *model.Article, guid string) (bool, error) {
+	return r.createArticle(article, true, guid)
 }
 
-func (r *ArticleRepository) createArticle(article *model.Article, ignoreDuplicate bool) (bool, error) {
-	query := `INSERT INTO articles (feed_id, title, url, content, published_at, word_count, reading_minutes, media_url, media_type, media_duration_seconds, parent_article_id, processing_state, prerank_score, editor_note, is_clip, kind) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, fetched_at`
+func (r *ArticleRepository) createArticle(article *model.Article, ignoreDuplicate bool, guid string) (bool, error) {
+	query := `INSERT INTO articles (feed_id, title, url, content, published_at, word_count, reading_minutes, media_url, media_type, media_duration_seconds, parent_article_id, processing_state, prerank_score, editor_note, is_clip, kind, subscription_item_key) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id, fetched_at`
 	if ignoreDuplicate {
 		query = strings.Replace(query, " RETURNING", " ON CONFLICT DO NOTHING RETURNING", 1)
 	}
@@ -558,7 +559,7 @@ func (r *ArticleRepository) createArticle(article *model.Article, ignoreDuplicat
 	if kind == "" {
 		kind = "article"
 	}
-	err := r.db.QueryRow(query, article.FeedID, article.Title, article.URL, article.Content, article.PublishedAt, article.WordCount, article.ReadingMinutes, mediaURL, mediaType, mediaDuration, parentArticleID, state, prerankScore, article.EditorNote, article.IsClip, kind).Scan(&article.ID, &article.FetchedAt)
+	err := r.db.QueryRow(query, article.FeedID, article.Title, article.URL, article.Content, article.PublishedAt, article.WordCount, article.ReadingMinutes, mediaURL, mediaType, mediaDuration, parentArticleID, state, prerankScore, article.EditorNote, article.IsClip, kind, subscriptionItemKey(guid)).Scan(&article.ID, &article.FetchedAt)
 	if ignoreDuplicate && err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -619,6 +620,47 @@ func (r *ArticleRepository) Exists(feedID int, url string) (bool, error) {
 	var exists bool
 	err := r.db.QueryRow(query, feedID, url).Scan(&exists)
 	return exists, err
+}
+
+// SubscriptionArticleURL finds the stored URL for a feed item. Prefer the
+// stable ID so a URL change doesn't reprocess an already known article.
+func (r *ArticleRepository) SubscriptionArticleURL(feedID int, articleURL, guid string) (string, error) {
+	var storedURL string
+	err := r.db.QueryRow(`
+		SELECT url FROM articles
+		WHERE feed_id = $1 AND (url = $2 OR subscription_item_key = $3)
+		ORDER BY (subscription_item_key = $3) DESC NULLS LAST
+		LIMIT 1`, feedID, articleURL, subscriptionItemKey(guid)).Scan(&storedURL)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return storedURL, err
+}
+
+// RememberSubscriptionGUID learns the identity when a pre-upgrade article's
+// URL still appears in its feed. The unique index arbitrates concurrent claims.
+func (r *ArticleRepository) RememberSubscriptionGUID(feedID int, articleURL, guid string) error {
+	key := subscriptionItemKey(guid)
+	if key == nil {
+		return nil
+	}
+	_, err := r.db.Exec(`
+		UPDATE articles SET subscription_item_key = $3
+		WHERE feed_id = $1 AND url = $2 AND subscription_item_key IS NULL
+		  AND parent_article_id IS NULL AND NOT is_clip
+		  AND NOT EXISTS (
+			SELECT 1 FROM articles WHERE feed_id = $1 AND subscription_item_key = $3
+		  )`, feedID, articleURL, key)
+	return err
+}
+
+func subscriptionItemKey(guid string) any {
+	guid = strings.TrimSpace(guid)
+	if guid == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(guid))
+	return sum[:]
 }
 
 // FindByOwnerAndURL returns the article matching exactURL within any feed

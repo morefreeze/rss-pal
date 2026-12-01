@@ -286,7 +286,7 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 				PublishedAt: publishedTime(item.PublishedParsed, item.UpdatedParsed),
 			}
 			article.WordCount, article.ReadingMinutes = rss.ComputeMetrics(content)
-			if created, err := articleRepo.CreateSubscriptionArticle(article); err != nil {
+			if created, err := articleRepo.CreateSubscriptionArticle(article, ""); err != nil {
 				c.JSON(500, gin.H{"error": "文章入库失败"})
 				return
 			} else if created {
@@ -335,16 +335,23 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 			continue
 		}
 
-		exists, err := articleRepo.Exists(feed.ID, item.Link)
+		storedURL, err := articleRepo.SubscriptionArticleURL(feed.ID, item.Link, item.GUID)
 		if err != nil {
 			c.JSON(500, gin.H{"error": "无法检查文章入库状态"})
 			return
+		}
+		if storedURL != "" && storedURL != item.Link {
+			continue
 		}
 		mediaInfo := rss.ExtractVideoMedia(item.Link)
 		if mediaInfo == nil {
 			mediaInfo = rss.ExtractMedia(item)
 		}
-		if exists {
+		if storedURL != "" {
+			if err := articleRepo.RememberSubscriptionGUID(feed.ID, item.Link, item.GUID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "无法记录订阅条目标识"})
+				return
+			}
 			content, enriched := rss.BuildItemContent(item.Description, item.Content, item.Link)
 			if enriched {
 				wordCount, readingMinutes := rss.ComputeMetrics(content)
@@ -399,7 +406,7 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 			article.MediaDurationSeconds = mediaInfo.Duration
 		}
 
-		if created, err := articleRepo.CreateSubscriptionArticle(article); err != nil {
+		if created, err := articleRepo.CreateSubscriptionArticle(article, item.GUID); err != nil {
 			c.JSON(500, gin.H{"error": "文章入库失败"})
 			return
 		} else if created {

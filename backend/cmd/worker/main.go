@@ -599,16 +599,24 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 		if item.Link == "" {
 			continue
 		}
-		exists, existsErr := articleRepo.Exists(feed.ID, item.Link)
+		storedURL, existsErr := articleRepo.SubscriptionArticleURL(feed.ID, item.Link, item.GUID)
 		if existsErr != nil {
 			storageFailed.Store(true)
 			break
+		}
+		if storedURL != "" && storedURL != item.Link {
+			continue
 		}
 		mediaInfo := rss.ExtractVideoMedia(item.Link)
 		if mediaInfo == nil {
 			mediaInfo = rss.ExtractMedia(item)
 		}
-		if exists {
+		if storedURL != "" {
+			if err := articleRepo.RememberSubscriptionGUID(feed.ID, item.Link, item.GUID); err != nil {
+				storageFailed.Store(true)
+				log.Printf("Failed to remember subscription item identity for feed %d: %v", feed.ID, err)
+				break
+			}
 			content, enriched := rss.BuildItemContent(item.Description, item.Content, item.Link)
 			if enriched {
 				wordCount, readingMinutes := rss.ComputeMetrics(content)
@@ -678,7 +686,7 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 				}
 			}
 
-			if created, err := articleRepo.CreateSubscriptionArticle(article); err != nil {
+			if created, err := articleRepo.CreateSubscriptionArticle(article, item.GUID); err != nil {
 				storageFailed.Store(true)
 				log.Printf("Failed to create article: %v", err)
 			} else if created {
@@ -761,7 +769,7 @@ func processHTMLFeed(ctx context.Context, feedRepo *repository.FeedRepository, a
 				PublishedAt: pubAt,
 			}
 			article.WordCount, article.ReadingMinutes = rss.ComputeMetrics(content)
-			if created, err := articleRepo.CreateSubscriptionArticle(article); err != nil {
+			if created, err := articleRepo.CreateSubscriptionArticle(article, ""); err != nil {
 				storageFailed.Store(true)
 				log.Printf("Failed to create HTML article: %v", err)
 			} else if created {

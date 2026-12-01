@@ -107,13 +107,22 @@ var articleContentSelectors = []string{
 // before content-root selection. Top-level document/article containers are
 // protected because some publishers attach misleading classes to them.
 func RemoveArticleChrome(doc *goquery.Document) {
-	doc.Find(articleChromeSelector).Not("html, body, head, main, article").Remove()
+	chrome := doc.Find(articleChromeSelector).Not("html, body, head, main, article")
+	if dujianWeeklyMain(doc) != nil {
+		chrome = chrome.Not("header.cp-masthead")
+	}
+	chrome.Remove()
 }
 
 // SelectArticleContent returns the first conventional content root whose
 // Markdown clears minChars. If none clears the threshold, the longest
 // candidate is returned so callers retain the existing paragraph fallback.
 func SelectArticleContent(doc *goquery.Document, minChars int) (*goquery.Selection, string) {
+	if selection := dujianWeeklyContent(doc); selection != nil {
+		if markdown := ExtractMarkdown(selection); len(markdown) > minChars {
+			return selection, markdown
+		}
+	}
 	if selection := bestBlogsNewsletterContent(doc); selection != nil {
 		if markdown := ExtractMarkdown(selection); len(markdown) > minChars {
 			return selection, markdown
@@ -317,6 +326,9 @@ func fetchArticleDocumentWithClient(ctx context.Context, pageURL string, client 
 		return nil, resp.StatusCode, nil
 	}
 	doc, err := goquery.NewDocumentFromReader(resp.Body)
+	if doc != nil && resp.Request != nil {
+		doc.Url = resp.Request.URL
+	}
 	return doc, resp.StatusCode, err
 }
 
@@ -349,7 +361,11 @@ func extractArticleSource(ctx context.Context, url string, client *http.Client) 
 	StripAvatars(doc)
 	PromoteLazyImages(doc)
 	RemovePresentationImagePlaceholders(doc)
-	ResolveURLs(doc, url)
+	baseURL := url
+	if doc.Url != nil {
+		baseURL = doc.Url.String()
+	}
+	ResolveURLs(doc, baseURL)
 
 	_, content := SelectArticleContent(doc, 200)
 
