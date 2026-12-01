@@ -41,6 +41,10 @@ var mdConverter = htmltomd.NewConverter(
 // fallback is exercised before an article gets flagged for endless re-fetching.
 const jinaFallbackMinChars = 300
 
+// ArticleExtractionVersion identifies cached full-page extractions.
+// Version 0 rows predate the article-root and lazy-image fixes.
+const ArticleExtractionVersion = 1
+
 const (
 	defaultJinaReaderBaseURL = "https://r.jina.ai/"
 	jinaReaderBodyLimit      = 200_000
@@ -76,6 +80,7 @@ const articleChromeSelector = `script:not([type^="math/tex"]), style, nav, heade
 var articleContentSelectors = []string{
 	"#js_content",
 	".user-html",
+	".wp-theme-onenav .panel-body.single",
 	"article",
 	"[role='main']",
 	"main",
@@ -102,6 +107,8 @@ var articleContentSelectors = []string{
 	"#main",
 	"body",
 }
+
+const articleBodySelector = ".post-content, .article-content, .article-body, .entry-content, .post-body, [itemprop='articleBody']"
 
 // RemoveArticleChrome removes common navigation and promotional containers
 // before content-root selection. Top-level document/article containers are
@@ -132,6 +139,11 @@ func SelectArticleContent(doc *goquery.Document, minChars int) (*goquery.Selecti
 	var bestMarkdown string
 	for _, selector := range articleContentSelectors {
 		nodes := doc.Find(selector)
+		if selector == "article" {
+			if main := doc.Find("main, [role='main']").First(); main.Length() > 0 {
+				nodes = articlesWithinMain(main)
+			}
+		}
 		if nodes.Length() == 0 {
 			continue
 		}
@@ -146,6 +158,25 @@ func SelectArticleContent(doc *goquery.Document, minChars int) (*goquery.Selecti
 		}
 	}
 	return best, bestMarkdown
+}
+
+func articlesWithinMain(main *goquery.Selection) *goquery.Selection {
+	if main.Is("article") {
+		return main
+	}
+	articles := main.Find("article").FilterFunction(func(_ int, candidate *goquery.Selection) bool {
+		return candidate.ParentsUntilSelection(main).Filter("article").Length() == 0
+	})
+	if articles.Length() <= 1 {
+		return articles
+	}
+	// An article can be a recommendation card or one of several sections.
+	// A uniquely marked article body wins. Otherwise read the whole main landmark.
+	marked := articles.Filter(articleBodySelector).AddSelection(articles.Has(articleBodySelector))
+	if marked.Length() == 1 {
+		return marked
+	}
+	return articles.Slice(0, 0)
 }
 
 func NewContentFetcher() *ContentFetcher {
@@ -746,7 +777,7 @@ var lazySrcsetAttrs = []string{
 }
 
 // PromoteLazyImages promotes lazy-load attributes (data-src, etc.) into src
-// when src is missing, empty, or a placeholder (data: URI / 1px gif). Mutates
+// when src is missing, empty, or a recognized placeholder. Mutates
 // doc in place. Called before markdown extraction so lazy-loaded images on
 // WeChat/Medium/Substack pages don't disappear from the captured content.
 func PromoteLazyImages(doc *goquery.Document) {
@@ -825,15 +856,24 @@ func ResolveURLs(doc *goquery.Document, baseURL string) {
 
 func srcNeedsPromotion(src string) bool {
 	src = strings.TrimSpace(src)
-	if src == "" {
-		return true
-	}
 	// data: URIs in src are usually 1×1 transparent placeholders left by
 	// lazy-load libraries; treat them as missing so a real data-src wins.
-	if strings.HasPrefix(src, "data:") {
+	if src == "" || strings.HasPrefix(src, "data:") {
 		return true
 	}
-	return false
+	parsed, err := url.Parse(src)
+	if err != nil {
+		return false
+	}
+	imagePath := strings.ToLower(parsed.Path)
+	switch path.Base(imagePath) {
+	case "loading.svg":
+		return true
+	case "t.png", "t1.svg":
+		return strings.HasSuffix(path.Dir(imagePath), "/onenav/assets/images")
+	default:
+		return false
+	}
 }
 
 // AbsolutizeURLs rewrites relative href/src attributes within selection to

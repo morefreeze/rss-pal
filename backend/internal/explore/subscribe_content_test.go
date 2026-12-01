@@ -23,7 +23,7 @@ func TestSubscribeCopiesFetchedOriginalAndPreservesBetterExistingBody(t *testing
 		t.Fatal(err)
 	}
 	full := strings.Repeat("完整正文 ", 500)
-	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token) VALUES($1,'https://full-copy.example/post',$2,'fetched','test')`, aid, full); err != nil {
+	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token,extraction_version) VALUES($1,'https://full-copy.example/post',$2,'fetched','test',$3)`, aid, full, rss.ArticleExtractionVersion); err != nil {
 		t.Fatal(err)
 	}
 	service := NewSubscribeService(db).WithContentCache(db)
@@ -66,8 +66,16 @@ func TestSubscribeCopiesFetchedOriginalAndPreservesBetterExistingBody(t *testing
 	}
 }
 
-func TestSubscribeIgnoresMismatchedFailedAndShorterCachedContent(t *testing.T) {
-	for _, tc := range []struct{ name, url, state, body string }{{"changed URL", "https://old.example/post", "fetched", strings.Repeat("old", 100)}, {"failed", "https://cache-test.example/post", "failed", strings.Repeat("bad", 100)}, {"shorter", "https://cache-test.example/post", "fetched", "tiny"}} {
+func TestSubscribeIgnoresUnusableCachedContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, url, state, body string
+		version                int
+	}{
+		{"changed URL", "https://old.example/post", "fetched", strings.Repeat("old", 100), rss.ArticleExtractionVersion},
+		{"failed", "https://cache-test.example/post", "failed", strings.Repeat("bad", 100), rss.ArticleExtractionVersion},
+		{"shorter", "https://cache-test.example/post", "fetched", "tiny", rss.ArticleExtractionVersion},
+		{"legacy extractor", "https://cache-test.example/post", "fetched", strings.Repeat("related card", 100), 0},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, cleanup := testdb.New(t)
 			defer cleanup()
@@ -78,7 +86,7 @@ func TestSubscribeIgnoresMismatchedFailedAndShorterCachedContent(t *testing.T) {
 			if err := db.QueryRow(`INSERT INTO explore_articles(source_id,url,normalized_url,title,content,fetched_at) VALUES($1,'https://cache-test.example/post','https://cache-test.example/post','Post','complete RSS body',$2) RETURNING id`, sid, now).Scan(&aid); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token) VALUES($1,$2,$3,$4,'t')`, aid, tc.url, tc.body, tc.state); err != nil {
+			if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token,extraction_version) VALUES($1,$2,$3,$4,'t',$5)`, aid, tc.url, tc.body, tc.state, tc.version); err != nil {
 				t.Fatal(err)
 			}
 			got, err := NewSubscribeService(db).WithContentCache(db).SubscribeOne(uid, sid)
@@ -107,7 +115,7 @@ func TestSubscribeOriginalCacheKeepsRequestRLSAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	full := strings.Repeat("original body ", 50)
-	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token) VALUES($1,'https://rls-copy.example/post',$2,'fetched','t')`, aid, full); err != nil {
+	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token,extraction_version) VALUES($1,'https://rls-copy.example/post',$2,'fetched','t',$3)`, aid, full, rss.ArticleExtractionVersion); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := app.Begin()

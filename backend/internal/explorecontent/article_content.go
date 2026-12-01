@@ -8,13 +8,14 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"github.com/bytedance/rss-pal/internal/httpx"
-	"github.com/bytedance/rss-pal/internal/repository"
-	"github.com/bytedance/rss-pal/internal/rss"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bytedance/rss-pal/internal/httpx"
+	"github.com/bytedance/rss-pal/internal/repository"
+	"github.com/bytedance/rss-pal/internal/rss"
 )
 
 type ArticleContentService struct {
@@ -36,7 +37,7 @@ func (s *ArticleContentService) Overlay(ctx context.Context, d *repository.Explo
 	d.ContentRetryAt = nil
 	var body, status, message string
 	var expiry, retry sql.NullTime
-	err := s.db.QueryRowContext(ctx, `SELECT content,status,last_error,lease_expires_at,retry_at FROM explore_article_content WHERE article_id=$1 AND source_url=$2`, d.ID, d.URL).Scan(&body, &status, &message, &expiry, &retry)
+	err := s.db.QueryRowContext(ctx, `SELECT content,status,last_error,lease_expires_at,retry_at FROM explore_article_content WHERE article_id=$1 AND source_url=$2 AND extraction_version=$3`, d.ID, d.URL, rss.ArticleExtractionVersion).Scan(&body, &status, &message, &expiry, &retry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -71,13 +72,17 @@ func (s *ArticleContentService) Fetch(ctx context.Context, d *repository.Explore
 	var attempts int
 	var feedHash string
 	var currentFeed sql.NullString
-	err := s.db.QueryRowContext(ctx, `INSERT INTO explore_article_content(article_id,source_url,status,lease_token,lease_expires_at)
- SELECT id,url,'fetching',$3,clock_timestamp()+INTERVAL '60 seconds' FROM explore_articles WHERE id=$1 AND url=$2
+	err := s.db.QueryRowContext(ctx, `INSERT INTO explore_article_content AS cache(article_id,source_url,status,lease_token,lease_expires_at,extraction_version)
+ SELECT id,url,'fetching',$3,clock_timestamp()+INTERVAL '60 seconds',$4 FROM explore_articles WHERE id=$1 AND url=$2
  ON CONFLICT(article_id) DO UPDATE SET source_url=EXCLUDED.source_url,status='fetching',lease_token=EXCLUDED.lease_token,lease_expires_at=EXCLUDED.lease_expires_at,last_error='',retry_at=NULL,
- content=CASE WHEN explore_article_content.source_url=EXCLUDED.source_url THEN explore_article_content.content ELSE '' END,
- attempts=CASE WHEN explore_article_content.source_url=EXCLUDED.source_url THEN explore_article_content.attempts+1 ELSE 1 END
- WHERE explore_article_content.source_url<>EXCLUDED.source_url OR (explore_article_content.status='fetching' AND explore_article_content.lease_expires_at<=clock_timestamp()) OR (explore_article_content.status='failed' AND explore_article_content.retry_at<=clock_timestamp()) OR (explore_article_content.status='fetched' AND char_length(explore_article_content.content)<(SELECT char_length(COALESCE(content,'')) FROM explore_articles WHERE id=$1))
- RETURNING attempts,(SELECT md5(COALESCE(content,'')) FROM explore_articles WHERE id=$1),(SELECT content FROM explore_articles WHERE id=$1)`, d.ID, d.URL, token).Scan(&attempts, &feedHash, &currentFeed)
+ extraction_version=EXCLUDED.extraction_version,
+ content=CASE WHEN (cache.source_url,cache.extraction_version)=(EXCLUDED.source_url,EXCLUDED.extraction_version) THEN cache.content ELSE '' END,
+ attempts=CASE WHEN (cache.source_url,cache.extraction_version)=(EXCLUDED.source_url,EXCLUDED.extraction_version) THEN cache.attempts+1 ELSE 1 END
+ WHERE (cache.source_url,cache.extraction_version)<>(EXCLUDED.source_url,EXCLUDED.extraction_version)
+ OR (cache.status='fetching' AND cache.lease_expires_at<=clock_timestamp())
+ OR (cache.status='failed' AND cache.retry_at<=clock_timestamp())
+ OR (cache.status='fetched' AND char_length(cache.content)<(SELECT char_length(COALESCE(content,'')) FROM explore_articles WHERE id=$1))
+ RETURNING attempts,(SELECT md5(COALESCE(content,'')) FROM explore_articles WHERE id=$1),(SELECT content FROM explore_articles WHERE id=$1)`, d.ID, d.URL, token, rss.ArticleExtractionVersion).Scan(&attempts, &feedHash, &currentFeed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.Overlay(ctx, d)
 	}

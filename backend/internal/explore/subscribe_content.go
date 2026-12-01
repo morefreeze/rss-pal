@@ -1,6 +1,9 @@
 package explore
 
-import "github.com/lib/pq"
+import (
+	"github.com/bytedance/rss-pal/internal/rss"
+	"github.com/lib/pq"
+)
 
 // WithContentCache supplies an admin cache reader. It is used only after source
 // authorization and target ownership checks; request RLS stays enabled.
@@ -22,7 +25,7 @@ func loadCopiedOriginals(db Querier, candidates []exploreArticleCopyCandidate) (
 	for _, c := range candidates {
 		ids = append(ids, c.id)
 	}
-	rows, err := db.Query(`SELECT article_id,source_url,content FROM explore_article_content WHERE article_id=ANY($1) AND status='fetched'`, pq.Array(ids))
+	rows, err := db.Query(`SELECT article_id,source_url,content FROM explore_article_content WHERE article_id=ANY($1) AND status='fetched' AND extraction_version=$2`, pq.Array(ids), rss.ArticleExtractionVersion)
 	if err != nil {
 		return nil, err
 	}

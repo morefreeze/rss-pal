@@ -367,6 +367,11 @@ func TestPromoteLazyImages(t *testing.T) {
 			wantSrc: "https://example.com/real.png",
 		},
 		{
+			name:    "remote loading placeholder replaced by lazy URL",
+			html:    `<img src="/images/loading.svg?rev=2" data-original="/images/full.webp">`,
+			wantSrc: "/images/full.webp",
+		},
+		{
 			name:    "data-original used when data-src absent",
 			html:    `<img data-original="https://example.com/orig.png">`,
 			wantSrc: "https://example.com/orig.png",

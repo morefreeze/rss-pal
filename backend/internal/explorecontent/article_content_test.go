@@ -3,14 +3,16 @@ package explorecontent
 import (
 	"context"
 	"errors"
-	"github.com/bytedance/rss-pal/internal/repository"
-	"github.com/bytedance/rss-pal/internal/repository/testdb"
-	"github.com/bytedance/rss-pal/internal/taskbudget"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bytedance/rss-pal/internal/repository"
+	"github.com/bytedance/rss-pal/internal/repository/testdb"
+	"github.com/bytedance/rss-pal/internal/rss"
+	"github.com/bytedance/rss-pal/internal/taskbudget"
 )
 
 type contentTransport func(*http.Request) (*http.Response, error)
@@ -47,6 +49,44 @@ func TestArticleContentCache(t *testing.T) {
 	}
 	if calls != 1 || charges != 1 {
 		t.Fatalf("calls=%d charges=%d", calls, charges)
+	}
+}
+
+func TestLegacyArticleContentIsRefetchedAndReused(t *testing.T) {
+	db, done := testdb.New(t)
+	defer done()
+	var sid, id int
+	if err := db.QueryRow(`INSERT INTO recommended_feeds(url,title,normalized_url,category,language) VALUES ('https://8.8.8.8/feed','test','https://8.8.8.8/feed','test','en') RETURNING id`).Scan(&sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`INSERT INTO explore_articles(source_id,url,normalized_url,title,content,fetched_at) VALUES ($1,'https://8.8.8.8/page','https://8.8.8.8/page','test','intro',NOW()) RETURNING id`, sid).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token) VALUES ($1,'https://8.8.8.8/page','Related card with stale image','fetched','old')`, id); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	client := &http.Client{Transport: contentTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		page := `<article><p>` + strings.Repeat("Actual article paragraph. ", 10) + `</p><img src="/figure.png" alt="figure"></article>`
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(page)), Request: r}, nil
+	})}
+	service := NewArticleContentService(db, client)
+	intro := "intro"
+	detail := &repository.ExploreArticleDetail{ID: id, URL: "https://8.8.8.8/page", Content: &intro}
+	if err := service.Overlay(t.Context(), detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.ContentStatus != "feed" || *detail.Content != intro {
+		t.Errorf("served legacy extraction: status %s, body %q", detail.ContentStatus, *detail.Content)
+	}
+	for range 2 {
+		if err := service.Fetch(t.Context(), detail, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || detail.ContentStatus != "fetched" || !strings.Contains(*detail.Content, "![figure](https://8.8.8.8/figure.png)") {
+		t.Fatalf("calls %d, status %s, body %q", calls, detail.ContentStatus, *detail.Content)
 	}
 }
 
@@ -222,7 +262,7 @@ func TestCachedContentDoesNotHideGrownFeed(t *testing.T) {
 	if err := db.QueryRow(`INSERT INTO explore_articles(source_id,url,normalized_url,title,content,fetched_at) VALUES ($1,'https://8.8.8.8/page','https://8.8.8.8/page','test','intro',NOW()) RETURNING id`, sid).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token) VALUES ($1,'https://8.8.8.8/page','short cached body','fetched','old')`, id); err != nil {
+	if _, err := db.Exec(`INSERT INTO explore_article_content(article_id,source_url,content,status,lease_token,extraction_version) VALUES ($1,'https://8.8.8.8/page','short cached body','fetched','old',$2)`, id, rss.ArticleExtractionVersion); err != nil {
 		t.Fatal(err)
 	}
 	full := strings.Repeat("new longer feed body ", 100)
