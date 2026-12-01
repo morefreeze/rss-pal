@@ -88,7 +88,7 @@ export default function MobilePushSettings({ userID }: { userID: number }) {
       <h3 className="mb-2">新文章通知</h3>
       {supported ? (
         <>
-          <p className="text-sm mb-2">每 3 小时合并通知一次，有新增未读文章时才推送。支持数字角标的设备会显示总未读数。</p>
+          <p className="text-sm mb-2">北京时间每天 0、3、6、9、12、15、18、21 点汇总，有新增未读时推送一条，附上最新文章标题。支持数字角标的设备会显示总未读数。</p>
           {error && <p className="text-sm mb-2" role="alert">{error}</p>}
           {error && !device
             ? <button className="btn btn-sm" type="button" onClick={() => { setError(''); setReload(value => value + 1) }}>重试</button>

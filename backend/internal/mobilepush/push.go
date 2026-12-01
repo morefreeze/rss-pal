@@ -48,12 +48,20 @@ func ValidSubscription(s webpush.Subscription) bool {
 	return err == nil
 }
 
-func payload(recent, total int) ([]byte, error) {
+func payload(recent, total int, title string) ([]byte, error) {
+	body := fmt.Sprintf("新增 %d 篇，共 %d 篇未读", recent, total)
+	titleRunes := []rune(strings.Join(strings.Fields(title), " "))
+	if len(titleRunes) > 80 {
+		titleRunes = append(titleRunes[:80], '…')
+	}
+	if len(titleRunes) > 0 {
+		body += "\n" + string(titleRunes)
+	}
 	return json.Marshal(map[string]any{
 		"app_badge": total,
 		"notification": map[string]string{
 			"title":    "RSS Pal",
-			"body":     fmt.Sprintf("新增 %d 篇，共 %d 篇未读", recent, total),
+			"body":     body,
 			"navigate": "/articles",
 		},
 	})
@@ -75,11 +83,11 @@ func newSender(keys Keys) sender {
 	return sender{keys: keys, direct: direct, fcm: fcm}
 }
 
-func (s sender) send(ctx context.Context, subscription webpush.Subscription, recent, total int) (int, error) {
+func (s sender) send(ctx context.Context, subscription webpush.Subscription, recent, total int, title string) (int, error) {
 	if !ValidSubscription(subscription) {
 		return http.StatusGone, nil
 	}
-	message, err := payload(recent, total)
+	message, err := payload(recent, total, title)
 	if err != nil {
 		return 0, err
 	}
@@ -92,7 +100,7 @@ func (s sender) send(ctx context.Context, subscription webpush.Subscription, rec
 		VAPIDPublicKey:  s.keys.Public,
 		VAPIDPrivateKey: s.keys.Private,
 		HTTPClient:      client,
-		TTL:             3600,
+		TTL:             300,
 		Topic:           "rss-pal-unread",
 	})
 	if err != nil {

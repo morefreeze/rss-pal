@@ -36,7 +36,7 @@ func TestValidateEndpoint(t *testing.T) {
 }
 
 func TestPayloadUsesTotalUnread(t *testing.T) {
-	body, err := payload(2, 20)
+	body, err := payload(2, 20, "最新文章")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestPayloadUsesTotalUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	if message.Badge != 20 || !strings.Contains(message.Notification.Body, "新增 2 篇") ||
-		!strings.Contains(message.Notification.Body, "共 20 篇未读") || message.Notification.Navigate != "/articles" {
+		!strings.Contains(message.Notification.Body, "共 20 篇未读\n最新文章") || message.Notification.Navigate != "/articles" {
 		t.Fatalf("unexpected notification: %s", body)
 	}
 }
@@ -90,7 +90,7 @@ func TestChromeUsesConfiguredEgressAndAppleUsesDirect(t *testing.T) {
 			Endpoint: "https://" + host + "/sample-endpoint",
 			Keys:     webpush.Keys{Auth: encode(make([]byte, 16)), P256dh: encode(recipient.PublicKey().Bytes())},
 		}
-		if status, err := dispatch.send(context.Background(), sub, 1, 2); err != nil || status != http.StatusCreated {
+		if status, err := dispatch.send(context.Background(), sub, 1, 2, "最新文章"); err != nil || status != http.StatusCreated {
 			t.Fatalf("%s push status=%d err=%v", host, status, err)
 		}
 	}

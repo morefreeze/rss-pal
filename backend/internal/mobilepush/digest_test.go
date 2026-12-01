@@ -2,9 +2,11 @@ package mobilepush
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/bytedance/rss-pal/internal/repository"
@@ -29,6 +31,8 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 	if err := Enroll(ctx, db, 700, sub); err != nil {
 		t.Fatal(err)
 	}
+	slot := enrolledSlot(t, db, sub.Endpoint)
+	now := slot.Add(-time.Minute)
 	if err := Enroll(ctx, db, 701, sub); !errors.Is(err, ErrEndpointOwned) {
 		t.Fatalf("another account registered the device: %v", err)
 	}
@@ -36,7 +40,9 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 		(711,700,'new','https://example.org/711'),
 		(712,700,'read','https://example.org/712'),
 		(713,700,'hidden','https://example.org/713'),
-		(714,701,'other','https://example.org/714')`)
+		(714,701,'other','https://example.org/714'),
+		(716,700,'earlier fetch','https://example.org/716')`)
+	exec(`UPDATE articles SET fetched_at = fetched_at - INTERVAL '1 minute' WHERE id = 716`)
 	exec(`INSERT INTO reading_progress(user_id,article_id,is_completed) VALUES (700,712,true)`)
 	exec(`INSERT INTO hidden_articles(user_id,article_id) VALUES (700,713)`)
 	late, err := db.BeginTx(ctx, nil)
@@ -50,37 +56,41 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 
 	deliveries := 0
 	var send deliverDigest
-	send = func(_ context.Context, actual webpush.Subscription, recent, total int) (int, error) {
+	send = func(_ context.Context, actual webpush.Subscription, recent, total int, title string) (int, error) {
 		deliveries++
 		want, err := repository.NewArticleRepository(db).GetUnreadCount(700)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if actual.Endpoint != sub.Endpoint || recent != 1 || total != deliveries+1 || total != want {
-			t.Fatalf("delivery has recent=%d total=%d, want 1 recent and %d total", recent, total, want)
+		expectedRecent, expectedTitle := 2, "new"
+		if deliveries == 2 {
+			expectedRecent, expectedTitle = 1, "late"
 		}
-		if handled, err := processNext(ctx, db, send); err != nil || handled {
+		if actual.Endpoint != sub.Endpoint || recent != expectedRecent || total != deliveries+2 || total != want || title != expectedTitle {
+			t.Fatalf("delivery has recent=%d total=%d title=%q, want %d recent, %d total and %q", recent, total, title, expectedRecent, want, expectedTitle)
+		}
+		if handled, err := processNext(ctx, db, send, now); err != nil || handled {
 			t.Fatalf("locked device processed again: handled=%v err=%v", handled, err)
 		}
 		return http.StatusCreated, nil
 	}
 	check := func(want bool) {
 		t.Helper()
-		if handled, err := processNext(ctx, db, send); err != nil || handled != want {
+		if handled, err := processNext(ctx, db, send, now); err != nil || handled != want {
 			t.Fatalf("processed=%v err=%v want processed=%v", handled, err, want)
 		}
 	}
 
 	check(false)
-	exec(`UPDATE mobile_push_subscriptions SET due_at = NOW()`)
+	now = slot
 	check(true)
 	check(false)
 	if err := late.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	exec(`UPDATE mobile_push_subscriptions SET due_at = NOW()`)
+	now = slot.Add(3 * time.Hour)
 	check(true)
-	exec(`UPDATE mobile_push_subscriptions SET due_at = NOW()`)
+	now = slot.Add(6 * time.Hour)
 	check(true)
 	if deliveries != 2 {
 		t.Fatalf("sent %d digests; the late commit should send and the empty window should stay quiet", deliveries)
@@ -97,4 +107,67 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 	if active, err := Enrolled(ctx, db, 700, sub.Endpoint); err != nil || active {
 		t.Fatalf("device still active after opt-out: active=%v err=%v", active, err)
 	}
+}
+
+func TestDigestDoesNotRetryWithinWindowAfterFailure(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO users(id,username,password_hash) VALUES (700,'push-owner','x');
+		INSERT INTO feeds(id,owner_id,url) VALUES (700,700,'https://example.org/own')`); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://web.push.apple.com/retry"
+	if err := Enroll(ctx, db, 700, webpush.Subscription{Endpoint: endpoint}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO articles(id,feed_id,title,url) VALUES (710,700,'new','https://example.org/710')`); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	send := func(_ context.Context, _ webpush.Subscription, _, _ int, _ string) (int, error) {
+		calls++
+		return 0, errors.New("provider outcome unknown")
+	}
+	window := enrolledSlot(t, db, endpoint)
+	for _, at := range []time.Time{window, window.Add(time.Minute), window.Add(15 * time.Minute)} {
+		if _, err := processNext(ctx, db, send, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("sent %d times in one window", calls)
+	}
+	if _, err := processNext(ctx, db, send, window.Add(3*time.Hour+30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("backfilled a missed window outside its delivery period: %d sends", calls)
+	}
+	if _, err := processNext(ctx, db, send, window.Add(6*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("pending articles were not retried in the next available window: %d sends", calls)
+	}
+}
+
+func TestDigestWindowUsesBeijingTime(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 55, 0, 0, time.UTC)
+	want := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
+	if got := digestWindow(now); !got.Equal(want) {
+		t.Fatalf("window starts at %s, want %s", got, want)
+	}
+}
+
+func enrolledSlot(t *testing.T, db *sql.DB, endpoint string) time.Time {
+	t.Helper()
+	var due time.Time
+	if err := db.QueryRowContext(t.Context(), `SELECT due_at FROM mobile_push_subscriptions WHERE endpoint = $1`, endpoint).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if !due.Equal(digestWindow(due)) {
+		t.Fatalf("device scheduled outside a Beijing boundary: %s", due)
+	}
+	return due
 }
