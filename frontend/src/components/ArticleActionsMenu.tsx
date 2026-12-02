@@ -1,5 +1,6 @@
 import UiIcon from './UiIcon'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 interface Props {
   // Only action right now; kept as an array so future low-frequency actions
@@ -10,26 +11,77 @@ interface Props {
 export default function ArticleActionsMenu({ onDelete }: Props) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [position, setPosition] = useState<{ left: number; top: number; maxHeight?: number; maxWidth?: number }>({ left: 8, top: 8 })
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const updatePosition = () => {
+      if (!triggerRef.current || !menuRef.current) return
+      const anchor = triggerRef.current.getBoundingClientRect()
+      const viewport = window.visualViewport
+      const minLeft = (viewport?.offsetLeft ?? 0) + 8
+      const minTop = (viewport?.offsetTop ?? 0) + 8
+      const maxWidth = Math.max(0, (viewport?.width ?? window.innerWidth) - 16)
+      const maxHeight = Math.max(0, (viewport?.height ?? window.innerHeight) - 16)
+      // Apply the current limits before measuring, including when rotation
+      // or browser zoom lets a previously constrained menu grow again.
+      menuRef.current.style.maxWidth = `${maxWidth}px`
+      menuRef.current.style.maxHeight = `${maxHeight}px`
+      const panel = menuRef.current.getBoundingClientRect()
+      const width = Math.min(panel.width, maxWidth)
+      const height = Math.min(panel.height, maxHeight)
+      const maxTop = minTop + maxHeight - height
+      const below = anchor.bottom + 4
+      setPosition({
+        left: Math.max(minLeft, Math.min(anchor.right - width, minLeft + maxWidth - width)),
+        top: Math.max(minTop, Math.min(below <= maxTop ? below : anchor.top - height - 4, maxTop)),
+        maxWidth,
+        maxHeight,
+      })
+    }
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.visualViewport?.addEventListener('resize', updatePosition)
+    window.visualViewport?.addEventListener('scroll', updatePosition)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.visualViewport?.removeEventListener('resize', updatePosition)
+      window.visualViewport?.removeEventListener('scroll', updatePosition)
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
-    const onClick = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false)
+    menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
+    const onPointerDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setOpen(false)
+        triggerRef.current?.focus({ preventScroll: true })
+      }
     }
-    document.addEventListener('mousedown', onClick)
+    const onScroll = (e: Event) => {
+      if (!(e.target instanceof Node) || !menuRef.current?.contains(e.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKey)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
-      document.removeEventListener('mousedown', onClick)
+      document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKey)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [open])
 
   return (
     <div ref={rootRef} style={{ position: 'relative', display: 'inline-block' }}>
       <button
+        ref={triggerRef}
         type="button"
         className="secondary"
         onClick={() => setOpen(v => !v)}
@@ -41,19 +93,21 @@ export default function ArticleActionsMenu({ onDelete }: Props) {
       >
         <UiIcon name="more" />
       </button>
-      {open && (
+      {open && createPortal(
         <div
+          ref={menuRef}
           role="menu"
           style={{
-            position: 'absolute',
-            top: 'calc(100% + 4px)',
-            right: 0,
-            minWidth: 140,
+            position: 'fixed',
+            ...position,
+            width: 140,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
             background: 'var(--bg-elevated, white)',
             border: '1px solid var(--border, #e5e5e5)',
             borderRadius: 6,
             boxShadow: '0 6px 20px rgba(0,0,0,0.12)',
-            zIndex: 100,
+            zIndex: 1100,
             padding: 4,
           }}
         >
@@ -67,6 +121,7 @@ export default function ArticleActionsMenu({ onDelete }: Props) {
             style={{
               display: 'block',
               width: '100%',
+              minHeight: 44,
               textAlign: 'left',
               padding: '8px 12px',
               border: 'none',
@@ -81,7 +136,8 @@ export default function ArticleActionsMenu({ onDelete }: Props) {
           >
             <UiIcon name="trash" /> 删除
           </button>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )
