@@ -31,10 +31,18 @@ jobs:
         run: npm ci
       - name: Run existing frontend checks
         run: npm run check
-      - name: Install Chromium and WebKit
-        run: npx playwright install --with-deps chromium webkit
-      - name: Verify production pages on desktop and mobile
-        run: npm run test:pages
+      - name: Verify production pages in preinstalled browsers
+        timeout-minutes: 10
+        run: |
+          # Keep browsers and system libraries matched to the pinned npm version.
+          # Installing WebKit's OS dependencies from apt on every run is slow.
+          PLAYWRIGHT_VERSION=$(node -p "require('./package.json').devDependencies['@playwright/test']")
+          docker run --rm --init --ipc=host \
+            -e CI=true \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/frontend \
+            "mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble" \
+            npm run test:pages
       - name: Upload page verification report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

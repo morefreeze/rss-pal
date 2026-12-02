@@ -8,6 +8,8 @@
 
 腾讯云发布依赖链为 `validate-pages → package → deploy`。已有前端检查、类型检查、构建或任何浏览器用例失败，都会阻止源码打包和部署。没有跳过页面验证的手动发布入口；原有部署后的提交校验、健康检查和短链路由检查继续执行。
 
+GitHub 使用与 `@playwright/test` 精确版本一致的官方 `mcr.microsoft.com/playwright:v<version>-noble` 镜像运行页面验证。镜像预装浏览器及系统库，避免每次运行从 Ubuntu 软件镜像安装大量依赖；已有前端检查仍在 runner 上运行。页面检查步骤限时 10 分钟，整个任务限时 20 分钟。
+
 ## 验证范围
 
 | 浏览器项目 | 默认视口 | 输入 |
@@ -61,4 +63,4 @@ npx playwright show-trace test-results/<case>/trace.zip
 
 用例位于 `frontend/e2e/pages.spec.ts`，接口数据位于 `frontend/e2e/fixtures.ts`，浏览器配置位于 `frontend/playwright.config.ts`。新增页面接口时，应明确补齐 fixture；未定义接口默认失败，不会被空响应掩盖。
 
-参考：[Playwright CI](https://playwright.dev/docs/ci-intro)、[浏览器项目](https://playwright.dev/docs/test-projects)、[网络模拟](https://playwright.dev/docs/mock)。
+参考：[Playwright CI](https://playwright.dev/docs/ci-intro)、[官方 Docker 镜像](https://playwright.dev/docs/docker)、[浏览器项目](https://playwright.dev/docs/test-projects)、[网络模拟](https://playwright.dev/docs/mock)。
