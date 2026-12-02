@@ -1,0 +1,55 @@
+name: Frontend Page CI
+
+on:
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pages:
+    name: Desktop and mobile pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Run existing frontend checks
+        run: npm run check
+      - name: Verify production pages in preinstalled browsers
+        timeout-minutes: 10
+        run: |
+          # Keep browsers and system libraries matched to the pinned npm version.
+          # Installing WebKit's OS dependencies from apt on every run is slow.
+          PLAYWRIGHT_VERSION=$(node -p "require('./package.json').devDependencies['@playwright/test']")
+          docker run --rm --init --ipc=host \
+            -e CI=true \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace/frontend \
+            "mcr.microsoft.com/playwright:v${PLAYWRIGHT_VERSION}-noble" \
+            npm run test:pages
+      - name: Upload page verification report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-pages-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7

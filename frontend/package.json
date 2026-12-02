@@ -12,6 +12,8 @@
     "test": "vitest run",
     "test:legacy": "node --test test/*.test.cjs",
     "check": "npm test && npm run test:legacy",
+    "test:pages:types": "tsc --project tsconfig.pages.json",
+    "test:pages": "npm run test:pages:types && npm run build && playwright test",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -34,8 +36,10 @@
     "remark-math": "^6.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
+    "@types/node": "22.20.7",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@vitejs/plugin-react": "^4.0.0",
