@@ -14,7 +14,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate-pages:
+    if: github.repository == 'morefreeze/rss-pal' && github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/frontend-page-ci.yml
+
   package:
+    needs: validate-pages
     if: github.repository == 'morefreeze/rss-pal' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10

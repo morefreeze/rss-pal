@@ -14,6 +14,8 @@ backend/backfill_content
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
 
 # Extension (smoke-test dev deps only — runtime is plain MV3 JS)
 extension/node_modules/
