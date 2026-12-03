@@ -1,9 +1,12 @@
+import { progressAccountId } from '../utils/progressSaveQueue'
+import { markCurrentUserActivated } from '../utils/activationState'
+import { within } from '../utils/firstArticle'
 import SourceDirectory from '../components/SourceDirectory'
 import { parsePublicationDate } from '../utils/publicationDate'
 import OPMLTransfer from '../components/OPMLTransfer'
 import { useState, useEffect, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { getFeeds, addFeed, deleteFeed, fetchFeedNow, previewFeed, toggleFeedActive, createOneoffLinkSet, capturePDFURL, getMyBookmarkletToken, Feed, FeedPreview } from '../api/client'
+import { getFeeds, getArticles, addFeed, deleteFeed, fetchFeedNow, previewFeed, toggleFeedActive, createOneoffLinkSet, capturePDFURL, getMyBookmarkletToken, Feed, FeedPreview } from '../api/client'
 import { listFeedCatalog, type PublicCatalogItem } from '../api/feedCatalog'
 import { getSourceDirectory, type FullSourceDirectory } from '../api/sourceDirectory'
 import { toast } from '../utils/toast'
@@ -65,6 +68,9 @@ export default function FeedListPage() {
   const [previewError, setPreviewError] = useState('')
   const [adding, setAdding] = useState(false)
   const [addSuccess, setAddSuccess] = useState('')
+  const [firstSubscription, setFirstSubscription] = useState(false)
+  const visit = useRef(location.key)
+  visit.current = location.key
   const [capturedHNArticleID, setCapturedHNArticleID] = useState<number | null>(null)
   const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const consumedSubscribeIntents = useRef(new Set<string>())
@@ -247,24 +253,37 @@ export default function FeedListPage() {
   }
 
   const handleConfirmAdd = async () => {
-    if (!preview) return
+    if (!preview || adding) return
+    const wasEmpty = feeds.length === 0
+    const startVisit = visit.current
+    const owner = progressAccountId()
+    setFirstSubscription(wasEmpty)
     setAdding(true)
     setAddSuccess('')
     try {
       const actualUrl = preview.actual_url || newUrl.trim()
       const feed = await addFeed(actualUrl, preview.feed_type)
+      if (progressAccountId() !== owner) return
+      markCurrentUserActivated()
       setNewUrl('')
       setPreview(null)
-      await loadFeeds()
+      await loadFeeds().catch(() => {})
       // Auto-fetch after adding
       try {
-        const result = await fetchFeedNow(feed.id)
-        await loadFeeds()
+        const result = await within(fetchFeedNow(feed.id), 12000)
+        await loadFeeds().catch(() => {})
+        if (wasEmpty && result.new_articles > 0) {
+          const first = await within(getArticles({ feed_id: feed.id, limit: 1 }), 4000).then(rows => rows?.[0]).catch(() => undefined)
+          if (first && mounted.current && visit.current === startVisit && progressAccountId() === owner) {
+            toast.success('订阅成功，正在打开第一篇文章…')
+            navigate(`/articles/${first.id}`, { state: { from: '/articles' } })
+          }
+        }
         setAddSuccess(`已添加「${result.feed_title || feed.url}」，抓取到 ${result.new_articles} 篇新文章${result.pending_articles ? '，其余文章将在后台继续获取' : ''}`)
       } catch {
         setAddSuccess('订阅已添加，后台将自动抓取文章')
       }
-      setTimeout(() => setAddSuccess(''), 5000)
+      if (!wasEmpty) setTimeout(() => { if (mounted.current) setAddSuccess('') }, 5000)
     } catch (err: any) {
       toast.error(err?.response?.data?.error || '添加失败，请重试')
     } finally {
@@ -340,9 +359,13 @@ export default function FeedListPage() {
         <h2>订阅管理</h2>
       </div>
 
-      <OPMLTransfer onImported={loadFeeds} />
+      <details id="opml" className="card mb-2" open={location.hash === '#opml' || feeds.length > 0}>
+        <summary>导入 / 导出 OPML</summary>
+        <OPMLTransfer onImported={loadFeeds} />
+      </details>
+      {feeds.length === 0 && <p className="text-sm mb-2">从下方添加订阅，或 <a href="#source-directory-title">浏览精选推荐</a>。所有订阅仅属于你个人。</p>}
 
-      <div className="card mb-2" aria-label="订阅可见范围">
+      <div className="card mb-2" aria-label="订阅可见范围" hidden={feeds.length === 0}>
         <strong>订阅可见范围</strong>
         <p className="text-sm text-muted mt-1">每个人的订阅独立管理，暂停、恢复和删除只影响自己，管理员也一样。</p>
         <p className="text-sm text-muted mt-1">热门推荐对所有人开放，但不会自动加入订阅。点击预览后，需要确认订阅才会加入你的列表。</p>
@@ -351,6 +374,7 @@ export default function FeedListPage() {
       {addSuccess && (
         <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 6, padding: '10px 14px', marginBottom: 12, color: '#166534', fontSize: 14 }}>
           ✓ {addSuccess}
+          {firstSubscription && <p className="mt-1"><Link to="/articles">查看文章列表 →</Link></p>}
         </div>
       )}
 

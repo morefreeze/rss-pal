@@ -37,3 +37,11 @@ export function WorkspaceOverview({ children }: { children: ReactNode }) {
   if (workspace.isReaderOpen || !workspace.overviewTarget) return null
   return createPortal(children, workspace.overviewTarget)
 }
+
+/** A list-owned preview in the empty desktop reader; existing overview slot
+ * hides its normal placeholder whenever portal content is present. */
+export function WorkspaceEmptyReader({ children }: { children: ReactNode }) {
+  const workspace = useReadingWorkspace()
+  if (!workspace?.isActive || workspace.isPhone || workspace.isReaderOpen || !workspace.overviewTarget) return null
+  return createPortal(children, workspace.overviewTarget)
+}

@@ -1,3 +1,4 @@
+import { markCurrentUserActivated } from '../utils/activationState'
 import UiIcon from '../components/UiIcon'
 import { useReadingWorkspace } from '../workspace/ReadingWorkspaceContext'
 import '../components/WorkspaceReader.css'
@@ -126,6 +127,7 @@ function ArticlePageContent() {
     navigate(`${target.pathname}${target.search}`)
   }, [navigate])
   const [article, setArticle] = useState<Article | null>(() => initialDetail?.article ?? null)
+  useEffect(() => { if (article?.id === articleID) markCurrentUserActivated() }, [article?.id, articleID])
   useRecordReadingHistory('article', article?.id === articleID ? articleID : undefined)
   const [progress, setProgress] = useState<ReadingProgress | null>(() => initialDetail?.progress ?? null)
   const [currentScrollPosition, setCurrentScrollPosition] = useState(
@@ -1669,7 +1671,7 @@ function ArticlePageContent() {
               </>
             )}
           </div>
-        ) : (
+        ) : summaryJob?.state === 'running' ? null : (
           <div className="text-muted text-sm" style={{ padding: '8px 0' }}>
             暂无总结，点击右上角"生成总结"按钮
           </div>

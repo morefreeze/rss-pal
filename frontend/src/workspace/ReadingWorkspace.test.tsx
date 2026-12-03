@@ -3,7 +3,8 @@ import { fireEvent, render, screen, cleanup } from '@testing-library/react'
 import { useState } from 'react'
 import { Link, MemoryRouter, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import ReadingWorkspace from './ReadingWorkspace'
-import { useReadingWorkspace, WorkspaceSidebar, WorkspaceOverview } from './ReadingWorkspaceContext'
+import { useReadingWorkspace, WorkspaceSidebar, WorkspaceOverview, WorkspaceEmptyReader } from './ReadingWorkspaceContext'
+import StarterSamplePreview from '../components/StarterSamplePreview'
 import MobileTabBar from '../components/MobileTabBar'
 
 function MockList() {
@@ -18,6 +19,7 @@ function MockList() {
     <button onClick={() => navigate('/articles/42', { state: { from: location.pathname + location.search } })}>open article</button>
     <WorkspaceSidebar><button>scope {location.pathname}</button></WorkspaceSidebar>
     <WorkspaceOverview><p>overview {location.pathname}</p></WorkspaceOverview>
+    {count === 0 && <WorkspaceEmptyReader><StarterSamplePreview /></WorkspaceEmptyReader>}
   </div>
 }
 vi.mock('../pages/ArticleListPage', () => ({ default: () => <MockList /> }))
@@ -37,6 +39,14 @@ beforeEach(() => { viewport(1440); window.scrollTo = vi.fn(); sessionStorage.cle
 afterEach(cleanup)
 
 describe('ReadingWorkspace', () => {
+  it('hosts a desktop empty-reader sample and removes it when the list has feeds', () => {
+    harness()
+    expect(screen.getByRole('article', { name: '示例阅读预览' }).closest('.workspace-overview')).toBeTruthy()
+    fireEvent.click(screen.getByText('count 0'))
+    expect(screen.queryByRole('article', { name: '示例阅读预览' })).toBeNull()
+    expect(screen.getByText('选择一篇文章')).toBeTruthy()
+  })
+
   it('preserves list state while opening and closing a reader', () => {
     harness()
     fireEvent.click(screen.getByText('count 0'))

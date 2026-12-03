@@ -186,6 +186,19 @@ describe('ArticlePage immediate loading', () => {
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
   })
 
+  it('shows only the waiting state while a background summary is running', () => {
+    const cached = detail(42)
+    cached.article.summary_brief = ''
+    cached.article.summary_detailed = ''
+    cached.summary_job = { state: 'running' }
+    putArticleDetail(cached)
+    apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
+    render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
+    expect(screen.getByText('总结正在生成，完成后会自动更新。')).toBeTruthy()
+    expect(screen.queryByText(/暂无总结/)).toBeNull()
+    expect((screen.getByRole('button', { name: '生成中...' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('replays account progress on mount and page activation without scrolling', async () => {
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'reader' }))
     localStorage.setItem('token', 'token')

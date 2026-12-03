@@ -1,6 +1,8 @@
+import ZeroFeedOnboarding from '../components/ZeroFeedOnboarding'
+import StarterSamplePreview from '../components/StarterSamplePreview'
 import UiIcon from '../components/UiIcon'
 import '../components/ReadingPages.css'
-import { useReadingWorkspace, WorkspaceSidebar } from '../workspace/ReadingWorkspaceContext'
+import { useReadingWorkspace, WorkspaceSidebar, WorkspaceEmptyReader } from '../workspace/ReadingWorkspaceContext'
 import { SearchText } from '../components/ArticleSearch'
 import { parsePublicationDate } from '../utils/publicationDate'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
@@ -1317,12 +1319,10 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
       ) : !isClippingMode && !searchQuery && listError && articles.length === 0 ? (
         <div className="card" role="alert">{listError} <button onClick={() => loadArticles(failedPageRef.current.offset, failedPageRef.current.reset, failedPageRef.current.restoreThrough)}>重试</button></div>
       ) : !isClippingMode && !searchQuery && articles.length === 0 && feeds.length === 0 ? (
-        <div className="card" style={{ textAlign: 'center', padding: '32px 16px' }}>
-          <div style={{ marginBottom: 12 }}><UiIcon name="articles" size={40} /></div>
-          <div className="text-bold" style={{ marginBottom: 8, fontSize: 16 }}>还没有订阅</div>
-          <div className="text-muted" style={{ marginBottom: 16 }}>去「订阅」页面添加你感兴趣的 RSS 源或网站，系统会自动抓取并生成 AI 摘要</div>
-          <Link to="/feeds"><button>去添加订阅</button></Link>
-        </div>
+        feedsLoaded ? <>
+          <ZeroFeedOnboarding />
+          <WorkspaceEmptyReader><StarterSamplePreview /></WorkspaceEmptyReader>
+        </> : <ArticleListSkeleton rows={3} />
       ) : !isClippingMode && !searchQuery && articles.length === 0 ? (
         <div className="card text-muted">
           {unreadOnly ? '没有未读文章 🎉' : '暂无文章，订阅源正在抓取中...'}

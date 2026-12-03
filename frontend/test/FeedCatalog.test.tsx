@@ -1,14 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import AdminFeedCatalogPage from '../src/pages/AdminFeedCatalogPage'
 import FeedListPage from '../src/pages/FeedListPage'
 const mocks = vi.hoisted(() => ({ listFeedCatalog: vi.fn(), listAdminFeedCatalog: vi.fn(), createCatalogItem: vi.fn(), updateCatalogItem: vi.fn(), checkCatalogItem: vi.fn(), publishCatalogItem: vi.fn() }))
-const client = vi.hoisted(() => ({ getFeeds: vi.fn(), previewFeed: vi.fn(), addFeed: vi.fn() }))
+const client = vi.hoisted(() => ({ getFeeds: vi.fn(), previewFeed: vi.fn(), addFeed: vi.fn(), fetchFeedNow: vi.fn(), getArticles: vi.fn() }))
 vi.mock('../src/api/feedCatalog', () => mocks)
 const directoryMock = vi.hoisted(() => ({ getSourceDirectory: vi.fn() }))
 vi.mock('../src/api/sourceDirectory', () => directoryMock)
 vi.mock('../src/api/client', async original => ({ ...await original<object>(), ...client }))
+afterEach(() => vi.useRealTimers())
 const item = { id: 1, title: '目录新闻', url: 'https://example.com/rss', category: '新闻', description: '每日新闻', sort_order: 1, published: false, revision: 2, check_status: 'unchecked', last_checked_at: null, last_error: '' }
 beforeEach(() => { vi.resetAllMocks(); directoryMock.getSourceDirectory.mockResolvedValue(null); localStorage.clear(); mocks.listAdminFeedCatalog.mockResolvedValue([item]); mocks.listFeedCatalog.mockResolvedValue([item]); client.getFeeds.mockResolvedValue([]) })
 it('ordinary readers cannot load admin data', () => {
@@ -112,4 +113,49 @@ it('shows every category for returning readers without opening a legacy recommen
   for (const name of ['社交媒体', '新媒体', '传统媒体', '论坛', '博客', '编程', '设计', '直播', '音视频', '图片', '二次元', '程序更新', '购物', '游戏', '阅读', '科学期刊', '金融']) {
     expect(screen.getByRole('button', { name: new RegExp(`^${name}.*个源$`) })).toBeTruthy()
   }
+})
+
+function CurrentLocation() { return <output>{useLocation().pathname}</output> }
+it('opens the first readable article after the first explicit subscription', async () => {
+  client.previewFeed.mockResolvedValue({ feed_title: '预览结果', actual_url: item.url, feed_type: 'rss', items: [] })
+  client.addFeed.mockResolvedValue({ id: 51, url: item.url })
+  client.fetchFeedNow.mockResolvedValue({ new_articles: 1, feed_title: '目录新闻' })
+  client.getArticles.mockResolvedValue([{ id: 81 }])
+  render(<MemoryRouter initialEntries={['/feeds']}><CurrentLocation /><FeedListPage /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: /^传统媒体.*1 个源$/ }))
+  fireEvent.click(screen.getByRole('button', { name: `预览 ${item.title}` }))
+  await screen.findByText('预览结果')
+  fireEvent.click(screen.getByRole('button', { name: /确认订阅/ }))
+  await screen.findByText('/articles/81')
+  expect(client.getArticles).toHaveBeenCalledWith({ feed_id: 51, limit: 1 })
+})
+it('retains an actionable banner when the first subscription has no article yet', async () => {
+  client.previewFeed.mockResolvedValue({ feed_title: '预览结果', actual_url: item.url, feed_type: 'rss', items: [] })
+  client.addFeed.mockResolvedValue({ id: 51, url: item.url })
+  client.fetchFeedNow.mockResolvedValue({ new_articles: 0, feed_title: '目录新闻' })
+  render(<MemoryRouter initialEntries={['/feeds']}><CurrentLocation /><FeedListPage /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: /^传统媒体.*1 个源$/ }))
+  fireEvent.click(screen.getByRole('button', { name: `预览 ${item.title}` }))
+  await screen.findByText('预览结果')
+  vi.useFakeTimers()
+  fireEvent.click(screen.getByRole('button', { name: /确认订阅/ }))
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+  expect(screen.getByRole('link', { name: '查看文章列表 →' })).toBeTruthy()
+  expect(screen.getByText('/feeds')).toBeTruthy()
+  expect(client.getArticles).not.toHaveBeenCalled()
+})
+
+it('keeps existing subscribers on management after adding another source', async () => {
+  client.getFeeds.mockResolvedValue([{ id: 10, title: 'existing', url: 'https://existing.example/rss' }])
+  client.previewFeed.mockResolvedValue({ feed_title: '预览结果', actual_url: item.url, feed_type: 'rss', items: [] })
+  client.addFeed.mockResolvedValue({ id: 51, url: item.url })
+  client.fetchFeedNow.mockResolvedValue({ new_articles: 1 })
+  render(<MemoryRouter initialEntries={['/feeds']}><CurrentLocation /><FeedListPage /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: /^传统媒体.*1 个源$/ }))
+  fireEvent.click(screen.getByRole('button', { name: `预览 ${item.title}` }))
+  await screen.findByText('预览结果')
+  fireEvent.click(screen.getByRole('button', { name: /确认订阅/ }))
+  await screen.findByText(/抓取到 1 篇新文章/)
+  expect(screen.getByText('/feeds')).toBeTruthy()
+  expect(client.getArticles).not.toHaveBeenCalled()
 })
