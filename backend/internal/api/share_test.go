@@ -87,6 +87,8 @@ func newShareAPIFixtureWithOptions(t *testing.T, options api.ShareHandlerOptions
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
+	router.GET("/internal/share-page/long/:token", handler.GetLongHTML)
+	router.GET("/internal/share-page/short/:shortCode", handler.GetShortHTML)
 	router.GET("/api/share/:token", handler.GetPublic)
 	router.GET("/api/share/:token/assets/:asset", handler.GetAsset)
 	router.GET("/api/s/:short_code", handler.GetShortPublic)

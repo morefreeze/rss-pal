@@ -31,6 +31,7 @@ type ShareHandler struct {
 	newPublicID        func() (string, error)
 	newShortCode       func() (string, error)
 	images             *ArticleImageHandler
+	htmlShell          *shareHTMLShell
 }
 
 type ShareHandlerOptions struct {
@@ -39,6 +40,7 @@ type ShareHandlerOptions struct {
 	ShortOrigin        string
 	NewPublicID        func() (string, error)
 	NewShortCode       func() (string, error)
+	HTMLShellURL       string
 }
 
 func NewShareHandler(
@@ -71,6 +73,7 @@ func NewShareHandler(
 		newPublicID:        resolved.NewPublicID,
 		newShortCode:       resolved.NewShortCode,
 		images:             images,
+		htmlShell:          newShareHTMLShell(resolved.HTMLShellURL),
 	}
 }
 
@@ -152,11 +155,7 @@ func (h *ShareHandler) GetShortAsset(c *gin.Context) {
 }
 
 func (h *ShareHandler) resolveActiveShort(c *gin.Context, shortCode string) (*model.ArticleShare, bool) {
-	if !sharetoken.IsValidShortCode(shortCode) {
-		shareUnavailable(c)
-		return nil, false
-	}
-	row, err := h.shares.GetActiveByShortCode(shortCode, h.now())
+	row, err := h.resolveShortActive(shortCode)
 	if err != nil {
 		shareInternalError(c, "short public resolve", err)
 		return nil, false
@@ -166,6 +165,15 @@ func (h *ShareHandler) resolveActiveShort(c *gin.Context, shortCode string) (*mo
 		return nil, false
 	}
 	return row, true
+}
+
+// Pure resolution lets JSON retain its existing error responses while HTML
+// returns the default shell for every unavailable case, including DB errors.
+func (h *ShareHandler) resolveShortActive(shortCode string) (*model.ArticleShare, error) {
+	if !sharetoken.IsValidShortCode(shortCode) {
+		return nil, nil
+	}
+	return h.shares.GetActiveByShortCode(shortCode, h.now())
 }
 
 func (h *ShareHandler) resolveActive(token string) (*model.ArticleShare, bool) {

@@ -432,6 +432,20 @@ a.card:hover, div.card[style*="cursor: pointer"]:hover {
   font-size: clamp(1.5rem, 4vw, 2rem);
   line-height: 1.35;
 }
+.public-reader-conversion {
+  background: var(--accent-soft);
+  border-color: var(--border);
+}
+.public-reader-conversion h2 {
+  font-family: var(--font-serif);
+  font-size: 1.12rem;
+  line-height: 1.5;
+  margin: 0 0 8px;
+}
+.public-reader-conversion p { color: var(--fg-muted); margin: 0 0 16px; }
+.public-reader-conversion-links { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.public-reader-conversion-links > a { font-size: 14px; }
+.public-reader-conversion-links > a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .public-reader-meta {
   display: flex;
   align-items: center;

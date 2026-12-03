@@ -76,7 +76,7 @@ describe('short-share hostname routing', () => {
 
     const useRSSPal = screen.getByRole('link', { name: '使用 RSS Pal' })
     expect(useRSSPal.getAttribute('href')).toBe(
-      'https://rss.morefreeze.top/login?intent=use&share=s%3AAa0000000000&return_to=%2Farticles',
+      'https://rss.morefreeze.top/register?intent=use&share=s%3AAa0000000000',
     )
     const shareToX = screen.getByRole('link', { name: '分享到 X' })
     const post = new URL(shareToX.getAttribute('href')!).searchParams.get('text')

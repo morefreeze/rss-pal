@@ -152,10 +152,10 @@ describe('SharePage public reader', () => {
 
     await screen.findByRole('link', { name: '使用 RSS Pal' })
     expect(screen.getByRole('link', { name: '使用 RSS Pal' }).getAttribute('href')).toBe(
-      'https://rss.morefreeze.top/login?intent=use&return_to=%2Farticles',
+      'https://rss.morefreeze.top/register?intent=use',
     )
     expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(
-      'https://rss.morefreeze.top/login?intent=subscribe&source=https%3A%2F%2Fsource.example%2Fpost%3Ffrom%3Dshare',
+      'https://rss.morefreeze.top/register?intent=subscribe&source=https%3A%2F%2Fsource.example%2Fpost%3Ffrom%3Dshare',
     )
     expect(axiosMock.get).toHaveBeenCalledWith('/api/share/token%2Fwith%20spaces', { signal: expect.any(AbortSignal) })
   })
@@ -201,7 +201,7 @@ describe('SharePage public reader', () => {
 
     expect((await screen.findByRole('link', { name: '阅读原文' })).getAttribute('href')).toBe(articleURL)
     expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(
-      `https://rss.morefreeze.top/login?intent=subscribe&source=${encodeURIComponent(articleURL)}`,
+      `https://rss.morefreeze.top/register?intent=subscribe&source=${encodeURIComponent(articleURL)}`,
     )
     expect(container.textContent).not.toContain(feedURL)
     expect(container.textContent).not.toContain('editor-note-secret')
@@ -235,7 +235,7 @@ describe('SharePage public reader', () => {
     expect(screen.queryByRole('link', { name: '阅读原文' })).toBeNull()
     expect(screen.queryByRole('link', { name: '前往原网站播放' })).toBeNull()
     expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(
-      'https://rss.morefreeze.top/login?intent=subscribe',
+      'https://rss.morefreeze.top/register?intent=use',
     )
   })
 
@@ -247,7 +247,7 @@ describe('SharePage public reader', () => {
       'HTTPS://source.example/post',
     )
     expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(
-      `https://rss.morefreeze.top/login?intent=subscribe&source=${encodeURIComponent('HTTPS://source.example/post')}`,
+      `https://rss.morefreeze.top/register?intent=subscribe&source=${encodeURIComponent('HTTPS://source.example/post')}`,
     )
   })
 
@@ -256,14 +256,14 @@ describe('SharePage public reader', () => {
     renderSharePage()
 
     const subscribe = await screen.findByRole('link', { name: '订阅原始来源' })
-    expect(subscribe.getAttribute('href')).toBe('https://rss.morefreeze.top/login?intent=subscribe')
+    expect(subscribe.getAttribute('href')).toBe('https://rss.morefreeze.top/register?intent=use')
   })
 
   it('limits the encoded subscription source and does not double-encode a normal source', async () => {
     axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ url: `https://source.example/${'中'.repeat(2000)}` }) })
     const oversized = renderSharePage()
     expect((await screen.findByRole('link', { name: '订阅原始来源' })).getAttribute('href')).toBe(
-      'https://rss.morefreeze.top/login?intent=subscribe',
+      'https://rss.morefreeze.top/register?intent=use',
     )
     oversized.unmount()
 
@@ -271,7 +271,7 @@ describe('SharePage public reader', () => {
     renderSharePage()
     const normal = await screen.findByRole('link', { name: '订阅原始来源' })
     expect(normal.getAttribute('href')).toBe(
-      `https://rss.morefreeze.top/login?intent=subscribe&source=${encodeURIComponent('https://source.example/文章?q=阅读')}`,
+      `https://rss.morefreeze.top/register?intent=subscribe&source=${encodeURIComponent('https://source.example/文章?q=阅读')}`,
     )
     expect(normal.getAttribute('href')).not.toContain('%25E6')
   })
@@ -650,4 +650,43 @@ it('renders HTML in share names as plain text', async () => {
  renderSharePage()
  expect(await screen.findByText('来自 <img src=x onerror=alert(1)> 的分享')).toBeTruthy()
  expect(document.querySelector('img[src="x"]')).toBeNull()
+})
+
+it.each(['long', 'short'] as const)('places the registration card after the summary and preserves the %s invitation in both auth paths', async kind => {
+  const id = kind === 'short' ? 'Aa0000000000' : 'Abcd1234'
+  axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ registration_allowed: true }) })
+  renderSharePage(kind === 'short' ? `/${id}` : `/share/${id}`, false, false, kind)
+  const primary = await screen.findByRole('link', { name: '免费订阅此来源' })
+  const card = screen.getByRole('complementary', { name: '用 RSS Pal 阅读' })
+  expect(screen.getByText('Detailed summary').compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(card.compareDocumentPosition(screen.getByRole('heading', { name: 'Full body' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const register = new URL(primary.getAttribute('href')!)
+  const login = new URL(screen.getByRole('link', { name: '已有账号？登录' }).getAttribute('href')!)
+  expect(register.origin).toBe('https://rss.morefreeze.top')
+  expect(register.pathname).toBe('/register')
+  expect(login.origin).toBe(register.origin)
+  expect(login.pathname).toBe('/login')
+  expect(login.search).toBe(register.search)
+  expect(register.searchParams.get('source')).toBe('https://source.example/post?from=share')
+  expect(register.searchParams.get('share')).toBe(`${kind === 'short' ? 's' : 't'}:${id}`)
+  expect(register.searchParams.has('next')).toBe(false)
+  expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(register.href)
+  const use = new URL(screen.getByRole('link', { name: '免费使用 RSS Pal' }).getAttribute('href')!)
+  expect(use.pathname).toBe('/register')
+  expect(use.searchParams.get('intent')).toBe('use')
+  expect(use.searchParams.get('share')).toBe(register.searchParams.get('share'))
+  expect(screen.getByRole('link', { name: '使用 RSS Pal' }).getAttribute('href')).toBe(use.href)
+})
+
+it('places the use CTA directly after the heading when summary and safe source are absent', async () => {
+  axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ summary_brief: '', summary_detailed: '', url: 'javascript:alert(1)', registration_allowed: true }) })
+  renderSharePage('/Aa0000000000', false, false, 'short')
+  const primary = await screen.findByRole('link', { name: '免费使用 RSS Pal' })
+  const card = screen.getByRole('complementary', { name: '用 RSS Pal 阅读' })
+  expect(card.previousElementSibling?.classList.contains('public-reader-heading')).toBe(true)
+  expect(card.nextElementSibling?.classList.contains('public-reader-content')).toBe(true)
+  const expected = 'https://rss.morefreeze.top/register?intent=use&share=s%3AAa0000000000'
+  expect(primary.getAttribute('href')).toBe(expected)
+  expect(screen.getByRole('link', { name: '已有账号？登录' }).getAttribute('href')).toBe(expected.replace('/register?', '/login?'))
+  expect(screen.queryByRole('link', { name: '免费订阅此来源' })).toBeNull()
 })

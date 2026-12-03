@@ -268,6 +268,8 @@ func main() {
 	router.HEAD("/api/media/youtube/:ticket/:kind", youtubePlaybackHandler.Media)
 
 	sharePageLimit, shareAssetLimit := api.NewPublicShareRateLimiters(time.Now)
+	router.GET("/internal/share-page/long/:token", sharePageLimit, shareHandler.GetLongHTML)
+	router.GET("/internal/share-page/short/:shortCode", sharePageLimit, shareHandler.GetShortHTML)
 	router.GET("/api/share/:token", sharePageLimit, shareHandler.GetPublic)
 	router.GET("/api/share/:token/assets/:asset", shareAssetLimit, shareHandler.GetAsset)
 	router.GET("/api/s/:short_code", sharePageLimit, shareHandler.GetShortPublic)

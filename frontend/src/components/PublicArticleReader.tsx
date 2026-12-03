@@ -4,7 +4,7 @@ import ReadingMeta from './ReadingMeta'
 import SummaryMarkdown from './SummaryMarkdown'
 import VideoEmbed from './VideoEmbed'
 import { parseStoredEmbedURL } from './parseVideoPlaceholder'
-import { authSearch, parseAuthIntent, safePublicSourceURL } from '../utils/authIntent'
+import { authPath, parseAuthIntent, safePublicSourceURL } from '../utils/authIntent'
 import ShareActions from './ShareActions'
 import { isLennyPodcastEnclosure, playableMediaURL } from '../player/mediaURL'
 
@@ -139,21 +139,6 @@ function normalizedVideoType(mediaType?: string): string {
   return mediaType ?? ''
 }
 
-function subscribeHref(source: string | null, shareRef?: string): string {
-  const fallbackSearch = authSearch({kind: 'use', returnTo: '/articles', shareRef}).replace('?intent=use', '?intent=subscribe')
-  const fallback = `${MAIN_SITE_ORIGIN}/login${fallbackSearch}`
-  if (!source) return fallback
-  const intent = parseAuthIntent(`?intent=subscribe&source=${encodeURIComponent(source)}`)
-  return intent.kind === 'subscribe'
-    ? `${MAIN_SITE_ORIGIN}/login${authSearch({...intent, shareRef})}`
-    : fallback
-}
-
-function useRSSPalHref(shareRef?: string): string {
-  const intent = { kind: 'use', returnTo: '/articles', shareRef } as const
-  return `${MAIN_SITE_ORIGIN}/login${authSearch(intent)}&return_to=${encodeURIComponent(intent.returnTo)}`
-}
-
 function PublicMedia({ article, sourceURL }: ArticleProps & { sourceURL: string | null }) {
   if (!article.media_url) return null
   const mediaURL = safePublicMediaURL(article.media_url)
@@ -189,6 +174,14 @@ function PublicMedia({ article, sourceURL }: ArticleProps & { sourceURL: string 
 export default function PublicArticleReader({ article, shareURL, shareRef }: Props) {
   const published = formatDate(article.published_at)
   const sourceURL = safePublicSourceURL(article.url)
+  const primaryIntent = {
+    ...parseAuthIntent(sourceURL ? `?intent=subscribe&source=${encodeURIComponent(sourceURL)}` : '?intent=use'),
+    shareRef,
+  }
+  const useIntent = { kind: 'use', returnTo: '/articles', shareRef } as const
+  const registerURL = MAIN_SITE_ORIGIN + authPath('register', primaryIntent)
+  const useURL = MAIN_SITE_ORIGIN + authPath('register', useIntent)
+  const loginURL = MAIN_SITE_ORIGIN + authPath('login', primaryIntent)
   return (
     <main className="public-reader">
       <header className="public-reader-brand">
@@ -223,6 +216,18 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
           </section>
         )}
 
+        <aside className="card public-reader-conversion" aria-label="用 RSS Pal 阅读">
+          <h2>喜欢这种先看中文要点、再读原文的阅读方式？</h2>
+          <p>用 RSS Pal 订阅你关注的博客和网站，自动抓取全文并提炼中文要点。</p>
+          <div className="public-reader-conversion-links">
+            <a className="public-reader-primary-cta" href={registerURL}>
+              {primaryIntent.kind === 'subscribe' ? '免费订阅此来源' : '免费使用 RSS Pal'}
+            </a>
+            {primaryIntent.kind === 'subscribe' && <a href={useURL}>免费使用 RSS Pal</a>}
+            <a href={loginURL}>已有账号？登录</a>
+          </div>
+        </aside>
+
         {article.content && (
           <section className="card public-reader-content">
             <MarkdownArticle source={article.content} originalUrl={article.url} imageDimensions={article.image_dimensions} readOnly />
@@ -245,8 +250,8 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
       <footer className="public-reader-footer">
         <span className="text-muted">由 RSS Pal 提供</span>
         <div className="public-reader-ctas">
-          <a href={useRSSPalHref(shareRef)}>使用 RSS Pal</a>
-          <a href={subscribeHref(sourceURL, shareRef)}>订阅原始来源</a>
+          <a href={useURL}>使用 RSS Pal</a>
+          <a href={registerURL}>订阅原始来源</a>
         </div>
       </footer>
     </main>

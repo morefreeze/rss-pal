@@ -123,3 +123,8 @@ export function postAuthURL(intent: AuthIntent): string {
   if (intent.kind === 'capture') return `/capture?url=${encodeURIComponent(intent.source)}`
   return intent.kind === 'subscribe' ? subscribePostAuthURL(intent.source) : '/articles'
 }
+
+/** Keep both authentication entry points on the same normalized intent contract. */
+export function authPath(page: 'login' | 'register', intent: AuthIntent): string {
+  return `/${page}${authSearch(parseAuthIntent(authSearch(intent)))}`
+}
