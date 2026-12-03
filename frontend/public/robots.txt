@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /privacy.html
+Allow: /status
+Disallow: /api/
+Disallow: /admin/
+Disallow: /settings
+Disallow: /articles
+Disallow: /feeds
+
+Sitemap: https://rss.morefreeze.top/sitemap.xml

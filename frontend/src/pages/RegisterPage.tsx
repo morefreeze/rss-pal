@@ -8,6 +8,7 @@ import RegistrationChallenge from '../components/RegistrationChallenge'
 import VerifiedAccountAccess from '../components/VerifiedAccountAccess'
 import { getAuthMethods, type AuthMethods } from '../api/accountAuth'
 import { authErrorMessage } from '../utils/authError'
+import './LoginPage.css'
 
 interface RegisterPageProps {
   onLogin: (user: any) => void
@@ -89,69 +90,72 @@ export default function RegisterPage({ onLogin }: RegisterPageProps) {
     }
   }
 
-  if (methods?.public_registration) return (
-    <div className="card account-access-card" style={{ maxWidth: 400, margin: '60px auto', padding: 20 }}>
-      <h2 style={{ marginBottom: 16 }}>注册 RSS Pal</h2>
-      <p className="text-sm mb-2">验证通过即可注册，无需邀请码。</p>
-      <VerifiedAccountAccess
-        methods={methods} mode="register" returnTo={postAuthURL(intent)}
-        onSuccess={user => { onLogin(user); navigate(postAuthURL(intent), { replace: true }) }}
-      />
-      <p className="text-sm" style={{ marginTop: 16 }}>
-        <Link to={`/login${authSearch(intent)}`}>已有账号？登录</Link>
-      </p>
-      <p className="text-sm" style={{ textAlign: 'center', marginTop: 16 }}><a href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a></p>
-    </div>
-  )
   return (
-    <div className="card" style={{ maxWidth: 400, margin: '100px auto', padding: '0 16px', width: '100%' }}>
-      <h2 style={{ marginBottom: 16 }}>RSS Pal - 注册</h2>
-
-      <form onSubmit={handleSubmit}>
-        {intent.shareRef ? <div className="mb-2 text-sm">
-          <p>通过分享邀请注册，无需另填邀请码</p>
-          <Link to={`/register${authSearch({...intent, shareRef: undefined})}`}>改用邀请码</Link>
-        </div> : <div className="mb-2">
-          <input
-            type="text"
-            placeholder="邀请码"
-            value={code}
-            onChange={e => setCode(e.target.value)}
-            disabled={submitting}
-          />
-        </div>}
-        <div className="mb-2">
-          <input
-            type="text"
-            placeholder="用户名"
-            value={username}
-            onChange={e => setUsername(e.target.value)}
-            autoComplete="username"
-            disabled={submitting}
-          />
-        </div>
-        <div className="mb-2">
-          <input
-            type="password"
-            placeholder="密码（至少 6 位）"
-            value={password}
-            onChange={e => setPassword(e.target.value)}
-            autoComplete="new-password"
-            disabled={submitting}
-          />
-        </div>
-        {siteKey && provider === 'turnstile' && <RegistrationChallenge key={challengeAttempt} siteKey={siteKey} onVerify={setProof} />}
-        {error && <div className="text-sm mb-2" style={{ color: 'red' }}>{error}</div>}
-        <button type="submit" style={{ width: '100%' }} disabled={submitting || !siteKey || (provider !== 'tencent' && !proof)}>
-          {submitting ? '验证并注册中...' : '注册'}
-        </button>
-        <div style={{ textAlign: 'center', marginTop: 12 }}>
-          <Link to={`/login${authSearch(intent)}`}>
-            <button type="button" className="secondary">已有账号？登录</button>
-          </Link>
-        </div>
-      </form>
-      <p className="text-sm" style={{ textAlign: 'center', marginTop: 16 }}><a href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a></p>
-    </div>
+    <main className="login-page">
+      <div className="login-shell">
+        <header className="login-heading">
+          <div className="login-brand"><img src="/favicon.svg" width={32} height={32} alt="" /><span>RSS Pal</span></div>
+          <h1>注册 RSS Pal</h1>
+          <p>{methods?.public_registration
+            ? methods.email ? '输入邮箱后先完成安全验证，再查收 6 位邮箱验证码，无需邀请码。' : '选择下方任一方式完成验证，即可注册，无需邀请码。'
+            : intent.shareRef ? '接受朋友的分享邀请，开启你的个人阅读台。' : '用邀请码开启你的个人阅读台。'}</p>
+        </header>
+        {methods?.public_registration ? <VerifiedAccountAccess
+          methods={methods} mode="register" returnTo={postAuthURL(intent)}
+          onSuccess={user => { onLogin(user); navigate(postAuthURL(intent), { replace: true }) }}
+        /> : (
+          <form className="login-password-form" onSubmit={handleSubmit}>
+            {intent.shareRef ? <div className="mb-2 text-sm">
+              <p>通过分享邀请注册，无需另填邀请码</p>
+              <Link to={`/register${authSearch({...intent, shareRef: undefined})}`}>改用邀请码</Link>
+            </div> : <div className="mb-2">
+              <label htmlFor="register-invite">邀请码</label>
+              <input
+                id="register-invite"
+                type="text"
+                placeholder="邀请码"
+                value={code}
+                onChange={e => setCode(e.target.value)}
+                disabled={submitting}
+              />
+            </div>}
+            <div className="mb-2">
+              <label htmlFor="register-username">用户名</label>
+              <input
+                type="text"
+                id="register-username"
+                placeholder="用户名"
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                autoComplete="username"
+                disabled={submitting}
+              />
+            </div>
+            <div className="mb-2">
+              <label htmlFor="register-password">密码（至少 6 位）</label>
+              <input
+                type="password"
+                id="register-password"
+                placeholder="密码（至少 6 位）"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                autoComplete="new-password"
+                disabled={submitting}
+              />
+            </div>
+            {siteKey && provider === 'turnstile' && <RegistrationChallenge key={challengeAttempt} siteKey={siteKey} onVerify={setProof} />}
+            {error && <div role="alert" className="text-sm mb-2" style={{ color: 'red' }}>{error}</div>}
+            <button type="submit" style={{ width: '100%' }} disabled={submitting || !siteKey || (provider !== 'tencent' && !proof)}>
+              {submitting ? '验证并注册中...' : '注册'}
+            </button>
+          </form>
+        )}
+        <footer className="login-footer">
+          <p><Link to={`/login${authSearch(intent)}`}>已有账号？登录</Link></p>
+          <Link className="login-about" to="/">了解 RSS Pal</Link>
+          <a className="login-privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
+        </footer>
+      </div>
+    </main>
   )
 }

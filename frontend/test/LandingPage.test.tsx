@@ -1,0 +1,58 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter, Outlet, useLocation } from 'react-router-dom'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { AppRoutes } from '../src/App'
+import { isLoggedIn } from '../src/api/client'
+import { landingSamples } from '../src/data/landingSamples'
+
+vi.mock('../src/api/client', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/api/client')>(),
+  isLoggedIn: vi.fn(() => false),
+}))
+vi.mock('../src/hooks/useConnectionKeepAlive', () => ({ useConnectionKeepAlive: vi.fn() }))
+vi.mock('../src/components/Layout', () => ({ default: () => <Outlet /> }))
+vi.mock('../src/pages/ArticleListPage', () => ({ default: () => <p>Private articles</p> }))
+vi.mock('../src/pages/LoginPage', () => ({ default: () => <p>Login required</p> }))
+
+function Path() { return <output data-testid="path">{useLocation().pathname}</output> }
+function view(path = '/') {
+  render(<MemoryRouter initialEntries={[path]}><Path /><AppRoutes user={null} onLogin={vi.fn()} onLogout={vi.fn()} /></MemoryRouter>)
+}
+beforeEach(() => { vi.mocked(isLoggedIn).mockReturnValue(false) })
+
+it('offers an anonymous showcase, working sample switches, original text and registration CTAs', () => {
+  view()
+  expect(screen.getByTestId('path').textContent).toBe('/')
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('30 秒')
+  expect(screen.getAllByRole('link', { name: /免费开始使用/ }).every(link => link.getAttribute('href') === '/register')).toBe(true)
+  expect(screen.getByRole('link', { name: /先看真实样例/ }).getAttribute('href')).toBe('#samples')
+  const choices = within(screen.getByRole('group', { name: '选择样例文章' })).getAllByRole('button')
+  expect(choices).toHaveLength(3)
+  const preview = within(screen.getByRole('article', { name: '样例预览' }))
+  for (const [index, sample] of landingSamples.entries()) {
+    fireEvent.click(choices[index])
+    expect(choices[index].getAttribute('aria-pressed')).toBe('true')
+    expect(preview.getByRole('heading', { name: sample.title })).toBeTruthy()
+    expect(preview.getByText(sample.conclusion)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '原文对照' }))
+    expect(preview.getByText(sample.excerpt)).toBeTruthy()
+    expect(preview.getByRole('link', { name: /阅读完整原文/ }).getAttribute('href')).toBe(sample.url)
+    fireEvent.click(screen.getByRole('button', { name: 'AI 中文要点' }))
+    expect(preview.getByText('适合谁读')).toBeTruthy()
+  }
+  expect(screen.getByRole('link', { name: /免费注册并添加来源/ }).getAttribute('href')).toBe('/register')
+})
+
+it('redirects the authenticated root to articles', () => {
+  vi.mocked(isLoggedIn).mockReturnValue(true)
+  view()
+  expect(screen.getByTestId('path').textContent).toBe('/articles')
+  expect(screen.getByText('Private articles')).toBeTruthy()
+  expect(screen.queryByRole('group', { name: '选择样例文章' })).toBeNull()
+})
+
+it.each(['/articles', '/feeds', '/settings', '/interests', '/stats', '/admin'])('keeps %s private', path => {
+  view(path)
+  expect(screen.getByTestId('path').textContent).toBe('/login')
+  expect(screen.getByText('Login required')).toBeTruthy()
+})

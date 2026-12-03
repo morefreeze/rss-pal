@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import VerifiedAccountAccess from '../src/components/VerifiedAccountAccess'
 const mocks = vi.hoisted(() => ({
@@ -252,4 +252,40 @@ it('does not start QQ authorization when popup opening is blocked', async () => 
  fireEvent.click(screen.getByRole('button',{name:'QQ登录'}))
  expect((await screen.findByRole('alert')).textContent).toBe('请允许弹出窗口后重试 QQ 登录')
  expect(mocks.start).not.toHaveBeenCalled()
+})
+
+for (const mode of ['login', 'register'] as const) {
+  it(`places the styled remember checkbox below email inputs in ${mode} mode`, () => {
+    render(<VerifiedAccountAccess methods={methods} mode={mode} returnTo="/articles" />)
+    const checkbox = screen.getByRole('checkbox', { name: '记住此设备 90 天' })
+    expect(checkbox.closest('label')?.className).toBe('account-remember')
+    expect(screen.getByLabelText('邮箱验证码').compareDocumentPosition(checkbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('region', { name: mode === 'register' ? '验证注册' : '验证登录' })).toBeTruthy()
+    expect(screen.getByText(mode === 'register' ? '其他注册方式' : '其他登录方式')).toBeTruthy()
+    expect(screen.getByRole('group', { name: mode === 'register' ? '第三方注册' : '第三方登录' })).toBeTruthy()
+  })
+}
+
+it('shows sending feedback on the code button while keeping registration action explicit', async () => {
+  let finishSend!: (result: { challenge_id: string; retry_after: number }) => void
+  mocks.send.mockImplementationOnce(() => new Promise(resolve => { finishSend = resolve }))
+  render(<VerifiedAccountAccess methods={methods} mode="register" returnTo="/articles" />)
+  fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'reader@example.com' } })
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '发送验证码' }).disabled).toBe(false))
+  fireEvent.click(screen.getByRole('button', { name: '发送验证码' }))
+  expect(await screen.findByRole('button', { name: '发送中…' })).toBeTruthy()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '验证并注册' }).disabled).toBe(true)
+  expect(screen.queryByText('处理中…')).toBeNull()
+  await waitFor(() => expect(mocks.send).toHaveBeenCalled())
+  await act(async () => finishSend({ challenge_id: 'new-code', retry_after: 60 }))
+  expect(screen.getByRole('button', { name: '60 秒后重发' })).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toContain('验证码已发送')
+})
+
+it('keeps the remember choice available for OAuth-only registration', async () => {
+  mocks.start.mockRejectedValueOnce(new Error('fixture stop'))
+  render(<VerifiedAccountAccess methods={{ ...methods, email: false }} mode="register" returnTo="/articles" />)
+  fireEvent.click(screen.getByRole('checkbox', { name: '记住此设备 90 天' }))
+  fireEvent.click(screen.getByRole('button', { name: '使用 Google 继续' }))
+  await waitFor(() => expect(mocks.start).toHaveBeenCalledWith('google', '/articles', false, false))
 })

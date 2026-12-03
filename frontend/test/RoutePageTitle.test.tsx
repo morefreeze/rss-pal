@@ -64,3 +64,9 @@ describe('RoutePageTitle', () => {
     expect(document.title).toBe('候选源里的一篇文章 - RSS Pal')
   })
 })
+
+it('gives anonymous visitors a descriptive homepage title', () => {
+  localStorage.clear()
+  render(<MemoryRouter initialEntries={['/']}><RoutePageTitle /></MemoryRouter>)
+  expect(document.title).toBe('中文 AI 摘要与个人 RSS 阅读台 - RSS Pal')
+})

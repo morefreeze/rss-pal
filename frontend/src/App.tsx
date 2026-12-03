@@ -5,6 +5,7 @@ import { clearPrivateSessionState } from './api/privateSession'
 import { prepareMobilePush } from './utils/mobilePushDevice'
 import { useConnectionKeepAlive } from './hooks/useConnectionKeepAlive'
 import LoginPage from './pages/LoginPage'
+import LandingPage from './pages/LandingPage'
 import AccountAuthComplete from './pages/AccountAuthComplete'
 import RegisterPage from './pages/RegisterPage'
 import FeedListPage from './pages/FeedListPage'
@@ -104,6 +105,7 @@ export function AppRoutes({
   if (checkingPreviewRole && isPreviewPath(pathname)) return null
   return (
     <Routes>
+      <Route path="/" element={isLoggedIn() ? <Navigate to="/articles" replace /> : <LandingPage />} />
       <Route path="/login" element={<LoginPage onLogin={onLogin} />} />
       <Route path="/register" element={<RegisterPage onLogin={onLogin} />} />
       <Route path="/auth/complete" element={<AccountAuthComplete onLogin={onLogin} />} />
@@ -111,7 +113,6 @@ export function AppRoutes({
       <Route path="/extension-config" element={<ExtensionConfigPage />} />
       <Route path="/capture" element={<ShareCapturePage />} />
       <Route element={<RequireAuth user={user} onLogout={onLogout} onUserUpdate={onLogin} onboardingReady={onboardingReady} allowPreviews={allowPreviews} />}>
-        <Route index element={<Navigate to="/articles" replace />} />
         <Route path="feeds" element={<FeedListPage />} />
         <Route path="feeds/health" element={<FeedHealthPage />} />
         <Route path="articles" element={<ArticleListPage allowLegacyBriefing={allowPreviews} />} />

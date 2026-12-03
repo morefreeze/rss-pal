@@ -64,3 +64,12 @@
 }
 
 body:is([data-theme='night'], [data-theme='neon']) .login-page { --danger: #ff9a9a; color-scheme: dark; }
+
+.login-footer .login-register-link { display: inline-block; padding: 6px 12px; margin-left: 4px; border: 1px solid var(--accent); border-radius: 5px; font-weight: 600; }
+.login-about { display: inline-block; color: var(--fg-muted); margin: 20px 8px 0 0; font-size: 12px; padding: 6px; }
+.login-page .account-remember input {
+  appearance: none; display: grid; place-content: center; border: 1px solid var(--fg-muted); border-radius: 3px; background: var(--surface); padding: 0;
+}
+.login-page .account-remember input:checked { background: var(--accent); border-color: var(--accent); }
+.login-page .account-remember input:checked::after { content: ''; width: 8px; height: 4px; border: solid var(--accent-fg); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+@media (forced-colors: active) { .login-page .account-remember input { appearance: auto; } .login-page .account-remember input::after { display: none; } }

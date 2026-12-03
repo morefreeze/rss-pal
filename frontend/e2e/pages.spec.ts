@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { articles, expect, test, user } from './fixtures'
+import { landingSamples } from '../src/data/landingSamples'
 
 async function activate(target: Locator) {
   if (test.info().project.use.hasTouch) await target.tap()
@@ -55,6 +56,57 @@ async function expectArticle(page: Page, id = 1) {
   await expect(page.getByRole('button', { name: '更多操作', exact: true })).toBeVisible()
   await page.evaluate(() => document.fonts.ready)
 }
+
+test('anonymous homepage offers real samples and registration without horizontal overflow', async ({ page, app }) => {
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveTitle('中文 AI 摘要与个人 RSS 阅读台 - RSS Pal')
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('30 秒')
+  await expectNoHorizontalOverflow(page)
+  await activate(page.getByRole('link', { name: /先看真实样例/ }))
+  const preview = page.getByRole('article', { name: '样例预览' })
+  for (const sample of landingSamples) {
+    await activate(page.getByRole('group', { name: '选择样例文章' }).getByRole('button', { name: new RegExp(sample.title) }))
+    await expect(preview.getByRole('heading', { name: sample.title })).toBeVisible()
+    await expect(preview.getByText(sample.conclusion)).toBeVisible()
+    await activate(page.getByRole('button', { name: '原文对照' }))
+    await expect(preview.getByText(sample.excerpt, { exact: true })).toBeVisible()
+    await expect(preview.getByRole('link', { name: /阅读完整原文/ })).toHaveAttribute('href', sample.url)
+    await expectNoHorizontalOverflow(page)
+    await activate(page.getByRole('button', { name: 'AI 中文要点' }))
+  }
+  await expect(page.getByRole('link', { name: /免费注册并添加来源/ })).toHaveAttribute('href', '/register')
+  expect(app.requests.some(request => request.path === '/api/auth/me')).toBe(false)
+  await page.screenshot({ path: test.info().outputPath('landing.png'), fullPage: true })
+})
+
+test('authenticated homepage opens the existing article workspace', async ({ page, app }) => {
+  await app.signIn()
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/articles$/)
+  await expect(page.getByRole('link', { name: articles[0].title, exact: true })).toBeVisible()
+})
+
+test('public registration and login share the same accessible visual shell', async ({ page }) => {
+  await page.route('**/api/auth/methods', route => route.fulfill({ json: { public_registration: true, legacy_password: true, email: true, github: true, google: true, qq: true, apple: false } }))
+  await page.route('**/api/auth/registration-config', route => route.fulfill({ json: { available: true, provider: 'tencent', site_key: 'page-ci' } }))
+  await page.goto('/register?intent=use&share=s%3Ao6XKeCZTDZ22')
+  await expect(page.getByRole('main').getByRole('heading', { level: 1, name: '注册 RSS Pal' })).toBeVisible()
+  await expect(page.getByText('其他注册方式', { exact: true })).toBeVisible()
+  await expect(page.getByText(/先完成安全验证，再查收 6 位邮箱验证码/)).toBeVisible()
+  const codeBounds = (await page.getByLabel('邮箱验证码', { exact: true }).boundingBox())!
+  const checkboxBounds = (await page.getByRole('checkbox', { name: '记住此设备 90 天' }).boundingBox())!
+  expect(checkboxBounds.y).toBeGreaterThan(codeBounds.y + codeBounds.height)
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: test.info().outputPath('register.png'), fullPage: true })
+  await activate(page.getByRole('link', { name: '已有账号？登录' }))
+  await expect(page).toHaveURL(/\/login\?intent=use&share=s%3Ao6XKeCZTDZ22/)
+  await expect(page.getByRole('heading', { level: 1, name: '登录 RSS Pal' })).toBeVisible()
+  await expect(page.getByText('其他登录方式', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: '免费注册' })).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: test.info().outputPath('login.png'), fullPage: true })
+})
 
 test('login handles an error and opens the article list after successful submission', async ({ page, app }) => {
   await page.goto('/login')

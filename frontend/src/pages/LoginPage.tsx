@@ -104,7 +104,8 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
           </button>
         </VerifiedAccountAccess> : passwordForm}
         <footer className="login-footer">
-          <p>还没有账号？ <Link to={`/register${authSearch(intent)}`}>{methods?.public_registration ? '注册账号' : intent.shareRef ? '通过分享邀请注册' : '使用邀请码注册'}</Link></p>
+          <p>还没有账号？ <Link className="login-register-link" to={`/register${authSearch(intent)}`}>{methods?.public_registration ? '免费注册' : intent.shareRef ? '通过分享邀请注册' : '使用邀请码注册'}</Link></p>
+          <Link className="login-about" to="/">了解 RSS Pal</Link>
           <a className="login-privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
         </footer>
       </div>

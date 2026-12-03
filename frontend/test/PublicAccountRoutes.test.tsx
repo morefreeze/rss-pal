@@ -61,6 +61,10 @@ it('public signup removes invite/password fields and preserves subscription inte
     </MemoryRouter>,
   )
   expect(await screen.findByText('verified register')).toBeTruthy()
+  expect(screen.getByRole('main').className).toBe('login-page')
+  expect(screen.getByRole('heading', { level: 1, name: '注册 RSS Pal' })).toBeTruthy()
+  expect(screen.getByText('输入邮箱后先完成安全验证，再查收 6 位邮箱验证码，无需邀请码。')).toBeTruthy()
+  expect(document.querySelector('.login-brand img')?.getAttribute('src')).toBe('/favicon.svg')
   expect(screen.queryByPlaceholderText('邀请码')).toBeNull()
   expect(screen.queryByPlaceholderText('密码（至少 6 位）')).toBeNull()
   expect(
@@ -74,7 +78,7 @@ it('keeps public registration visible and legacy password login accessible', asy
     </MemoryRouter>,
   )
   expect(await screen.findByText('verified login')).toBeTruthy()
-  expect(screen.getByRole('link', { name: '注册账号' })).toBeTruthy()
+  expect(screen.getByRole('link', { name: '免费注册' })).toBeTruthy()
   expect(screen.queryByPlaceholderText('密码')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '使用账号密码登录' }))
   expect(screen.getByPlaceholderText('密码')).toBeTruthy()

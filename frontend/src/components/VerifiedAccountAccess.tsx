@@ -47,6 +47,7 @@ export default function VerifiedAccountAccess({
     [localRemember, setLocalRemember] = useState(true),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
+    [activity, setActivity] = useState<'sending' | 'verifying' | 'oauth' | null>(null),
     [sent, setSent] = useState(false)
   const remember = rememberSession?.value ?? localRemember
   const setRemember = rememberSession?.onChange ?? setLocalRemember
@@ -98,6 +99,7 @@ export default function VerifiedAccountAccess({
       run = ++generation.current
     inflight.current = true
     setBusy(true)
+    setActivity('sending')
     setError('')
     const active = () =>
       generation.current === run && currentAccountID() === owner
@@ -125,6 +127,7 @@ export default function VerifiedAccountAccess({
       if (generation.current === run) {
         inflight.current = false
         setBusy(false)
+        setActivity(null)
         setProof('')
         setAttempt((v) => v + 1)
       }
@@ -141,6 +144,7 @@ export default function VerifiedAccountAccess({
       run = ++generation.current
     inflight.current = true
     setBusy(true)
+    setActivity('verifying')
     setError('')
     try {
       const result = await verifyEmailCode(challenge, code, remember, binding)
@@ -161,6 +165,7 @@ export default function VerifiedAccountAccess({
       if (generation.current === run) {
         inflight.current = false
         setBusy(false)
+        setActivity(null)
       }
     }
   }
@@ -173,6 +178,7 @@ export default function VerifiedAccountAccess({
     const run = ++generation.current
     inflight.current = true
     setBusy(true)
+    setActivity('oauth')
     setError('')
     try {
       if (provider === 'qq') {
@@ -194,6 +200,7 @@ export default function VerifiedAccountAccess({
       if (generation.current === run) {
         inflight.current = false
         setBusy(false)
+        setActivity(null)
       }
     }
   }
@@ -207,26 +214,8 @@ export default function VerifiedAccountAccess({
   return (
     <section
       className="verified-account-access"
-      aria-label={binding ? '绑定登录方式' : '验证登录'}
+      aria-label={binding ? '绑定登录方式' : mode === 'register' ? '验证注册' : '验证登录'}
     >
-      {!binding && mode !== 'login' && (
-        <label
-          style={{
-            display: 'flex',
-            gap: 6,
-            alignItems: 'center',
-            margin: '12px 0',
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={remember}
-            onChange={(e) => setRemember(e.target.checked)}
-            style={{ width: 'auto' }}
-          />
-          记住此设备 90 天
-        </label>
-      )}
       {primaryForm ?? <>
       {methods.email && (
         <form onSubmit={verify}>
@@ -249,7 +238,7 @@ export default function VerifiedAccountAccess({
             }}
           />
           <div
-            style={{ display: 'flex', gap: 8, alignItems: 'end', marginTop: mode === 'login' ? 16 : 8 }}
+            style={{ display: 'flex', gap: 8, alignItems: 'end', marginTop: 16 }}
           >
             <div style={{ flex: 1, minWidth: 0 }}>
               <label htmlFor="verified-code">邮箱验证码</label>
@@ -270,7 +259,7 @@ export default function VerifiedAccountAccess({
               disabled={busy || cooldown > 0 || !emailReady}
               onClick={() => void send()}
             >
-              {cooldown > 0 ? `${cooldown} 秒后重发` : '发送验证码'}
+              {activity === 'sending' ? '发送中…' : cooldown > 0 ? `${cooldown} 秒后重发` : '发送验证码'}
             </button>
           </div>
           {captcha?.provider === 'turnstile' && !binding && (
@@ -285,7 +274,7 @@ export default function VerifiedAccountAccess({
               验证码已发送，请检查收件箱和垃圾邮件。
             </p>
           )}
-          {mode === 'login' && (
+          {!binding && (
             <label className="account-remember">
               <input type="checkbox" checked={remember} disabled={busy} onChange={e => setRemember(e.target.checked)} />
               记住此设备 90 天
@@ -296,8 +285,8 @@ export default function VerifiedAccountAccess({
             style={{ width: '100%' }}
             disabled={busy || !challenge || !/^\d{6}$/.test(code)}
           >
-            {busy
-              ? '处理中…'
+            {activity === 'verifying'
+              ? '验证中…'
               : binding
                 ? '验证并绑定'
                 : mode === 'register'
@@ -306,7 +295,7 @@ export default function VerifiedAccountAccess({
           </button>
         </form>
       )}
-      {mode === 'login' && !methods.email && (
+      {!binding && !methods.email && (
         <label className="account-remember">
           <input type="checkbox" checked={remember} disabled={busy} onChange={e => setRemember(e.target.checked)} />
           记住此设备 90 天
@@ -316,8 +305,8 @@ export default function VerifiedAccountAccess({
       {children}
       {(['google', 'github', 'qq', 'apple'] as const).some(provider => methods[provider]) && (
         <div className={binding ? 'account-provider-bindings' : 'account-provider-logins'}>
-          {!binding && <div className="account-provider-divider">其他登录方式</div>}
-          <div className="account-provider-buttons" role="group" aria-label={binding ? '第三方账号绑定' : '第三方登录'}>
+          {!binding && <div className="account-provider-divider">{mode === 'register' ? '其他注册方式' : '其他登录方式'}</div>}
+          <div className="account-provider-buttons" role="group" aria-label={binding ? '第三方账号绑定' : mode === 'register' ? '第三方注册' : '第三方登录'}>
             {(['google', 'github', 'qq', 'apple'] as const).filter(provider => methods[provider]).map(provider => {
               const name = { google: 'Google', github: 'GitHub', qq: 'QQ', apple: 'Apple' }[provider]
               const label = binding ? `绑定 ${name}` : provider === 'qq' ? 'QQ登录' : `使用 ${name} 继续`
@@ -343,7 +332,7 @@ export default function VerifiedAccountAccess({
         </div>
       )}
       {!methods.email && !methods.google && !methods.github && !methods.qq && !methods.apple && (
-        <p className="text-muted">验证登录暂时不可用，请稍后再试。</p>
+        <p className="text-muted">{mode === 'register' ? '验证注册' : binding ? '绑定登录方式' : '验证登录'}暂时不可用，请稍后再试。</p>
       )}
       {error && (
         <p
