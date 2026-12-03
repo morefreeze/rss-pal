@@ -272,16 +272,17 @@ export default function FeedListPage() {
       try {
         const result = await within(fetchFeedNow(feed.id), 12000)
         await loadFeeds().catch(() => {})
-        if (wasEmpty && result.new_articles > 0) {
-          const first = await within(getArticles({ feed_id: feed.id, limit: 1 }), 4000).then(rows => rows?.[0]).catch(() => undefined)
-          if (first && mounted.current && visit.current === startVisit && progressAccountId() === owner) {
-            toast.success('订阅成功，正在打开第一篇文章…')
-            navigate(`/articles/${first.id}`, { state: { from: '/articles' } })
-          }
-        }
         setAddSuccess(`已添加「${result.feed_title || feed.url}」，抓取到 ${result.new_articles} 篇新文章${result.pending_articles ? '，其余文章将在后台继续获取' : ''}`)
       } catch {
         setAddSuccess('订阅已添加，后台将自动抓取文章')
+      }
+      if (wasEmpty) {
+        const first = await within(getArticles({ feed_id: feed.id, limit: 1 }), 4000).then(rows => rows?.[0]).catch(() => undefined)
+        if (first && mounted.current && visit.current === startVisit && progressAccountId() === owner) {
+          toast.success('订阅成功，正在打开第一篇文章…')
+          navigate(`/articles/${first.id}`, { state: { from: '/articles' } })
+          return
+        }
       }
       if (!wasEmpty) setTimeout(() => { if (mounted.current) setAddSuccess('') }, 5000)
     } catch (err: any) {

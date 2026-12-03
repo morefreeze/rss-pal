@@ -133,6 +133,7 @@ it('retains an actionable banner when the first subscription has no article yet'
   client.previewFeed.mockResolvedValue({ feed_title: '预览结果', actual_url: item.url, feed_type: 'rss', items: [] })
   client.addFeed.mockResolvedValue({ id: 51, url: item.url })
   client.fetchFeedNow.mockResolvedValue({ new_articles: 0, feed_title: '目录新闻' })
+  client.getArticles.mockResolvedValue([])
   render(<MemoryRouter initialEntries={['/feeds']}><CurrentLocation /><FeedListPage /></MemoryRouter>)
   fireEvent.click(await screen.findByRole('button', { name: /^传统媒体.*1 个源$/ }))
   fireEvent.click(screen.getByRole('button', { name: `预览 ${item.title}` }))
@@ -142,7 +143,21 @@ it('retains an actionable banner when the first subscription has no article yet'
   await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
   expect(screen.getByRole('link', { name: '查看文章列表 →' })).toBeTruthy()
   expect(screen.getByText('/feeds')).toBeTruthy()
-  expect(client.getArticles).not.toHaveBeenCalled()
+  expect(client.getArticles).toHaveBeenCalledWith({ feed_id: 51, limit: 1 })
+})
+
+it('opens the first readable article even when fetchFeedNow reports 0 new articles', async () => {
+  client.previewFeed.mockResolvedValue({ feed_title: '预览结果', actual_url: item.url, feed_type: 'rss', items: [] })
+  client.addFeed.mockResolvedValue({ id: 51, url: item.url })
+  client.fetchFeedNow.mockResolvedValue({ new_articles: 0, feed_title: '目录新闻' })
+  client.getArticles.mockResolvedValue([{ id: 82 }])
+  render(<MemoryRouter initialEntries={['/feeds']}><CurrentLocation /><FeedListPage /></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: /^传统媒体.*1 个源$/ }))
+  fireEvent.click(screen.getByRole('button', { name: `预览 ${item.title}` }))
+  await screen.findByText('预览结果')
+  fireEvent.click(screen.getByRole('button', { name: /确认订阅/ }))
+  await screen.findByText('/articles/82')
+  expect(client.getArticles).toHaveBeenCalledWith({ feed_id: 51, limit: 1 })
 })
 
 it('keeps existing subscribers on management after adding another source', async () => {
