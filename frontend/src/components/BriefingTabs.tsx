@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { setBriefingLastTab, BriefingTab } from '../api/client'
+import './BriefingPage.css'
 
 interface Props {
   current: BriefingTab
@@ -9,32 +10,15 @@ export default function BriefingTabs({ current }: Props) {
   const onClick = (tab: BriefingTab) => {
     setBriefingLastTab(tab).catch(() => { /* best-effort */ })
   }
-  const baseStyle: React.CSSProperties = {
-    padding: '8px 16px',
-    borderRadius: 8,
-    textDecoration: 'none',
-    fontWeight: 600,
-    fontSize: 14,
-  }
-  const activeStyle: React.CSSProperties = {
-    ...baseStyle,
-    background: 'var(--accent, #2563eb)',
-    color: '#fff',
-  }
-  const inactiveStyle: React.CSSProperties = {
-    ...baseStyle,
-    background: 'transparent',
-    color: 'var(--fg)',
-    border: '1px solid var(--border)',
-  }
+
   return (
-    <div role="tablist" style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+    <div role="tablist" aria-label="简报周期" className="briefing-tabs">
       <Link
         to="/daily"
         role="tab"
         aria-selected={current === 'daily'}
         onClick={() => onClick('daily')}
-        style={current === 'daily' ? activeStyle : inactiveStyle}
+        className={`briefing-tab${current === 'daily' ? ' active' : ''}`}
       >
         日报
       </Link>
@@ -43,7 +27,7 @@ export default function BriefingTabs({ current }: Props) {
         role="tab"
         aria-selected={current === 'weekly'}
         onClick={() => onClick('weekly')}
-        style={current === 'weekly' ? activeStyle : inactiveStyle}
+        className={`briefing-tab${current === 'weekly' ? ' active' : ''}`}
       >
         周报
       </Link>

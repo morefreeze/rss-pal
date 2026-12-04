@@ -1,105 +1,95 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getBriefingIndex, BriefingIndex } from '../api/client'
+import {
+  buildRecentWeeks,
+  classifyWeeklyPeriod,
+  formatWeekRangeShort,
+  formatYMD,
+  monthRelativeWeekNumber,
+  parseYMD,
+  type WeeklyPeriodStatus,
+} from '../utils/briefingDates'
+import './BriefingPage.css'
 
 interface Props {
   currentWeekStart: string             // YYYY-MM-DD (Monday Asia/Shanghai)
   onPick: (weekStart: string) => void
+  variant?: 'strip' | 'list'
+  index?: BriefingIndex | null
 }
 
-type Status = 'done' | 'pending' | 'disabled' | 'today'
-
-function pad(n: number): string {
-  return n < 10 ? '0' + n : '' + n
-}
-function ymd(d: Date): string {
-  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate())
-}
-// Anchor every "calendar date" at 12:00 UTC so getUTCDay/Month/Date return
-// the intended Shanghai calendar values regardless of the runtime tz.
-function parseMondayUTC(s: string): Date {
-  const [y, m, d] = s.split('-').map(Number)
-  return new Date(Date.UTC(y, m - 1, d, 12))
+function statusBadge(ws: string, status: WeeklyPeriodStatus): string {
+  if (status === 'today') return '本周'
+  if (status === 'pending') return '生成中'
+  return `W${monthRelativeWeekNumber(ws)}`
 }
 
-// monthRelativeWeekNumber uses the ISO 8601 anchor: a week belongs to the
-// month containing its Thursday (equivalent to "≥ 4 days of the week fall in
-// that month"). W1 is the first such week of the month, W2 the next, etc.
-function monthRelativeWeekNumber(weekStart: string): number {
-  const monday = parseMondayUTC(weekStart)
-  const thursday = new Date(monday); thursday.setUTCDate(monday.getUTCDate() + 3)
-  const year = thursday.getUTCFullYear()
-  const month0 = thursday.getUTCMonth()
-  // First Thursday of (year, month0):
-  const firstOfMonth = new Date(Date.UTC(year, month0, 1, 12))
-  const dow = firstOfMonth.getUTCDay() // 0=Sun..6=Sat
-  const offsetToFirstThursday = (4 - dow + 7) % 7
-  const firstThursday = new Date(firstOfMonth)
-  firstThursday.setUTCDate(firstOfMonth.getUTCDate() + offsetToFirstThursday)
-  // The week containing firstThursday is W1 — its Monday is 3 days earlier.
-  const firstW1Monday = new Date(firstThursday)
-  firstW1Monday.setUTCDate(firstThursday.getUTCDate() - 3)
-  const diffDays = Math.round((monday.getTime() - firstW1Monday.getTime()) / 86400000)
-  return Math.floor(diffDays / 7) + 1
-}
-
-function rangeText(weekStart: string): string {
-  const start = parseMondayUTC(weekStart)
-  const end = new Date(start); end.setUTCDate(start.getUTCDate() + 6)
-  return pad(start.getUTCMonth() + 1) + '.' + pad(start.getUTCDate())
-    + '-' + pad(end.getUTCMonth() + 1) + '.' + pad(end.getUTCDate())
-}
-
-function classify(ws: string, idx: BriefingIndex | null): Status {
-  if (!idx || !idx.this_week_start) return 'disabled'
-  if (ws === idx.this_week_start) return 'today'
-  if (idx.cached.includes(ws)) return 'done'
-  if (ws >= idx.pending_window_start && ws < idx.this_week_start) return 'pending'
-  return 'disabled'
-}
-
-export default function BriefingWCardStrip({ currentWeekStart, onPick }: Props) {
-  const [index, setIndex] = useState<BriefingIndex | null>(null)
+export default function BriefingWCardStrip({
+  currentWeekStart,
+  onPick,
+  variant = 'strip',
+  index: providedIndex,
+}: Props) {
+  const [fetchedIndex, setFetchedIndex] = useState<BriefingIndex | null>(null)
   const stripRef = useRef<HTMLDivElement>(null)
+  const index = providedIndex !== undefined ? providedIndex : fetchedIndex
 
   const anchor = index?.this_week_start ?? currentWeekStart
-  const weeks = useMemo(() => {
-    const anchorD = parseMondayUTC(anchor)
-    const out: string[] = []
-    for (let i = 7; i >= 0; i--) {
-      const d = new Date(anchorD); d.setUTCDate(anchorD.getUTCDate() - i * 7)
-      out.push(ymd(d))
-    }
-    return out
-  }, [anchor])
+  const weeks = useMemo(() => buildRecentWeeks(anchor, 8), [anchor])
 
   useEffect(() => {
-    if (weeks.length === 0) return
+    if (providedIndex !== undefined || weeks.length === 0) return
+    let active = true
     const from = weeks[0]
-    const to = parseMondayUTC(weeks[weeks.length - 1])
-    to.setUTCDate(to.getUTCDate() + 6)
-    getBriefingIndex('weekly', from, ymd(to))
-      .then(setIndex)
+    const last = parseYMD(weeks[weeks.length - 1])
+    if (!last) return
+    last.setUTCDate(last.getUTCDate() + 6)
+    getBriefingIndex('weekly', from, formatYMD(last))
+      .then(data => { if (active) setFetchedIndex(data) })
       .catch(() => { /* leave uncolored */ })
-  }, [weeks])
+    return () => { active = false }
+  }, [providedIndex, weeks])
 
   useEffect(() => {
+    if (variant !== 'strip') return
     const el = stripRef.current
     if (el) el.scrollLeft = el.scrollWidth
-  }, [weeks])
+  }, [variant, weeks])
+
+  if (variant === 'list') {
+    const newestFirst = [...weeks].reverse()
+    return (
+      <div className="briefing-week-list" role="list" aria-label="近期周报">
+        {newestFirst.map(ws => {
+          const status = classifyWeeklyPeriod(ws, index)
+          const disabled = status === 'disabled'
+          const isCurrent = ws === currentWeekStart
+          return (
+            <button
+              type="button"
+              role="listitem"
+              key={ws}
+              disabled={disabled}
+              aria-disabled={disabled}
+              aria-current={isCurrent ? 'true' : undefined}
+              data-status={status}
+              onClick={() => { if (!disabled) onPick(ws) }}
+              className="briefing-week-row"
+            >
+              <span className="briefing-status-dot" data-status={status} aria-hidden="true" />
+              <span className="briefing-week-row-range">{formatWeekRangeShort(ws)}</span>
+              <span className="briefing-week-row-badge">{statusBadge(ws, status)}</span>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
 
   return (
-    <div
-      ref={stripRef}
-      style={{
-        display: 'flex',
-        gap: 8,
-        overflowX: 'auto',
-        paddingBottom: 8,
-        marginBottom: 16,
-      }}
-    >
+    <div ref={stripRef} className="briefing-week-strip" aria-label="选择周报期数">
       {weeks.map(ws => {
-        const status = classify(ws, index)
+        const status = classifyWeeklyPeriod(ws, index)
         const disabled = status === 'disabled'
         const isCurrent = ws === currentWeekStart
         return (
@@ -111,33 +101,13 @@ export default function BriefingWCardStrip({ currentWeekStart, onPick }: Props) 
             aria-current={isCurrent ? 'true' : undefined}
             data-status={status}
             onClick={() => { if (!disabled) onPick(ws) }}
-            style={{
-              flex: '0 0 auto',
-              width: 88,
-              height: 'auto',
-              padding: '8px 6px',
-              lineHeight: 1,
-              border: isCurrent ? '2px solid var(--accent)' : '1px solid transparent',
-              borderRadius: 8,
-              background:
-                status === 'done' ? 'var(--cal-done)' :
-                status === 'pending' ? 'var(--cal-pending)' :
-                status === 'today' ? 'var(--cal-today)' :
-                'var(--cal-disabled)',
-              color:
-                status === 'done' || status === 'pending' || status === 'today' ? '#fff' :
-                'var(--fg)',
-              opacity: status === 'disabled' ? 0.45 : 1,
-              cursor: disabled ? 'not-allowed' : 'pointer',
-              textAlign: 'center',
-            }}
+            className="briefing-week-chip"
           >
-            <div style={{ fontSize: 18, fontWeight: 700, lineHeight: 1 }}>
-              W{monthRelativeWeekNumber(ws)}
+            <div className="briefing-week-chip-head">
+              <span className="briefing-status-dot" data-status={status} aria-hidden="true" />
+              <span>W{monthRelativeWeekNumber(ws)}</span>
             </div>
-            <div style={{ fontSize: 11, marginTop: 4, opacity: 0.9 }}>
-              {rangeText(ws)}
-            </div>
+            <div className="briefing-week-chip-range">{formatWeekRangeShort(ws)}</div>
           </button>
         )
       })}

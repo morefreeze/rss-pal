@@ -8,6 +8,7 @@ export interface ReadingWorkspaceValue {
   /** False for inactive modules, phone readers, and reader focus mode. */
   isListVisible: boolean
   isReaderOpen: boolean
+  showBriefingOverview?: boolean
   selectedArticleId: number | null
   isPhone: boolean
   isCompact: boolean

@@ -31,6 +31,9 @@ export default function ReadingWorkspace({ children, navigation, account, footer
   const isPhone = bp === 'phone'
   const route = resolveWorkspaceRoute(location.pathname, location.search, location.state, allowPreviews)
   const isReader = route?.articleId != null
+  const showBriefingOverview = !isReader
+    && route?.module === 'briefing'
+    && Boolean((location.state as { showBriefingOverview?: boolean } | null)?.showBriefingOverview)
   const [cached, setCached] = useState<Record<string, WorkspaceRoute>>(() => route ? { [route.cacheKey]: route } : {})
   // Update synchronously so opening a detail never mounts a duplicate list Outlet.
   if (route && cached[route.cacheKey]?.listPath !== route.listPath) {
@@ -119,10 +122,27 @@ export default function ReadingWorkspace({ children, navigation, account, footer
     setListWidth(next)
     try { localStorage.setItem('reading-workspace-list-width', String(next)) } catch { /* storage is optional */ }
   }
-  const closeReader = () => { setDrawerOpen(false); if (route && isReader) navigate(route.returnPath) }
-  const resetReaderToList = () => { setDrawerOpen(false); if (route && isReader) navigate(route.listPath) }
+  const closeReader = () => {
+    setDrawerOpen(false)
+    if (route && isReader) {
+      navigate(
+        route.returnPath,
+        route.module === 'briefing' ? { state: { showBriefingOverview: true } } : undefined,
+      )
+    }
+  }
+  const resetReaderToList = () => {
+    setDrawerOpen(false)
+    if (route && isReader) {
+      navigate(
+        route.listPath,
+        route.module === 'briefing' ? { state: { showBriefingOverview: true } } : undefined,
+      )
+    }
+  }
   const shared: ReadingWorkspaceValue | null = route ? {
     activeModule: route.module, isActive: true, isListVisible: !(isPhone && isReader) && !focusMode, isReaderOpen: isReader,
+    showBriefingOverview,
     selectedArticleId: route.articleId, isPhone, isCompact: !isPhone,
     listPath: route.listPath, returnPath: route.returnPath, getListScrollElement: () => isPhone ? null : listElements.current[route.cacheKey],
     closeReader, openScopes, sidebarTarget, overviewTarget,
@@ -155,7 +175,7 @@ export default function ReadingWorkspace({ children, navigation, account, footer
     {Object.entries(cached).map(([key, saved]) => {
       const active = key === activeKey
       const hidden = !active || (isPhone && isReader) || focusMode
-      const value: ReadingWorkspaceValue = { ...shared!, activeModule: route?.module || saved.module, isActive: active, isListVisible: !hidden, isReaderOpen: active && isReader, selectedArticleId: active ? route?.articleId ?? null : null,
+      const value: ReadingWorkspaceValue = { ...shared!, activeModule: route?.module || saved.module, isActive: active, isListVisible: !hidden, isReaderOpen: active && isReader, showBriefingOverview: active && showBriefingOverview, selectedArticleId: active ? route?.articleId ?? null : null,
         isPhone, isCompact: !isPhone, listPath: saved.listPath, returnPath: active && route ? route.returnPath : saved.listPath, getListScrollElement: () => isPhone ? null : listElements.current[key], closeReader: active ? resetReaderToList : () => {}, openScopes, sidebarTarget, overviewTarget }
       return <div key={key} ref={el => { listElements.current[key] = el; if (el) el.inert = hidden || drawerOpen }} hidden={hidden} onFocusCapture={event => { listFocus.current[key] = event.target as HTMLElement }} onClickCapture={event => {
         const target = (event.target as HTMLElement).closest<HTMLElement>('a[href], button, [tabindex]')

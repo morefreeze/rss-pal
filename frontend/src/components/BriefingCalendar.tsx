@@ -1,54 +1,47 @@
 import UiIcon from './UiIcon'
 import { useEffect, useMemo, useState } from 'react'
 import { getBriefingIndex, BriefingIndex } from '../api/client'
+import {
+  classifyDailyCell,
+  formatYMD,
+  monthKeyFromYMD,
+  pad2,
+  parseYMD,
+  type DailyCellStatus,
+} from '../utils/briefingDates'
+import './BriefingPage.css'
 
 interface Props {
   currentDate: string                  // YYYY-MM-DD — the digest's shown_date
   onPick: (date: string) => void
-  onClose: () => void
-}
-
-type CellStatus = 'done' | 'pending' | 'disabled' | 'today' | 'future'
-
-function pad(n: number): string {
-  return n < 10 ? '0' + n : '' + n
-}
-
-// Anchor every "calendar date" at 12:00 UTC. That way getUTCDay / getUTCMonth /
-// getUTCDate return the intended Shanghai calendar values regardless of the
-// runtime tz: 12:00 UTC = 20:00 Shanghai, still the same calendar day.
-function ymd(d: Date): string {
-  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate())
-}
-
-function ymdToDate(s: string): Date {
-  const [y, m, d] = s.split('-').map(Number)
-  return new Date(Date.UTC(y, m - 1, d, 12))
+  onClose?: () => void
+  variant?: 'popover' | 'inline'
 }
 
 function firstOfMonth(year: number, month0: number): Date {
   return new Date(Date.UTC(year, month0, 1, 12))
 }
 
-function classifyCell(d: string, idx: BriefingIndex | null): CellStatus {
-  if (!idx || !idx.today_label) return 'disabled'
-  if (d > idx.today_label) return 'future'
-  if (d === idx.today_label) return 'today'
-  if (idx.cached.includes(d)) return 'done'
-  if (d >= idx.pending_window_start) return 'pending'
-  return 'disabled'
-}
-
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 
-export default function BriefingCalendar({ currentDate, onPick, onClose }: Props) {
-  const initialMonth = useMemo(() => {
-    const d = ymdToDate(currentDate)
-    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1)
+export default function BriefingCalendar({
+  currentDate,
+  onPick,
+  onClose,
+  variant = 'popover',
+}: Props) {
+  const fallbackMonth = useMemo(() => {
+    const d = parseYMD(currentDate) ?? new Date()
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`
   }, [currentDate])
 
-  const [month, setMonth] = useState(initialMonth)
+  const [month, setMonth] = useState(fallbackMonth)
   const [index, setIndex] = useState<BriefingIndex | null>(null)
+
+  useEffect(() => {
+    const nextMonth = monthKeyFromYMD(currentDate)
+    if (nextMonth) setMonth(nextMonth)
+  }, [currentDate])
 
   const [year, monthOneBased] = useMemo(() => {
     const [y, m] = month.split('-').map(Number)
@@ -57,15 +50,19 @@ export default function BriefingCalendar({ currentDate, onPick, onClose }: Props
   const month0 = monthOneBased - 1
 
   useEffect(() => {
+    let active = true
     const first = firstOfMonth(year, month0)
     const last = new Date(first)
     last.setUTCMonth(first.getUTCMonth() + 1)
     last.setUTCDate(0)
-    const fromDate = new Date(first); fromDate.setUTCDate(first.getUTCDate() - 7)
-    const toDate = new Date(last); toDate.setUTCDate(last.getUTCDate() + 7)
-    getBriefingIndex('daily', ymd(fromDate), ymd(toDate))
-      .then(setIndex)
+    const fromDate = new Date(first)
+    fromDate.setUTCDate(first.getUTCDate() - 7)
+    const toDate = new Date(last)
+    toDate.setUTCDate(last.getUTCDate() + 7)
+    getBriefingIndex('daily', formatYMD(fromDate), formatYMD(toDate))
+      .then(data => { if (active) setIndex(data) })
       .catch(() => { /* leave cells uncolored on error */ })
+    return () => { active = false }
   }, [year, month0])
 
   const grid = useMemo(() => {
@@ -79,7 +76,7 @@ export default function BriefingCalendar({ currentDate, onPick, onClose }: Props
       const d = new Date(gridStart)
       d.setUTCDate(gridStart.getUTCDate() + i)
       days.push({
-        date: ymd(d),
+        date: formatYMD(d),
         inMonth: d.getUTCMonth() === month0,
       })
     }
@@ -88,38 +85,47 @@ export default function BriefingCalendar({ currentDate, onPick, onClose }: Props
 
   const shiftMonth = (delta: number) => {
     const next = new Date(Date.UTC(year, month0 + delta, 1, 12))
-    setMonth(next.getUTCFullYear() + '-' + pad(next.getUTCMonth() + 1))
+    setMonth(`${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}`)
   }
+
+  const isInline = variant === 'inline'
 
   return (
     <div
-      role="dialog"
+      role={isInline ? 'region' : 'dialog'}
       aria-label="选择日期"
-      style={{
-        background: 'var(--surface)',
-        border: '1px solid var(--border)',
-        borderRadius: 8,
-        boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-        padding: 12,
-        width: 'min(280px, calc(100vw - 24px))',
-        boxSizing: 'border-box',
-      }}
+      className={`briefing-calendar briefing-calendar--${variant}`}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-        <button type="button" onClick={() => shiftMonth(-1)} aria-label="上一月" style={btnStyle}><UiIcon name="chevronLeft" /></button>
-        <div style={{ fontWeight: 600 }}>{year} 年 {monthOneBased} 月</div>
-        <button type="button" onClick={() => shiftMonth(1)} aria-label="下一月" style={btnStyle}><UiIcon name="chevronRight" /></button>
+      <div className="briefing-cal-header">
+        <button
+          type="button"
+          onClick={() => shiftMonth(-1)}
+          aria-label="上一月"
+          className="briefing-cal-nav"
+        >
+          <UiIcon name="chevronLeft" size={14} />
+        </button>
+        <div className="briefing-cal-month">{year}年{monthOneBased}月</div>
+        <button
+          type="button"
+          onClick={() => shiftMonth(1)}
+          aria-label="下一月"
+          className="briefing-cal-nav"
+        >
+          <UiIcon name="chevronRight" size={14} />
+        </button>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 2, marginBottom: 6 }}>
+      <div className="briefing-cal-weekdays">
         {WEEKDAY_LABELS.map(w => (
-          <div key={w} style={{ textAlign: 'center', fontSize: 11, color: 'var(--fg-muted)', padding: '2px 0' }}>{w}</div>
+          <div key={w} className="briefing-cal-weekday">{w}</div>
         ))}
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 2 }}>
+      <div className="briefing-cal-grid">
         {grid.map(({ date, inMonth }) => {
-          const status: CellStatus = inMonth ? classifyCell(date, index) : 'future'
+          const status: DailyCellStatus = inMonth ? classifyDailyCell(date, index) : 'future'
           const disabled = !inMonth || status === 'disabled' || status === 'future'
           const isCurrent = date === currentDate
+          const hasDot = inMonth && (status === 'done' || status === 'pending' || status === 'today')
           return (
             <button
               type="button"
@@ -129,49 +135,33 @@ export default function BriefingCalendar({ currentDate, onPick, onClose }: Props
               aria-current={isCurrent ? 'true' : undefined}
               onClick={() => { if (!disabled) onPick(date) }}
               data-status={inMonth ? status : 'out'}
-              style={{
-                height: 32,
-                minWidth: 0,
-                padding: 0,
-                fontSize: 13,
-                fontWeight: 500,
-                lineHeight: 1,
-                border: isCurrent ? '2px solid var(--accent)' : '1px solid transparent',
-                borderRadius: 4,
-                background:
-                  !inMonth ? 'transparent' :
-                  status === 'done' ? 'var(--cal-done)' :
-                  status === 'pending' ? 'var(--cal-pending)' :
-                  status === 'today' ? 'var(--cal-today)' :
-                  'var(--cal-disabled)',
-                color:
-                  !inMonth ? 'var(--fg-muted)' :
-                  status === 'done' || status === 'pending' || status === 'today' ? '#fff' :
-                  'var(--fg)',
-                opacity: !inMonth ? 0.45 : status === 'disabled' ? 0.45 : 1,
-                cursor: disabled ? 'not-allowed' : 'pointer',
-              }}
+              className="briefing-cal-cell"
             >
-              {Number(date.slice(-2))}
+              <span>{Number(date.slice(-2))}</span>
+              {hasDot && <span className="briefing-cal-dot" aria-hidden="true" />}
             </button>
           )
         })}
       </div>
-      <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
-        <button type="button" onClick={onClose} style={btnStyle}>关闭</button>
+      <div className="briefing-cal-legend" aria-hidden="true">
+        <span className="briefing-cal-legend-item">
+          <span className="briefing-cal-legend-dot briefing-cal-legend-dot--done" />
+          已生成
+        </span>
+        <span className="briefing-cal-legend-item">
+          <span className="briefing-cal-legend-dot briefing-cal-legend-dot--pending" />
+          生成中
+        </span>
+        <span className="briefing-cal-legend-item">
+          <span className="briefing-cal-legend-dot briefing-cal-legend-dot--today" />
+          今日
+        </span>
       </div>
+      {!isInline && onClose && (
+        <div className="briefing-cal-footer">
+          <button type="button" onClick={onClose} className="btn-ghost btn-sm">关闭</button>
+        </div>
+      )}
     </div>
   )
-}
-
-const btnStyle: React.CSSProperties = {
-  background: 'transparent',
-  border: '1px solid var(--border)',
-  borderRadius: 4,
-  padding: '4px 8px',
-  height: 'auto',
-  fontSize: 13,
-  fontWeight: 500,
-  cursor: 'pointer',
-  color: 'var(--fg)',
 }
