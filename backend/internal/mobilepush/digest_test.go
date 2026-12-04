@@ -28,12 +28,12 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 		(700,700,'https://example.org/own'), (701,701,'https://example.org/other')`)
 	exec(`INSERT INTO articles(id,feed_id,title,url) VALUES (710,700,'existing','https://example.org/710')`)
 	sub := webpush.Subscription{Endpoint: "https://web.push.apple.com/test-digest"}
-	if err := Enroll(ctx, db, 700, sub); err != nil {
+	if err := Enroll(ctx, db, 700, sub, Preferences{Frequency: "every_3h"}); err != nil {
 		t.Fatal(err)
 	}
 	slot := enrolledSlot(t, db, sub.Endpoint)
 	now := slot.Add(-time.Minute)
-	if err := Enroll(ctx, db, 701, sub); !errors.Is(err, ErrEndpointOwned) {
+	if err := Enroll(ctx, db, 701, sub, DefaultPreferences()); !errors.Is(err, ErrEndpointOwned) {
 		t.Fatalf("another account registered the device: %v", err)
 	}
 	exec(`INSERT INTO articles(id,feed_id,title,url) VALUES
@@ -56,7 +56,7 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 
 	deliveries := 0
 	var send deliverDigest
-	send = func(_ context.Context, actual webpush.Subscription, recent, total int, title string) (int, error) {
+	send = func(_ context.Context, actual webpush.Subscription, recent, total int, title string, articleID int) (int, error) {
 		deliveries++
 		want, err := repository.NewArticleRepository(db).GetUnreadCount(700)
 		if err != nil {
@@ -66,7 +66,7 @@ func TestDigestWaitsForWindowAndUsesAccountUnreadCount(t *testing.T) {
 		if deliveries == 2 {
 			expectedRecent, expectedTitle = 1, "late"
 		}
-		if actual.Endpoint != sub.Endpoint || recent != expectedRecent || total != deliveries+2 || total != want || title != expectedTitle {
+		if actual.Endpoint != sub.Endpoint || recent != expectedRecent || total != deliveries+2 || total != want || title != expectedTitle || (deliveries == 1 && articleID != 711) || (deliveries == 2 && articleID != 715) {
 			t.Fatalf("delivery has recent=%d total=%d title=%q, want %d recent, %d total and %q", recent, total, title, expectedRecent, want, expectedTitle)
 		}
 		if handled, err := processNext(ctx, db, send, now); err != nil || handled {
@@ -118,14 +118,14 @@ func TestDigestDoesNotRetryWithinWindowAfterFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	const endpoint = "https://web.push.apple.com/retry"
-	if err := Enroll(ctx, db, 700, webpush.Subscription{Endpoint: endpoint}); err != nil {
+	if err := Enroll(ctx, db, 700, webpush.Subscription{Endpoint: endpoint}, Preferences{Frequency: "every_3h"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO articles(id,feed_id,title,url) VALUES (710,700,'new','https://example.org/710')`); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
-	send := func(_ context.Context, _ webpush.Subscription, _, _ int, _ string) (int, error) {
+	send := func(_ context.Context, _ webpush.Subscription, _, _ int, _ string, _ int) (int, error) {
 		calls++
 		return 0, errors.New("provider outcome unknown")
 	}
@@ -152,22 +152,57 @@ func TestDigestDoesNotRetryWithinWindowAfterFailure(t *testing.T) {
 	}
 }
 
-func TestDigestWindowUsesBeijingTime(t *testing.T) {
-	now := time.Date(2026, 12, 1, 0, 55, 0, 0, time.UTC)
-	want := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
-	if got := digestWindow(now); !got.Equal(want) {
-		t.Fatalf("window starts at %s, want %s", got, want)
-	}
-}
-
 func enrolledSlot(t *testing.T, db *sql.DB, endpoint string) time.Time {
 	t.Helper()
 	var due time.Time
 	if err := db.QueryRowContext(t.Context(), `SELECT due_at FROM mobile_push_subscriptions WHERE endpoint = $1`, endpoint).Scan(&due); err != nil {
 		t.Fatal(err)
 	}
-	if !due.Equal(digestWindow(due)) {
+	if !eligibleWindow(due, Preferences{Frequency: "every_3h"}) {
 		t.Fatalf("device scheduled outside a Beijing boundary: %s", due)
 	}
 	return due
+}
+
+func TestDigestQuietLegacyWindowPreservesPendingArticles(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	ctx := t.Context()
+	if _, err := db.Exec("INSERT INTO users(id,username,password_hash) VALUES (700,'quiet-owner','x'); INSERT INTO feeds(id,owner_id,url) VALUES (700,700,'https://example.org/quiet')"); err != nil {
+		t.Fatal(err)
+	}
+	sub := webpush.Subscription{Endpoint: "https://web.push.apple.com/quiet"}
+	if err := Enroll(ctx, db, 700, sub, DefaultPreferences()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO articles(id,feed_id,title,url) VALUES (710,700,'new','https://example.org/710')"); err != nil {
+		t.Fatal(err)
+	}
+	midnight := time.Date(2026, 12, 1, 0, 0, 0, 0, beijingTime)
+	if _, err := db.Exec("UPDATE mobile_push_subscriptions SET due_at=$1", midnight); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	send := func(_ context.Context, _ webpush.Subscription, recent, total int, title string, articleID int) (int, error) {
+		calls++
+		if recent != 1 || total != 1 || articleID != 710 {
+			t.Fatalf("lost pending article: %d %d %d", recent, total, articleID)
+		}
+		return http.StatusCreated, nil
+	}
+	if handled, err := processNext(ctx, db, send, midnight); err != nil || !handled || calls != 0 {
+		t.Fatalf("quiet delivery: %v %v %d", handled, err, calls)
+	}
+	morning := midnight.Add(9 * time.Hour)
+	var due time.Time
+	if err := db.QueryRow("SELECT due_at FROM mobile_push_subscriptions").Scan(&due); err != nil || !due.Equal(morning) {
+		t.Fatalf("next morning: %v %v", due, err)
+	}
+	if handled, err := processNext(ctx, db, send, morning); err != nil || !handled || calls != 1 {
+		t.Fatalf("morning delivery: %v %v %d", handled, err, calls)
+	}
+	evening := midnight.Add(20 * time.Hour)
+	if err := db.QueryRow("SELECT due_at FROM mobile_push_subscriptions").Scan(&due); err != nil || !due.Equal(evening) {
+		t.Fatalf("next evening: %v %v", due, err)
+	}
 }

@@ -48,7 +48,11 @@ func ValidSubscription(s webpush.Subscription) bool {
 	return err == nil
 }
 
-func payload(recent, total int, title string) ([]byte, error) {
+func payload(recent, total int, title string, articleID int) ([]byte, error) {
+	target := "/articles"
+	if articleID > 0 {
+		target = fmt.Sprintf("/articles/%d", articleID)
+	}
 	body := fmt.Sprintf("新增 %d 篇，共 %d 篇未读", recent, total)
 	titleRunes := []rune(strings.Join(strings.Fields(title), " "))
 	if len(titleRunes) > 80 {
@@ -59,10 +63,11 @@ func payload(recent, total int, title string) ([]byte, error) {
 	}
 	return json.Marshal(map[string]any{
 		"app_badge": total,
+		"url":       target,
 		"notification": map[string]string{
 			"title":    "RSS Pal",
 			"body":     body,
-			"navigate": "/articles",
+			"navigate": target,
 		},
 	})
 }
@@ -83,11 +88,11 @@ func newSender(keys Keys) sender {
 	return sender{keys: keys, direct: direct, fcm: fcm}
 }
 
-func (s sender) send(ctx context.Context, subscription webpush.Subscription, recent, total int, title string) (int, error) {
+func (s sender) send(ctx context.Context, subscription webpush.Subscription, recent, total int, title string, articleID int) (int, error) {
 	if !ValidSubscription(subscription) {
 		return http.StatusGone, nil
 	}
-	message, err := payload(recent, total, title)
+	message, err := payload(recent, total, title, articleID)
 	if err != nil {
 		return 0, err
 	}

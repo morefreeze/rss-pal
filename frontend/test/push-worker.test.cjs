@@ -18,7 +18,7 @@ function worker() {
   }
   const script = fs.readFileSync(path.join(__dirname, '../public/push-worker.js'), 'utf8')
   vm.runInNewContext(script, { self, URL })
-  return { handlers, badges, shown, opened }
+  return { handlers, badges, shown, opened, self }
 }
 
 test('an unread digest produces one visible notification with the total badge', async () => {
@@ -46,4 +46,55 @@ test('clicking a digest opens the article list on the same site', async () => {
   await work
   assert.equal(closed, true)
   assert.deepEqual(opened, ['https://rss.example/articles'])
+})
+
+for (const url of ['/articles', '/articles/42', '/articles/1']) {
+  test(`notification preserves and opens the allowed URL ${url}`, async () => {
+    const { handlers, shown, opened } = worker()
+    let work
+    handlers.get('push')({ data: { json: () => ({ url }) }, waitUntil: p => { work = p } })
+    await work
+    assert.equal(shown[0].options.data.url, url)
+    handlers.get('notificationclick')({ notification: { data: shown[0].options.data, close() {} }, waitUntil: p => { work = p } })
+    await work
+    assert.deepEqual(opened, [`https://rss.example${url}`])
+  })
+}
+
+for (const url of ['https://evil.example/articles/42', '//evil.example/articles/42', '/settings', '/articles/0', '/articles/-1', '/articles/01', '/articles/1?next=evil', '/articles/1#fragment', '/articles/1/extra', '/articles/1\n', '/articles/%31', 42, null]) {
+  test(`rejects unsafe notification target ${JSON.stringify(url)} at receipt and click`, async () => {
+    const { handlers, shown, opened } = worker()
+    let work
+    handlers.get('push')({ data: { json: () => ({ url }) }, waitUntil: p => { work = p } })
+    await work
+    assert.equal(shown[0].options.data.url, '/articles')
+    handlers.get('notificationclick')({ notification: { data: { url }, close() {} }, waitUntil: p => { work = p } })
+    await work
+    assert.deepEqual(opened, ['https://rss.example/articles'])
+  })
+}
+
+test('navigates and focuses an existing same-origin client at the article', async () => {
+  const { handlers, opened, self } = worker()
+  const navigated = []
+  let focused = false
+  self.clients.matchAll = async () => [{ url: 'https://rss.example/settings', navigate: async target => {
+    navigated.push(target)
+    return { focus: async () => { focused = true } }
+  } }]
+  let work
+  handlers.get('notificationclick')({ notification: { data: { url: '/articles/42' }, close() {} }, waitUntil: p => { work = p } })
+  await work
+  assert.deepEqual(navigated, ['https://rss.example/articles/42'])
+  assert.equal(focused, true)
+  assert.deepEqual(opened, [])
+})
+
+test('opens an article when the existing client closes during navigation', async () => {
+  const { handlers, opened, self } = worker()
+  self.clients.matchAll = async () => [{ url: 'https://rss.example/articles', navigate: async () => { throw new Error('closed') } }]
+  let work
+  handlers.get('notificationclick')({ notification: { data: { url: '/articles/42' }, close() {} }, waitUntil: p => { work = p } })
+  await work
+  assert.deepEqual(opened, ['https://rss.example/articles/42'])
 })

@@ -1,4 +1,5 @@
 import UiIcon, { type UiIconName } from './UiIcon'
+import PostReadPushNudge from './PostReadPushNudge'
 import AccountDisplay, { type DisplayAccount } from './AccountDisplay'
 import { useState, useEffect, useRef } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
@@ -260,6 +261,7 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
   const account = <><details className="workspace-more"><summary title="更多"><UiIcon name="more" /><span className="workspace-nav-label">更多</span></summary><nav className="workspace-nav" aria-label="更多导航">{navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav></details>{user && <UserMenu user={user} onLogout={onLogout} />}</>
   return <>
     <ReadingWorkspace key={`${user?.id}:${allowPreviews}`} allowPreviews={allowPreviews} navigation={navigation} account={account} footer={<VersionFooter backend={backendVersion} />}><Outlet /></ReadingWorkspace>
+    <PostReadPushNudge key={user?.id} userID={user?.id} />
     <Toaster />
     <MiniPlayer />
     {showTabs && <MobileTabBar destinations={destinations} user={user} unreadCount={unreadCount} onLogout={onLogout} isAdmin={isAdmin} allowPreviews={allowPreviews} />}

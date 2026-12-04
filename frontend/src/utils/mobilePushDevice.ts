@@ -1,6 +1,10 @@
 const enrolledUserKey = 'rsspal:mobile-push-user'
 const digestTag = 'rss-pal-unread'
 
+export function isMobilePushEnrolled(userID: number): boolean {
+  try { return localStorage.getItem(enrolledUserKey) === String(userID) } catch { return false }
+}
+
 export function isInstalledApp(): boolean {
   return window.matchMedia?.('(display-mode: standalone)').matches === true ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true

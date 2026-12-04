@@ -13,23 +13,15 @@ import (
 	"github.com/bytedance/rss-pal/internal/repository"
 )
 
-const (
-	digestInterval = 3 * time.Hour
-	deliveryPeriod = 10 * time.Minute
-)
+const deliveryPeriod = 10 * time.Minute
 
 var beijingTime = time.FixedZone("Asia/Shanghai", 8*60*60)
 
-func digestWindow(now time.Time) time.Time {
-	local := now.In(beijingTime)
-	return time.Date(local.Year(), local.Month(), local.Day(), local.Hour()/3*3, 0, 0, 0, beijingTime)
-}
-
-type deliverDigest func(context.Context, webpush.Subscription, int, int, string) (int, error)
+type deliverDigest func(context.Context, webpush.Subscription, int, int, string, int) (int, error)
 
 func Run(ctx context.Context, db *sql.DB) {
 	var deliver deliverDigest
-	send := func(ctx context.Context, sub webpush.Subscription, recent, total int, title string) (int, error) {
+	send := func(ctx context.Context, sub webpush.Subscription, recent, total int, title string, articleID int) (int, error) {
 		if deliver == nil {
 			keys, err := LoadKeys(ctx, db)
 			if err != nil {
@@ -37,7 +29,7 @@ func Run(ctx context.Context, db *sql.DB) {
 			}
 			deliver = newSender(keys).send
 		}
-		return deliver(ctx, sub, recent, total, title)
+		return deliver(ctx, sub, recent, total, title, articleID)
 	}
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -69,21 +61,16 @@ func processNext(ctx context.Context, db *sql.DB, send deliverDigest, now time.T
 	}
 	defer tx.Rollback()
 
-	window := digestWindow(now)
-	next := window.Add(digestInterval)
 	var sub webpush.Subscription
 	var userID int
 	var previous string
-	err = tx.QueryRowContext(ctx, `
-		WITH candidate AS (
-			SELECT endpoint FROM mobile_push_subscriptions
-			WHERE due_at <= $1
-			ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED
-		)
-		UPDATE mobile_push_subscriptions s SET due_at = $2
-		FROM candidate c WHERE s.endpoint = c.endpoint
-		RETURNING s.endpoint, s.auth, s.p256dh, s.user_id, s.checked_snapshot::text
-	`, window, next).Scan(&sub.Endpoint, &sub.Keys.Auth, &sub.Keys.P256dh, &userID, &previous)
+	var window time.Time
+	var prefs Preferences
+	err = tx.QueryRowContext(ctx, `SELECT endpoint, auth, p256dh, user_id, checked_snapshot::text,
+ due_at, frequency, quiet_hours_enabled, quiet_start_hour, quiet_end_hour
+ FROM mobile_push_subscriptions WHERE due_at <= $1 ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED`, now).
+		Scan(&sub.Endpoint, &sub.Keys.Auth, &sub.Keys.P256dh, &userID, &previous, &window,
+			&prefs.Frequency, &prefs.QuietHoursEnabled, &prefs.QuietStartHour, &prefs.QuietEndHour)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -91,12 +78,20 @@ func processNext(ctx context.Context, db *sql.DB, send deliverDigest, now time.T
 		return false, err
 	}
 
+	next := nextDigestWindow(now, prefs)
+	// Invalid legacy/manual configurations stay silent, with a bounded recheck.
+	if next.IsZero() {
+		next = now.Add(24 * time.Hour)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mobile_push_subscriptions SET due_at = $2 WHERE endpoint = $1`, sub.Endpoint, next); err != nil {
+		return false, err
+	}
 	// Skip delivery when recovering outside the window. The unchanged checkpoint
 	// keeps these arrivals eligible at the next boundary.
-	if now.Sub(window) >= deliveryPeriod {
+	if !eligibleWindow(window, prefs) || now.Sub(window) >= deliveryPeriod {
 		return true, tx.Commit()
 	}
-	total, recent, title, checkpoint, err := repository.UnreadDigest(ctx, tx, userID, previous)
+	total, recent, articleID, title, checkpoint, err := repository.UnreadDigest(ctx, tx, userID, previous)
 	if err != nil {
 		return false, err
 	}
@@ -114,7 +109,7 @@ func processNext(ctx context.Context, db *sql.DB, send deliverDigest, now time.T
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	status, err := send(ctx, sub, recent, total, title)
+	status, err := send(ctx, sub, recent, total, title, articleID)
 	switch {
 	case err != nil:
 		log.Printf("Mobile push delivery: %v", err)

@@ -36,7 +36,7 @@ func TestValidateEndpoint(t *testing.T) {
 }
 
 func TestPayloadUsesTotalUnread(t *testing.T) {
-	body, err := payload(2, 20, "最新文章")
+	body, err := payload(2, 20, "最新文章", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestChromeUsesConfiguredEgressAndAppleUsesDirect(t *testing.T) {
 			Endpoint: "https://" + host + "/sample-endpoint",
 			Keys:     webpush.Keys{Auth: encode(make([]byte, 16)), P256dh: encode(recipient.PublicKey().Bytes())},
 		}
-		if status, err := dispatch.send(context.Background(), sub, 1, 2, "最新文章"); err != nil || status != http.StatusCreated {
+		if status, err := dispatch.send(context.Background(), sub, 1, 2, "最新文章", 42); err != nil || status != http.StatusCreated {
 			t.Fatalf("%s push status=%d err=%v", host, status, err)
 		}
 	}

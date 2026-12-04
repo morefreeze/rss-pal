@@ -1,5 +1,9 @@
 const digestTag = 'rss-pal-unread'
 
+function articleURL(value) {
+  return typeof value === 'string' && /^\/articles(?:\/[1-9][0-9]*)?$/.test(value) ? value : '/articles'
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting())
 })
@@ -21,6 +25,7 @@ async function showDigest(event) {
       body: message?.notification?.body || '查看未读文章',
       icon: '/apple-touch-icon.png',
       tag: digestTag,
+      data: { url: articleURL(message?.url) },
     }),
     Number.isSafeInteger(count) && count >= 0 && self.navigator.setAppBadge
       ? self.navigator.setAppBadge(count).catch(() => {})
@@ -34,11 +39,11 @@ async function showDigest(event) {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  event.waitUntil(openArticles())
+  event.waitUntil(openArticles(event.notification.data?.url))
 })
 
-async function openArticles() {
-  const target = new URL('/articles', self.location.origin).href
+async function openArticles(url) {
+  const target = new URL(articleURL(url), self.location.origin).href
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
   const existing = windows.find((client) => new URL(client.url).origin === self.location.origin)
   if (existing) {

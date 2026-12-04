@@ -1001,18 +1001,19 @@ func (r *ArticleRepository) GetUnreadCount(userID int) (int, error) {
 // UnreadDigest counts with the same rules as the app and captures a checkpoint
 // for this read. A concurrent article insert that commits later stays eligible
 // for the next digest, even when it started before this one.
-func UnreadDigest(ctx context.Context, db Querier, userID int, previous string) (total, recent int, title, checkpoint string, err error) {
+func UnreadDigest(ctx context.Context, db Querier, userID int, previous string) (total, recent, latestArticleID int, title, checkpoint string, err error) {
 	query := `WITH unread AS (
 		SELECT a.id, a.title, a.fetched_at,
 			NOT pg_visible_in_snapshot(a.mobile_push_arrival_xid, $2::pg_snapshot) AS is_new
 		` + unreadArticlesFrom + `
 	)
 	SELECT COUNT(*), COUNT(*) FILTER (WHERE is_new),
+ COALESCE((SELECT id FROM unread WHERE is_new ORDER BY fetched_at DESC NULLS LAST, id DESC LIMIT 1), 0),
 		COALESCE((SELECT title FROM unread WHERE is_new
 			ORDER BY fetched_at DESC NULLS LAST, id DESC LIMIT 1), ''),
 		pg_current_snapshot()::text
 	FROM unread`
-	err = db.QueryRowContext(ctx, query, userID, previous).Scan(&total, &recent, &title, &checkpoint)
+	err = db.QueryRowContext(ctx, query, userID, previous).Scan(&total, &recent, &latestArticleID, &title, &checkpoint)
 	return
 }
 

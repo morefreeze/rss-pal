@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/bytedance/rss-pal/internal/repository"
@@ -45,12 +46,25 @@ func Enrolled(ctx context.Context, db repository.Querier, userID int, endpoint s
 
 var ErrEndpointOwned = errors.New("push endpoint belongs to another account")
 
-func Enroll(ctx context.Context, db repository.Querier, userID int, sub webpush.Subscription) error {
+func ReadPreferences(ctx context.Context, db repository.Querier, userID int, endpoint string) (Preferences, bool, error) {
+	p := DefaultPreferences()
+	err := db.QueryRowContext(ctx, `SELECT frequency, quiet_hours_enabled, quiet_start_hour, quiet_end_hour
+ FROM mobile_push_subscriptions WHERE user_id = $1 AND endpoint = $2`, userID, endpoint).Scan(&p.Frequency, &p.QuietHoursEnabled, &p.QuietStartHour, &p.QuietEndHour)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DefaultPreferences(), false, nil
+	}
+	return p, err == nil, err
+}
+
+func Enroll(ctx context.Context, db repository.Querier, userID int, sub webpush.Subscription, p Preferences) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	next := nextDigestWindow(time.Now(), p)
 	result, err := db.ExecContext(ctx, `
-		INSERT INTO mobile_push_subscriptions (endpoint, user_id, auth, p256dh)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (endpoint) DO NOTHING
-	`, sub.Endpoint, userID, sub.Keys.Auth, sub.Keys.P256dh)
+ INSERT INTO mobile_push_subscriptions (endpoint, user_id, auth, p256dh, frequency, quiet_hours_enabled, quiet_start_hour, quiet_end_hour, due_at)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (endpoint) DO NOTHING
+ `, sub.Endpoint, userID, sub.Keys.Auth, sub.Keys.P256dh, p.Frequency, p.QuietHoursEnabled, p.QuietStartHour, p.QuietEndHour, next)
 	if err != nil {
 		return err
 	}
@@ -58,15 +72,32 @@ func Enroll(ctx context.Context, db repository.Querier, userID int, sub webpush.
 		return err
 	}
 	result, err = db.ExecContext(ctx, `
-		UPDATE mobile_push_subscriptions SET auth = $3, p256dh = $4
-		WHERE endpoint = $1 AND user_id = $2
-	`, sub.Endpoint, userID, sub.Keys.Auth, sub.Keys.P256dh)
+ UPDATE mobile_push_subscriptions SET auth = $3, p256dh = $4, frequency = $5, quiet_hours_enabled = $6,
+ quiet_start_hour = $7, quiet_end_hour = $8, due_at = $9 WHERE endpoint = $1 AND user_id = $2
+ `, sub.Endpoint, userID, sub.Keys.Auth, sub.Keys.P256dh, p.Frequency, p.QuietHoursEnabled, p.QuietStartHour, p.QuietEndHour, next)
 	if err != nil {
 		return err
 	}
 	n, err := result.RowsAffected()
 	if n == 0 && err == nil {
 		return ErrEndpointOwned
+	}
+	return err
+}
+
+func UpdatePreferences(ctx context.Context, db repository.Querier, userID int, endpoint string, p Preferences) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	result, err := db.ExecContext(ctx, `UPDATE mobile_push_subscriptions SET frequency = $3, quiet_hours_enabled = $4,
+ quiet_start_hour = $5, quiet_end_hour = $6, due_at = $7 WHERE endpoint = $1 AND user_id = $2`,
+		endpoint, userID, p.Frequency, p.QuietHoursEnabled, p.QuietStartHour, p.QuietEndHour, nextDigestWindow(time.Now(), p))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if n == 0 && err == nil {
+		return sql.ErrNoRows
 	}
 	return err
 }

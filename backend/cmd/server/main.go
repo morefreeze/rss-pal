@@ -483,6 +483,7 @@ func main() {
 		mobilePush := api.NewMobilePushHandler(adminDB)
 		apiGroup.POST("/settings/mobile-push/status", mobilePush.Status)
 		apiGroup.PUT("/settings/mobile-push", mobilePush.Enroll)
+		apiGroup.PATCH("/settings/mobile-push/preferences", mobilePush.UpdatePreferences)
 		apiGroup.DELETE("/settings/mobile-push", mobilePush.Remove)
 		apiGroup.GET("/settings/shortcuts", shortcutHandler.Status)
 		apiGroup.POST("/settings/shortcuts/pair", shortcutHandler.Pair)
