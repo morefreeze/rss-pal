@@ -69,7 +69,7 @@ export default function CuratedSourceDirectory({ items, onPreview }: Props) {
               </article>
             ))}
           </div>
-          {visible.length === 0 && <p className="text-muted" role="status">{matches ? '没有找到推荐源，试试其他关键词。' : '这个分类暂无已上架的推荐源。'}</p>}
+          {visible.length === 0 && <p className="text-muted" role="status">{matches ? '没有找到推荐源，试试其他关键词。' : '这个分类暂无推荐源。'}</p>}
         </>
       ) : (
         <div className="source-directory-grid">

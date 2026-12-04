@@ -1,3 +1,4 @@
+import InvalidShareState from "../components/InvalidShareState"
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useParams } from 'react-router-dom'
 import axios from 'axios'
@@ -140,7 +141,7 @@ export default function SharePage({ kind = 'long' }: SharePageProps) {
   }
 
   if (error === 'unavailable' || (!article && !error)) {
-    return <div className="public-reader-state card">分享链接无效或已过期</div>
+    return <InvalidShareState />
   }
 
   if (error === 'retryable' || !article) {

@@ -467,6 +467,8 @@ describe('SharePage public reader', () => {
     renderSharePage(`/${shortCode}`, false, false, 'short')
 
     expect(await screen.findByText('分享链接无效或已过期')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '了解 RSS Pal' }).getAttribute('href')).toBe('https://rss.morefreeze.top/')
+    expect(screen.getByRole('link', { name: '免费开始使用' }).getAttribute('href')).toBe('https://rss.morefreeze.top/register')
     expect(axiosMock.get).not.toHaveBeenCalled()
   })
 
@@ -475,6 +477,8 @@ describe('SharePage public reader', () => {
     renderSharePage(initial, false, false, kind)
 
     expect(await screen.findByText('分享链接无效或已过期')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '了解 RSS Pal' }).getAttribute('href')).toBe('https://rss.morefreeze.top/')
+    expect(screen.getByRole('link', { name: '免费开始使用' }).getAttribute('href')).toBe('https://rss.morefreeze.top/register')
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
   })
 
@@ -568,6 +572,8 @@ describe('SharePage public reader', () => {
     fireEvent.click(screen.getByRole('button', { name: 'missing token' }))
     expect(document.title).toBe('RSS Pal')
     expect(await screen.findByText('分享链接无效或已过期')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '了解 RSS Pal' }).getAttribute('href')).toBe('https://rss.morefreeze.top/')
+    expect(screen.getByRole('link', { name: '免费开始使用' }).getAttribute('href')).toBe('https://rss.morefreeze.top/register')
     expect(document.title).toBe('RSS Pal')
   })
 

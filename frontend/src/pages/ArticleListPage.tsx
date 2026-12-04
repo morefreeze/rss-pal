@@ -440,6 +440,15 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
   // Mirrors the embedded ClipPage's tag/source selection so the toolbar
   // (mark-all-read in particular) acts on the same subset the user sees.
   const [clipSelection, setClipSelection] = useState<ClipSelection>({ kind: 'all' })
+  const [clipListState, setClipListState] = useState<{ feedId?: number; count: number; loading: boolean }>({ count: 0, loading: true })
+  const clipEmptyState = <section className="card" style={{ padding: 24, textAlign: 'center' }}>
+    <h3>还没有网摘</h3>
+    <p className="text-muted">遇到微信长文、技术博客或 PDF，用浏览器扩展、书签或 iPhone 快捷指令一键收进网摘，自动生成中文要点。</p>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, marginTop: 16 }}>
+      <Link className="public-reader-primary-cta" to="/settings#tools">去配置收藏工具</Link>
+      <Link to="/articles">先去看看订阅文章</Link>
+    </div>
+  </section>
 
   // 网摘 (clip) mode: when the selected feed is the user's clip bin,
   // swap the regular article list for the tag-sidebar layout that used
@@ -1135,7 +1144,9 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
               已保存
             </label>
           )
-          const markAllReadEl = !searchQuery && (isClippingMode || articles.length > 0) && (
+          const markAllReadEl = !searchQuery && (isClippingMode
+            ? clipListState.feedId === selectedFeed && !clipListState.loading && clipListState.count > 0
+            : articles.length > 0) && (
             <button
               className="btn-ghost"
               onClick={handleMarkAllRead}
@@ -1173,14 +1184,12 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
         })()}
       </div>
 
-      {wantsClip && feedsLoaded && !feeds.find(f => f.feed_type === 'clip') && (
-        <div className="text-muted" style={{ padding: 24, textAlign: 'center' }}>
-          还没有网摘 — 安装浏览器扩展或书签后再来收藏文章。
-        </div>
-      )}
+      {wantsClip && !searchQuery && feedsLoaded && !feeds.find(f => f.feed_type === 'clip') && clipEmptyState}
 
       {isClippingMode && selectedFeed != null && (
         <ClipPage
+          emptyState={!searchQuery ? clipEmptyState : undefined}
+          onListStateChange={setClipListState}
           restrictToFeedId={selectedFeed}
           entryPath={articleEntryPath}
           sidebarOpen={true}

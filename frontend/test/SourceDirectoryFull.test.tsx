@@ -2,8 +2,60 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import SourceDirectory from '../src/components/SourceDirectory'
 import type { DirectoryRoute, FullSourceDirectory } from '../src/api/sourceDirectory'
+import { readFileSync } from 'node:fs'
 
 afterEach(cleanup)
+
+it('excludes known explicit platforms from the actual upstream snapshot search', () => {
+  const snapshot: FullSourceDirectory = JSON.parse(readFileSync('../backend/internal/sourcedirectory/snapshot.json', 'utf8'))
+  const explicit = ['pornhub', 't66y', '2048', 'javbus', 'javdb', 'ehentai', 'nhentai', 'xbookcn', 'rule34video', 'xhamster']
+  const platforms = snapshot.platforms.filter(platform => explicit.includes(platform.id))
+  expect(platforms).toHaveLength(explicit.length)
+  render(<SourceDirectory items={[]} directory={{ ...snapshot, platforms }} onPreview={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: /^全部目录 0 个平台 · 0 个订阅项$/ }))
+  expect(screen.getByText('这个分类暂无收录。')).toBeTruthy()
+  for (const platform of platforms) {
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: platform.id } })
+    expect(screen.getByText('没有找到匹配的平台、订阅项或精选源。')).toBeTruthy()
+  }
+})
+
+it('filters explicit platforms and routes across all browse categories and search', () => {
+  const mixed = { ...directory, platforms: [
+    ...directory.platforms,
+    { ...directory.platforms[0], id: 'pornhub', name: 'PornHub' },
+    { ...directory.platforms[0], id: 'adult-site', name: 'Adult Site', categories: ['nsfw'] },
+    { ...directory.platforms[0], id: 'mixed', name: 'Mixed Site', routes: [
+      route('safe', 'Safe reading', ['popular', 'picture'], '/safe'),
+      route('unsafe', 'NSFW reading', ['popular', 'picture'], '/nsfw'),
+      route('tagged', 'Tagged adult', ['18+'], '/tagged'),
+    ] },
+  ] }
+  render(<SourceDirectory items={[]} directory={mixed} onPreview={vi.fn()} />)
+  for (const category of ['全部目录', '热门', '图片']) {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${category} `) }))
+    expect(screen.queryByText('PornHub')).toBeNull()
+    expect(screen.queryByText('Adult Site')).toBeNull()
+    expect(screen.queryByText(/NSFW reading|Tagged adult/)).toBeNull()
+    expect(screen.getByText('Mixed Site')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '返回分类目录' }))
+  }
+  for (const term of ['PornHub', 'NSFW', 'Tagged adult', 'Adult Site']) {
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: term } })
+    expect(screen.getByText('没有找到匹配的平台、订阅项或精选源。')).toBeTruthy()
+  }
+})
+
+it('shows curated-only counts and reader-friendly card metadata', () => {
+  const items = Array.from({ length: 5 }, (_, id) => ({ id, title: `AI source ${id}`, url: `https://example.com/${id}`, category: 'AI', description: 'Research', sort_order: id }))
+  render(<SourceDirectory items={items} directory={directory} onPreview={vi.fn()} />)
+  const category = screen.getByRole('button', { name: 'AI 5 个精选源' })
+  expect(category.textContent).not.toContain('0 个平台')
+  fireEvent.click(category)
+  expect(screen.getByRole('status').textContent).toBe('5 个精选源')
+  expect(screen.queryByText('已上架精选')).toBeNull()
+  expect(screen.getAllByRole('button', { name: /^预览 AI source/ })).toHaveLength(5)
+})
 const route = (id: string, name: string, categories: string[], path: string): DirectoryRoute => ({ id, name, categories, path, paths: [path], description: '', example: `/github${path}`, parameters: {}, requires_config: false, config_names: [], anti_crawler: false, top_feeds: [] })
 const directory: FullSourceDirectory = {
   source_url: 'https://docs.rsshub.app/routes.json', fetched_at: '2026-10-22T00:00:00Z', stale: false, platform_count: 2, route_count: 3,

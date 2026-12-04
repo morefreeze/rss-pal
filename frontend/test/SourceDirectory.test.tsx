@@ -53,5 +53,5 @@ it('retains legacy category aliases, custom admin categories and empty categorie
   expect(screen.getByRole('button', { name: '预览 自定义源' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: '返回分类目录' }))
   fireEvent.click(screen.getByRole('button', { name: /^直播.*0 个源$/ }))
-  expect(screen.getByText('这个分类暂无已上架的推荐源。')).toBeTruthy()
+  expect(screen.getByText('这个分类暂无推荐源。')).toBeTruthy()
 })

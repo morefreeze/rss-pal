@@ -113,6 +113,8 @@ describe('short-share hostname routing', () => {
     render(<App />)
 
     expect(await screen.findByText('分享链接无效或已过期')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '了解 RSS Pal' }).getAttribute('href')).toBe('https://rss.morefreeze.top/')
+    expect(screen.getByRole('link', { name: '免费开始使用' }).getAttribute('href')).toBe('https://rss.morefreeze.top/register')
     expect(axiosMock.get).not.toHaveBeenCalled()
     expect(privateAPIMocks.isLoggedIn).not.toHaveBeenCalled()
     expect(privateAPIMocks.getUser).not.toHaveBeenCalled()
@@ -158,6 +160,8 @@ describe('short-share hostname routing', () => {
     )
 
     expect(await screen.findByText('分享链接无效或已过期')).toBeTruthy()
+    expect(screen.getByRole('link', { name: '了解 RSS Pal' }).getAttribute('href')).toBe('https://rss.morefreeze.top/')
+    expect(screen.getByRole('link', { name: '免费开始使用' }).getAttribute('href')).toBe('https://rss.morefreeze.top/register')
     expect(axiosMock.get).not.toHaveBeenCalled()
     expect(privateAPIMocks.getMe).not.toHaveBeenCalled()
   })

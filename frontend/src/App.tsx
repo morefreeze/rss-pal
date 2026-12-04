@@ -1,3 +1,4 @@
+import InvalidShareState from "./components/InvalidShareState"
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useState, useEffect } from 'react'
 import { isLoggedIn, getMe, getUser } from './api/client'
@@ -55,7 +56,7 @@ export function isShortShareHostname(hostname: string): boolean {
 }
 
 const invalidShareElement = (
-  <div className="public-reader-state card">分享链接无效或已过期</div>
+  <InvalidShareState />
 )
 
 function ExactShortShareRoute() {

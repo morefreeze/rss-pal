@@ -11,6 +11,8 @@ import type { Article, ArticleListItem, Feed } from '../src/api/client'
 const apiMocks = vi.hoisted(() => ({
   dislikeArticle: vi.fn(),
   getArticles: vi.fn(),
+  getClip: vi.fn(),
+  listTags: vi.fn(),
   getDailyDigest: vi.fn(),
   getFeeds: vi.fn(),
   getGroupedArticles: vi.fn(),
@@ -169,6 +171,8 @@ describe('ArticleListPage automatic pagination', () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
     breakpointMock.current = 'desktop'
     apiMocks.getFeeds.mockResolvedValue([])
+    apiMocks.getClip.mockResolvedValue({ items: [], total: 0 })
+    apiMocks.listTags.mockResolvedValue([])
     apiMocks.getDailyDigest.mockResolvedValue({
       requested_date: '2026-08-25',
       shown_date: '2026-08-25',
@@ -196,6 +200,30 @@ describe('ArticleListPage automatic pagination', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it.each([false, true])('offers clipping tools for an empty clip list (existing feed: %s)', async existing => {
+    apiMocks.getArticles.mockResolvedValue([])
+    apiMocks.getFeeds.mockResolvedValue(existing ? [{ id: 4, title: '网摘', feed_type: 'clip' }] : [])
+    render(<MemoryRouter initialEntries={['/articles?view=clip']}><ArticleListPage /></MemoryRouter>)
+    expect((await screen.findByRole('link', { name: '去配置收藏工具' })).getAttribute('href')).toBe('/settings#tools')
+    expect(screen.getByRole('link', { name: '先去看看订阅文章' }).getAttribute('href')).toBe('/articles')
+    expect(screen.queryByRole('button', { name: '全部已读' })).toBeNull()
+  })
+
+  it('keeps mark-all-read for a populated embedded clip list', async () => {
+    apiMocks.getFeeds.mockResolvedValue([{ id: 4, title: '网摘', feed_type: 'clip' }])
+    apiMocks.getClip.mockResolvedValue({ items: makeArticles(10), total: 20 })
+    render(<MemoryRouter initialEntries={['/articles?view=clip']}><ArticleListPage /></MemoryRouter>)
+    expect(await screen.findByRole('button', { name: '全部已读' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: '去配置收藏工具' })).toBeNull()
+  })
+
+  it('hides mark-all-read for an empty normal list', async () => {
+    apiMocks.getArticles.mockResolvedValue([])
+    render(<MemoryRouter><ArticleListPage /></MemoryRouter>)
+    await waitFor(() => expect(apiMocks.getArticles).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: '全部已读' })).toBeNull()
   })
 
   it('restores the search URL, highlights context and carries q into detail', async () => {

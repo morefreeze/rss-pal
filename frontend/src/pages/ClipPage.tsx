@@ -65,6 +65,8 @@ function selectionToParams(sel: ClipSelection): GetClipParams {
 }
 
 interface ClipPageProps {
+  emptyState?: React.ReactNode
+  onListStateChange?: (state: { feedId?: number; count: number; loading: boolean }) => void
   // When set, every /api/clip request is force-scoped to this feed via
   // `source=feed:<id>`. Used when ClipPage is embedded inside
   // ArticleListPage as the 网摘 (clipping) feed view, where the parent
@@ -99,6 +101,8 @@ export default function ClipPage({
   unreadOnly,
   savedOnly,
   onSelectionChange,
+  emptyState,
+  onListStateChange,
 }: ClipPageProps = {}) {
   const workspace = useReadingWorkspace()
   const listRootRef = useRef<HTMLDivElement>(null)
@@ -116,6 +120,9 @@ export default function ClipPage({
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
+  useEffect(() => {
+    onListStateChange?.({ feedId: restrictToFeedId, count: items.length, loading })
+  }, [items.length, loading, restrictToFeedId, onListStateChange])
   const [loadError, setLoadError] = useState('')
   const [offset, setOffset] = useState(0)
   const [focusedIdx, setFocusedIdx] = useState(-1)
@@ -358,7 +365,7 @@ export default function ClipPage({
   const renderList = () => {
     if (loading) return <div className="card">Loading...</div>
     if (loadError) return <div role="alert" className="card"><p>{loadError}</p><button onClick={() => void loadPage(0, true, offset)}>重试</button></div>
-    if (items.length === 0) return <div className="card text-muted">暂无收藏文章</div>
+    if (items.length === 0) return emptyState ?? <div className="card text-muted">暂无收藏文章</div>
     return (
       <>
         {items.map((it, idx) => (
