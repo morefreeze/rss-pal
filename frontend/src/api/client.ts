@@ -1479,3 +1479,7 @@ export interface ReadMutationResponse {
 }
 export const undoMarkRead = (undoToken: string) =>
  api.post<{count:number;article_ids:number[]}>('/articles/undo-read',{undo_token:undoToken}).then(res=>res.data)
+
+export interface ClipFeedSuggestion { url: string; title: string; scope: string }
+export const getClipFeedSuggestion = (articleId: number, signal?: AbortSignal) =>
+  api.get<{ suggestion: ClipFeedSuggestion | null }>(`/articles/${articleId}/feed-suggestion`, { signal, timeout: 15000 }).then(res => res.data)

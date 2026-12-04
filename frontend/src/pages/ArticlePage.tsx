@@ -1,5 +1,6 @@
 import { markCurrentUserActivated } from '../utils/activationState'
 import UiIcon from '../components/UiIcon'
+import ClipFeedBanner from '../components/ClipFeedBanner'
 import { useReadingWorkspace } from '../workspace/ReadingWorkspaceContext'
 import '../components/WorkspaceReader.css'
 import { ArticleSearch, ExcludeArticleSearch, SearchText, useArticleSearchQuery } from '../components/ArticleSearch'
@@ -1328,6 +1329,7 @@ function ArticlePageContent() {
     return (
       <>
         <ReadingLayout
+          subscriptionBanner={fromBookmarklet ? <ClipFeedBanner articleId={article.id} /> : undefined}
           article={{
             title: article.title,
             url: article.url,
@@ -1361,6 +1363,7 @@ function ArticlePageContent() {
 
   return (
     <div ref={contentRef} aria-busy={loading} className={workspace ? 'workspace-article-reader' : undefined}>
+      {fromBookmarklet && <ClipFeedBanner articleId={article.id} />}
       <ArticleProgressBar
         historicalPercent={progressDisplay.historicalPercent}
         currentPercent={progressDisplay.currentPercent}

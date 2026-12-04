@@ -9,6 +9,7 @@ import (
 type platformResolver func(*url.URL) (string, bool)
 
 var rssHubResolvers = []platformResolver{
+	resolveTwitter,
 	resolveBilibili,
 	resolveYouTube,
 	resolveDouyin,

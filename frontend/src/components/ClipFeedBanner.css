@@ -1,0 +1,32 @@
+.clip-feed-banner {
+  position: sticky;
+  top: 8px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 auto 20px;
+  padding: 12px 14px;
+  max-width: 800px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface, var(--bg));
+  color: var(--fg);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
+}
+.reading-workspace .clip-feed-banner { top: calc(var(--workspace-header-height, 0px) + 60px); }
+.workspace-focus .clip-feed-banner { top: 60px; }
+.clip-feed-banner > .ui-icon { color: var(--accent); flex-shrink: 0; }
+.clip-feed-banner-copy { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.clip-feed-banner-copy strong { font-size: 13px; font-weight: 600; line-height: 1.5; }
+.clip-feed-banner-copy > span { color: var(--fg-muted); font-size: 12px; }
+.clip-feed-banner-copy > [role="alert"] { color: var(--danger, #b91c1c); }
+.clip-feed-banner > button { flex-shrink: 0; min-height: 40px; font-size: 13px; white-space: nowrap; }
+.clip-feed-banner > .clip-feed-banner-close { min-width: 36px; padding: 6px; border-color: transparent; background: transparent; color: var(--fg-muted); }
+@media (max-width: 767px) {
+  .reading-workspace .clip-feed-banner { top: 56px; }
+  .clip-feed-banner { gap: 8px; padding: 10px; }
+  .clip-feed-banner > .ui-icon { display: none; }
+  .clip-feed-banner > button { min-height: 44px; padding-inline: 10px; }
+  .clip-feed-banner > .clip-feed-banner-close { padding-inline: 4px; min-width: 30px; }
+}

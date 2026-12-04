@@ -21,6 +21,7 @@ type ArticleLite = {
 }
 
 type Props = {
+  subscriptionBanner?: React.ReactNode
   article: ArticleLite
   fontSize: number
   fontFamily: ReaderFontFamily
@@ -65,6 +66,7 @@ export default function ReadingLayout(props: Props) {
         <button className="reading-exit" onClick={onExit} title="退出阅读模式 (Esc / r)"><UiIcon name="back" /> 退出阅读模式</button>
       </div>
 
+      {props.subscriptionBanner}
       <article
         className="reading-article"
         style={{ fontSize }}
