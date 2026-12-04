@@ -90,6 +90,7 @@ export const test = base.extend<{ app: AppFixture }>({
       const publicEndpoints = [
         'GET /api/auth/methods', 'POST /api/auth/init', 'POST /api/auth/login',
         'GET /api/health', 'POST /api/traffic/page-view',
+        'POST /api/traffic/funnel', 'POST /api/s/funnel',
         'GET /api/share/page-ci-share', 'GET /api/share/expired',
       ]
       if (!publicEndpoints.includes(key) && request.headers().authorization !== 'Bearer synthetic-page-ci-token') {
@@ -135,6 +136,8 @@ export const test = base.extend<{ app: AppFixture }>({
         case 'POST /api/events':
         case 'POST /api/preferences/read-duration':
         case 'POST /api/traffic/page-view':
+        case 'POST /api/traffic/funnel':
+        case 'POST /api/s/funnel':
           return route.fulfill({ status: 204 })
         case 'GET /api/share/page-ci-share':
           return reply(sharedArticle)

@@ -187,3 +187,27 @@ it('悬停事件柱显示分类数值，键盘可查看相邻时间', async () =
   fireEvent.keyDown(second, { key: 'Escape' })
   expect(screen.queryByRole('tooltip')).toBeNull()
 })
+
+it('展示六阶段漏斗、入口 UV 和不完整窗口，零分母不显示伪造转化率', async () => {
+  const steps = ['public_view', 'cta_click', 'register_success', 'first_subscribe', 'first_read', 'd1_return']
+    .map((step, i) => ({ step, events: [30, 10, 0, 0, 2, 1][i], visitors: [20, 5, 0, 0, 2, 1][i] }))
+  api.getAdminMonitoring.mockResolvedValue({ ...snapshot, funnel: {
+    collection_since: snapshot.generated_at, partial: true, steps,
+    by_entry: ['landing', 'share', 'direct', 'other'].map(entry => ({ entry, steps })),
+  } })
+  render(<AdminMonitoringPage user={{ is_admin: true }} />)
+  const section = await screen.findByRole('region', { name: '转化漏斗' })
+  expect(within(section).getByText('25.0%')).toBeTruthy()
+  expect(within(section).getByText('50.0%')).toBeTruthy()
+  expect(within(section).getAllByText('—')).toHaveLength(3)
+  expect(within(section).getByText(/所选窗口不完整/)).toBeTruthy()
+  expect(within(section).getByText('文章分享 share')).toBeTruthy()
+  expect(within(section).getByText('直接访问 direct')).toBeTruthy()
+  expect(within(section).getByText(/并非同一批用户的顺序转化/)).toBeTruthy()
+})
+
+it('漏斗未部署时保持其他监控可用', async () => {
+  api.getAdminMonitoring.mockResolvedValue(snapshot)
+  render(<AdminMonitoringPage user={{ is_admin: true }} />)
+  await screen.findByText('漏斗统计暂不可用')
+})

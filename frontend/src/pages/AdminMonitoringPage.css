@@ -50,3 +50,6 @@
 
 .monitor-traffic-values { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 0 0 12px; }
 .monitor-traffic-values dd { margin: 2px 0 0; font-weight: 700; }
+
+.monitor-funnel h4 { margin: 1.25rem 0 .5rem; }
+.monitor-funnel td:not(:first-child) { font-variant-numeric: tabular-nums; }

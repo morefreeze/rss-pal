@@ -170,4 +170,8 @@ func (r *Recorder) cleanup() {
 		(SELECT event_id FROM site_page_views WHERE at < now()-interval '30 days' ORDER BY at LIMIT 10000)`); err != nil {
 		log.Print("site traffic retention unavailable")
 	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM funnel_events WHERE event_id IN
+		(SELECT event_id FROM funnel_events WHERE at < now()-interval '30 days' ORDER BY at LIMIT 10000)`); err != nil {
+		log.Print("funnel retention unavailable")
+	}
 }

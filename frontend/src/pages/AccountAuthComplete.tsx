@@ -1,3 +1,4 @@
+import { emitFunnel } from '../utils/funnel'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
@@ -52,6 +53,7 @@ export default function AccountAuthComplete({
             throw Error('绑定未完成，请重试。')
         } else {
           if (!('token' in result)) throw Error('登录未完成，请重试。')
+          if ('is_new_user' in result && result.is_new_user === true) emitFunnel('register_success')
           persistAccountSession(result)
           onLogin(result.user)
         }

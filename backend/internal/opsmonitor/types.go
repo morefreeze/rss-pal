@@ -110,6 +110,7 @@ type Response struct {
 	Status                   string            `json:"status"`
 	RetentionDays            int               `json:"retention_days"`
 	NewUsers                 int64             `json:"new_users"`
+	Funnel                   *Funnel           `json:"funnel,omitempty"`
 	Traffic                  *Traffic          `json:"traffic,omitempty"`
 	TaskAdmission            *TaskAdmission    `json:"task_admission,omitempty"`
 	Registration             Registration      `json:"registration"`

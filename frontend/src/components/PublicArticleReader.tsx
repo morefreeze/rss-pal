@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react'
+import { emitFunnel } from '../utils/funnel'
 import MarkdownArticle from './MarkdownArticle'
 import { parsePublicationDate } from '../utils/publicationDate'
 import ReadingMeta from './ReadingMeta'
@@ -185,6 +187,13 @@ function PublicMedia({ article, sourceURL }: ArticleProps & { sourceURL: string 
 }
 
 export default function PublicArticleReader({ article, shareURL, shareRef }: Props) {
+  const reported = useRef(false)
+  useEffect(() => {
+    if (!reported.current && window.location.hostname === 'r.morefreeze.top') {
+      reported.current = true
+      emitFunnel('public_view', 'share')
+    }
+  }, [])
   const published = formatDate(article.published_at)
   const sourceURL = safePublicSourceURL(article.url)
   const subscribableSourceURL = isSubscribableShareSource(article, sourceURL) ? sourceURL : null
@@ -237,10 +246,10 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
             ? '用 RSS Pal 订阅你关注的博客和网站，自动抓取全文并提炼中文要点。'
             : '用 RSS Pal 收藏长文、订阅你关注的博客和网站，自动抓取全文并提炼中文要点。'}</p>
           <div className="public-reader-conversion-links">
-            <a className="public-reader-primary-cta" href={registerURL}>
+            <a className="public-reader-primary-cta" href={registerURL} onClick={() => emitFunnel('cta_click', 'share')}>
               {primaryIntent.kind === 'subscribe' ? '免费订阅此来源' : '免费使用 RSS Pal'}
             </a>
-            {primaryIntent.kind === 'subscribe' && <a href={useURL}>免费使用 RSS Pal</a>}
+            {primaryIntent.kind === 'subscribe' && <a href={useURL} onClick={() => emitFunnel('cta_click', 'share')}>免费使用 RSS Pal</a>}
             <a href={loginURL}>已有账号？登录</a>
           </div>
         </aside>
@@ -267,8 +276,8 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
       <footer className="public-reader-footer">
         <span className="text-muted">由 RSS Pal 提供</span>
         <div className="public-reader-ctas">
-          <a href={useURL}>使用 RSS Pal</a>
-          {primaryIntent.kind === 'subscribe' && <a href={registerURL}>订阅原始来源</a>}
+          <a href={useURL} onClick={() => emitFunnel('cta_click', 'share')}>使用 RSS Pal</a>
+          {primaryIntent.kind === 'subscribe' && <a href={registerURL} onClick={() => emitFunnel('cta_click', 'share')}>订阅原始来源</a>}
         </div>
       </footer>
     </main>

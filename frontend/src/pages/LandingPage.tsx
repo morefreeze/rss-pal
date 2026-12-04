@@ -1,3 +1,4 @@
+import { emitFunnel } from '../utils/funnel'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { landingSamples } from '../data/landingSamples'
@@ -15,7 +16,7 @@ export default function LandingPage() {
         <nav aria-label="首页导航">
           <a href="#samples">体验样例</a><a href="/status">服务状态</a><a href="/privacy.html">隐私政策</a>
         </nav>
-        <div className="landing-account"><Link to="/login">登录</Link><Link className="landing-button" to="/register">免费开始使用</Link></div>
+        <div className="landing-account"><Link to="/login">登录</Link><Link className="landing-button" to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>免费开始使用</Link></div>
       </header>
 
       <main className="landing-container">
@@ -23,7 +24,7 @@ export default function LandingPage() {
           <p className="landing-eyebrow">你选择信息源，我们整理阅读的起点。</p>
           <h1 id="landing-title">把你关心的长文，<br />变成每天 <span>30 秒</span><br className="landing-mobile-break" />看完的中文要点</h1>
           <p className="landing-intro">订阅 RSS、抓取全文，用忠实原文的 AI 中文摘要快速了解重点。<br />在干净的三栏阅读台里深入阅读、留下网摘，让好内容回到你手中。</p>
-          <div className="landing-hero-actions"><Link className="landing-button" to="/register">免费开始使用 <span aria-hidden="true">↗</span></Link><a className="landing-button landing-button-secondary" href="#samples">先看真实样例 <span aria-hidden="true">↓</span></a></div>
+          <div className="landing-hero-actions"><Link className="landing-button" to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>免费开始使用 <span aria-hidden="true">↗</span></Link><a className="landing-button landing-button-secondary" href="#samples">先看真实样例 <span aria-hidden="true">↓</span></a></div>
           <p className="landing-quiet">无需邀请码 · 邮箱 / GitHub / Google / QQ 即可开始</p>
           <p className="landing-quiet">没有广告，也没有算法信息流。 <Link to="/login">已有账号？登录</Link></p>
         </section>
@@ -50,7 +51,7 @@ export default function LandingPage() {
               </div>
             </article>
           </div>
-          <div className="landing-conversion"><p>想要把你关注的博客和信息源也这样自动整理？</p><Link className="landing-button" to="/register">免费注册并添加来源 <span aria-hidden="true">→</span></Link></div>
+          <div className="landing-conversion"><p>想要把你关注的博客和信息源也这样自动整理？</p><Link className="landing-button" to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>免费注册并添加来源 <span aria-hidden="true">→</span></Link></div>
         </section>
 
         <section className="landing-how" aria-labelledby="how-title"><p className="landing-eyebrow">少一点整理，多一点阅读</p><h2 id="how-title">三步，搭好你的阅读台。</h2><ol>
@@ -59,7 +60,7 @@ export default function LandingPage() {
           <li><span>03</span><h3>读进去，也留下来</h3><p>干净阅读、摘录想法，再一键分享给朋友。</p></li>
         </ol></section>
       </main>
-      <footer className="landing-footer landing-container"><span className="landing-brand"><img src="/favicon.svg" width="24" height="24" alt="" />RSS Pal</span><p>把注意力，留给值得读的内容。</p><nav aria-label="页脚导航"><a href="/privacy.html">隐私政策</a><a href="/status">服务状态</a><Link to="/login">登录</Link><Link to="/register">注册</Link></nav></footer>
+      <footer className="landing-footer landing-container"><span className="landing-brand"><img src="/favicon.svg" width="24" height="24" alt="" />RSS Pal</span><p>把注意力，留给值得读的内容。</p><nav aria-label="页脚导航"><a href="/privacy.html">隐私政策</a><a href="/status">服务状态</a><Link to="/login">登录</Link><Link to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>注册</Link></nav></footer>
     </div>
   )
 }

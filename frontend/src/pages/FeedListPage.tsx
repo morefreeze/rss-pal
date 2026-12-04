@@ -1,3 +1,4 @@
+import { emitFunnelOnce } from '../utils/funnel'
 import { progressAccountId } from '../utils/progressSaveQueue'
 import { markCurrentUserActivated } from '../utils/activationState'
 import { within } from '../utils/firstArticle'
@@ -264,6 +265,7 @@ export default function FeedListPage() {
       const actualUrl = preview.actual_url || newUrl.trim()
       const feed = await addFeed(actualUrl, preview.feed_type)
       if (progressAccountId() !== owner) return
+      if (wasEmpty) emitFunnelOnce('first_subscribe')
       markCurrentUserActivated()
       setNewUrl('')
       setPreview(null)

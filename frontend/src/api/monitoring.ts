@@ -12,6 +12,11 @@ export interface MonitoringResponse {
   generated_at: string; collection_available_since: string; window_start: string; window_end: string
   hours: number; status: 'available' | 'partial' | 'no_data'; retention_days: number
   new_users?: number
+  funnel?: {
+    collection_since: string; partial: boolean
+    steps: { step: string; events: number; visitors: number }[]
+    by_entry: { entry: string; steps: { step: string; events: number; visitors: number }[] }[]
+  }
   traffic?: {
     collection_since: string; partial: boolean; page_views: number; visitors: number
     time_series: { at: string; page_views: number; visitors: number }[]

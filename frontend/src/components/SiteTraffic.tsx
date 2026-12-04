@@ -2,9 +2,11 @@ import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { isLoggedIn } from '../api/client'
 
+import { recordFunnelVisit } from '../utils/funnel'
+
 const visitorKey = 'rsspal.traffic.visitor'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const publicPage = /^\/(?:login|register|capture|extension-config|share\/[^/]+)\/?$/i
+const publicPage = /^\/$|^\/(?:login|register|capture|extension-config|share\/[^/]+)\/?$/i
 const privatePage = /^\/(?:articles(?:\/\d+)?|explore(?:\/articles\/\d+)?|feeds(?:\/health)?|daily|weekly|clip|interests|stats|history|settings)\/?$/i
 
 function landingSource(search: string): string {
@@ -27,6 +29,7 @@ export default function SiteTraffic() {
   useEffect(() => {
     if (lastPath.current === pathname) return
     lastPath.current = pathname
+    recordFunnelVisit(pathname, search, isLoggedIn())
     if (!window.crypto?.randomUUID || navigator.doNotTrack === '1') return
 
     try {

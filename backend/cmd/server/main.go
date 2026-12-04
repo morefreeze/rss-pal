@@ -219,8 +219,11 @@ func main() {
 	router.GET("/api/internal/health/worker", systemHealthHandler.Worker)
 
 	// Public routes
-	router.POST("/api/traffic/page-view", api.NewShareRateLimiter(120, time.Minute, 4096, time.Now),
-		api.NewSiteTrafficHandler(adminDB, cfg.Auth.PublicOrigin).Post)
+	trafficHandler := api.NewSiteTrafficHandler(adminDB, cfg.Auth.PublicOrigin, shortShareOrigin)
+	trafficLimiter := api.NewShareRateLimiter(120, time.Minute, 4096, time.Now)
+	router.POST("/api/traffic/page-view", trafficLimiter, trafficHandler.Post)
+	router.POST("/api/traffic/funnel", trafficLimiter, trafficHandler.PostFunnel)
+	router.POST("/api/s/funnel", trafficLimiter, trafficHandler.PostFunnel)
 	authBudgetRepo := repository.NewAuthRateLimitRepository(db)
 	authGuard := api.NewAuthAbuseGuard(authBudgetRepo, cfg.JWT.Secret)
 	authHandler.SetAuthAbuseGuard(authGuard)

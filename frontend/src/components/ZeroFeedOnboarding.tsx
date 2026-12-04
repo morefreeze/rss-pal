@@ -1,3 +1,4 @@
+import { emitFunnelOnce } from '../utils/funnel'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { addFeed } from '../api/client'
@@ -35,6 +36,7 @@ export default function ZeroFeedOnboarding({ onComplete }: { onComplete?: () => 
         added++
         created.add(url)
         if (progressAccountId() !== owner) return
+        emitFunnelOnce('first_subscribe')
         markCurrentUserActivated()
         const article = await fetchFirstArticle(feed.id)
         if (article && !opened && mounted.current && visit.current === startVisit && progressAccountId() === owner) {

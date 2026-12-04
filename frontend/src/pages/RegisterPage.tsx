@@ -1,3 +1,4 @@
+import { emitFunnel, rememberFunnelEntry } from '../utils/funnel'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, Link } from 'react-router-dom'
 import { getRegistrationConfig, register } from '../api/client'
@@ -17,6 +18,7 @@ interface RegisterPageProps {
 export default function RegisterPage({ onLogin }: RegisterPageProps) {
   const navigate = useNavigate()
   const location = useLocation()
+  useEffect(() => { rememberFunnelEntry(location.pathname, location.search) }, [location.pathname, location.search])
   const intent = parseAuthIntent(location.search)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -78,6 +80,7 @@ export default function RegisterPage({ onLogin }: RegisterPageProps) {
       const data = intent.shareRef
         ? await register(username, password, '', response, intent.shareRef)
         : await register(username, password, code, response)
+      emitFunnel('register_success')
       onLogin(data.user)
       navigate(postAuthURL(intent), { replace: true })
     } catch (err: any) {
@@ -102,7 +105,7 @@ export default function RegisterPage({ onLogin }: RegisterPageProps) {
         </header>
         {methods?.public_registration ? <VerifiedAccountAccess
           methods={methods} mode="register" returnTo={postAuthURL(intent)}
-          onSuccess={user => { onLogin(user); navigate(postAuthURL(intent), { replace: true }) }}
+          onSuccess={user => { emitFunnel('register_success'); onLogin(user); navigate(postAuthURL(intent), { replace: true }) }}
         /> : (
           <form className="login-password-form" onSubmit={handleSubmit}>
             {intent.shareRef ? <div className="mb-2 text-sm">

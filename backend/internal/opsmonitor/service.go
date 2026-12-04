@@ -86,6 +86,9 @@ func (s *Service) Snapshot(parent context.Context, hours int, before int64, limi
 	trafficCtx, cancelTraffic := context.WithTimeout(ctx, time.Second)
 	r.Traffic, _ = trafficSnapshot(trafficCtx, s.db, r.WindowStart, r.WindowEnd, interval)
 	cancelTraffic()
+	funnelCtx, cancelFunnel := context.WithTimeout(ctx, time.Second)
+	r.Funnel, _ = funnelSnapshot(funnelCtx, s.db, r.WindowStart, r.WindowEnd)
+	cancelFunnel()
 	rows, err = s.db.QueryContext(ctx, `SELECT to_timestamp(floor(extract(epoch from at)/$3)*$3),COALESCE(sum(count) FILTER(WHERE kind='registration' AND reason='success'),0),COALESCE(sum(count) FILTER(WHERE kind='registration' AND reason='failed'),0),COALESCE(sum(count) FILTER(WHERE kind='captcha' AND reason='rejected'),0),COALESCE(sum(count) FILTER(WHERE kind='captcha' AND reason='unavailable'),0),COALESCE(sum(count) FILTER(WHERE kind='limit'),0) FROM operations_events WHERE at >= $1 AND at <= $2 AND kind <> 'task_admission' GROUP BY 1 ORDER BY 1`, r.WindowStart, r.WindowEnd, interval)
 	if err != nil {
 		return r, err
