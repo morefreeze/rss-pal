@@ -1066,9 +1066,10 @@ a.card:hover, div.card[style*="cursor: pointer"]:hover {
 .reading-nav-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* === Reading mode chrome === */
-/* Header + bottom tab slide off when chrome hidden. */
-#root > div > header,
-.mobile-tab-bar {
+/* Only reading chrome slides. Keep the fixed list navigation out of transform
+   transitions, including when returning from the reader. */
+body.reading-mode-active #root > div > header,
+body.reading-mode-active .mobile-tab-bar {
   transition: transform 0.22s ease;
 }
 body.reading-mode-active:not(.reading-chrome-visible) #root > div > header {
@@ -1078,6 +1079,12 @@ body.reading-mode-active:not(.reading-chrome-visible) #root > div > header {
 body.reading-mode-active:not(.reading-chrome-visible) .mobile-tab-bar {
   transform: translateY(calc(100% + env(safe-area-inset-bottom)));
   pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  body.reading-mode-active #root > div > header,
+  body.reading-mode-active .mobile-tab-bar {
+    transition: none;
+  }
 }
 
 /* === Typing caret === */
