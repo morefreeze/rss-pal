@@ -138,6 +138,19 @@ def location_token(token):
 
 
 def regex_matches_image(pattern, insensitive):
+    # Prove disjointness from a mandatory literal prefix without interpreting
+    # the suffix's character classes as Python regexes. Reject ALL alternation
+    # (even nested), escapes and PCRE extensions in this shortcut: they could
+    # hide an unanchored branch or change the meaning of the literal prefix.
+    if pattern.isascii() and not any(marker in pattern for marker in ("|", "\\", "(?", "(*")):
+        literal = re.match(r"\^(/[A-Za-z0-9_/-]+)", pattern)
+        if literal:
+            prefix = literal[1]
+            # A following quantifier can make the final literal optional.
+            if pattern[literal.end():literal.end() + 1] in ("?", "*", "{"):
+                prefix = prefix[:-1]
+            if prefix and not IMAGE_PATH.startswith(prefix.lower() if insensitive else prefix):
+                return False
     # Only a small ASCII regex subset has equivalent nginx PCRE/Python
     # semantics here. Inline flags, lookarounds, verbs, character classes,
     # backreferences and PCRE escapes are unknown, even if Python accepts them.

@@ -15,9 +15,8 @@ test('pack routes use main-host prefix proxies with revalidation and outage fall
     assert.ok(block.includes('add_header Cache-Control "no-cache, must-revalidate" always;'))
   }
   assert.ok(!short.includes('/packs'))
-  for (const line of config.split('\n').filter(line => /location\s+~/.test(line))) {
-    assert.ok(!/[\[\]]/.test(line), `unsupported regex: ${line}`)
-  }
+  const validated = spawnSync('python3', ['../scripts/ensure_image_proxy_nginx.py', '--check-stdin'], { input: config, encoding: 'utf8' })
+  assert.equal(validated.status, 0, validated.stderr || 'image proxy validator rejected nginx routes')
   assert.ok(JSON.parse(readFileSync('package.json', 'utf8')).scripts['test:legacy'].includes('test/*.test.cjs'))
 })
 

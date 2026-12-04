@@ -83,6 +83,7 @@ export default function FeedListPage() {
   const [packRequest, setPackRequest] = useState<{ pack: StarterPack; target: string }>()
   const startedPack = useRef<typeof packRequest>()
   const [packStatus, setPackStatus] = useState('')
+  const [packActions, setPackActions] = useState<{ retry: string; read: string }>()
   const currentURL = useRef('')
   currentURL.current = location.pathname + location.search + location.hash
 
@@ -104,13 +105,18 @@ export default function FeedListPage() {
     const owner = progressAccountId()
     const startVisit = visit.current
     const active = () => mounted.current && progressAccountId() === owner && visit.current === startVisit
+    setPackActions(undefined)
     setPackStatus(`正在订阅「${packRequest.pack.title}」并准备首篇文章…`)
     void importStarterPack(packRequest.pack, { isActive: active }).then(async result => {
       if (!active() || result.cancelled) return
       setPackStatus(packImportSummary(packRequest.pack, result))
-      if (result.firstArticle) {
+      if (result.failed === 0 && result.firstArticle) {
         navigate(`/articles/${result.firstArticle.id}`, { state: { from: '/articles' } })
       } else {
+        if (result.failed > 0) setPackActions({
+          retry: `/packs/${packRequest.pack.id}`,
+          read: result.firstArticle ? `/articles/${result.firstArticle.id}` : '/articles',
+        })
         try {
           const latest = await getFeeds()
           if (active()) setFeeds(latest || [])
@@ -401,7 +407,7 @@ export default function FeedListPage() {
       <div className="mb-2">
         <h2>订阅管理</h2>
       </div>
-      {packStatus && <div className="card mb-2" role="status"><p>{packStatus}</p><Link to="/articles">进入阅读台 →</Link>{' · '}<Link to="/packs">浏览精选合集</Link></div>}
+      {packStatus && <div className="card mb-2" role="status"><p>{packStatus}</p><Link to={packActions?.read ?? '/articles'}>进入阅读台 →</Link>{' · '}{packActions ? <Link to={packActions.retry}>重试这个合集</Link> : <Link to="/packs">浏览精选合集</Link>}</div>}
 
       <details id="opml" className="card mb-2" open={location.hash === '#opml' || feeds.length > 0}>
         <summary>导入 / 导出 OPML</summary>

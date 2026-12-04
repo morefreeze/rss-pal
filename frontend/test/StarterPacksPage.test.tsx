@@ -143,6 +143,38 @@ it('does not continue a batch after the page unmounts', async () => {
   expect(mocks.fetchFeedNow).not.toHaveBeenCalled()
 })
 
+it('clears a cancelled import after same-route navigation and allows retry', async () => {
+  signIn(); let release!: (value: unknown) => void
+  mocks.addFeed.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+  renderPage('/packs')
+  const subscribe = screen.getAllByRole('button', { name: '一键订阅这组源' })[1] as HTMLButtonElement
+  fireEvent.click(subscribe)
+  await waitFor(() => expect(mocks.addFeed).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getByRole('link', { name: '精选订阅合集' }))
+  await act(async () => release(existing[0]))
+  await waitFor(() => expect(subscribe.disabled).toBe(false))
+  expect(subscribe.textContent).toBe('一键订阅这组源')
+  expect(screen.queryByText(/已订阅「/)).toBeNull()
+  expect(mocks.addFeed).toHaveBeenCalledTimes(1)
+  expect(mocks.fetchFeedNow).not.toHaveBeenCalled()
+  mocks.getFeeds.mockResolvedValue([existing[0]])
+  fireEvent.click(subscribe)
+  await screen.findByText('已订阅「AI 与工程前沿」中的 2 个来源，跳过 1 个已订阅来源')
+  expect(mocks.addFeed).toHaveBeenCalledTimes(3)
+})
+
+it('keeps partial import feedback with retry and article links on the feed page', async () => {
+  signIn()
+  mocks.addFeed.mockResolvedValueOnce(existing[0]).mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValueOnce(existing[2])
+  mocks.getArticles.mockResolvedValue([{ id: 42 }])
+  renderPage('/feeds?pack=engineering')
+  await screen.findByText('已订阅「AI 与工程前沿」中的 2 个来源，跳过 0 个已订阅来源；1 个来源暂未成功，请重试。')
+  await waitFor(() => expect(mocks.getArticles).toHaveBeenCalled())
+  expect(screen.getByTestId('location').textContent).toBe('/feeds')
+  expect(screen.getByRole('link', { name: '重试这个合集' }).getAttribute('href')).toBe('/packs/engineering')
+  expect(screen.getByRole('link', { name: '进入阅读台 →' }).getAttribute('href')).toBe('/articles/42')
+})
+
 it('consumes post-auth pack intent once in StrictMode and opens an article even when fetch adds zero', async () => {
   signIn(); mocks.getArticles.mockResolvedValue([{ id: 42 }])
   renderPage('/feeds?pack=engineering', true)

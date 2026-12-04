@@ -140,7 +140,7 @@ for (const expected of ['internal;', 'try_files $uri =404;', 'add_header Cache-C
 if (!/location \^~ \/internal\/\s*\{\s*return 404;\s*\}/.test(mainBlock)) {
   throw new Error('main host must deny externally requested internal endpoints')
 }
-const longLocation = mainBlock.slice(mainBlock.indexOf('location ~ "^/share/(.+)$"'), mainBlock.indexOf('    # Internal error-page'))
+const longLocation = mainBlock.slice(mainBlock.indexOf('location ~ "^/share/([^/]+)$"'), mainBlock.indexOf('    # Internal error-page'))
 for (const expected of ['proxy_pass $upstream_api/internal/share-page/long/$1;', 'proxy_intercept_errors on;', 'error_page 502 503 504 =200 /index.html;', 'add_header Cache-Control "no-store" always;', 'add_header Referrer-Policy "no-referrer" always;', 'add_header X-Content-Type-Options "nosniff" always;']) {
   if (!longLocation.includes(expected)) throw new Error(`long share proxy should include: ${expected}`)
 }
@@ -186,6 +186,10 @@ try {
     listen 8080;
     location = /internal/share-page/short/Aa0000000000 { return 502; }
     location = /internal/share-page/long/unavailable { return 503; }
+    # Match Gin's trailing-slash redirect, so accidental proxying cannot look
+    # like a successful SPA response in this regression test.
+    location = /internal/share-page/long/Abcd1234/ { return 301 /internal/share-page/long/Abcd1234; }
+    location = /internal/share-page/long/a/b { return 404; }
     location /internal/share-page/ {
       add_header Cache-Control "no-store";
       add_header Referrer-Policy "no-referrer";
@@ -222,7 +226,13 @@ try {
       if (response.stderr.split(header).length !== 2) throw new Error(`${host}${path}: missing or duplicate ${header}`)
     }
   }
-  for (const path of ['/packs', '/packs/chinese', '/Aa000000000_', '/login', '/register', '/articles', '/status', '/api', '/api/auth/me', '/', '/index.html', '/internal/share-page/short/Bb1111111111', '/Aa000000000', '/Aa00000000000']) {
+  for (const path of ['/share/Abcd1234/', '/share/a/b']) {
+    const response = request('rss.morefreeze.top', path, 200)
+    if (!response.stdout.includes('fallback shell') || /Location:|HTTP\/1.1 30/i.test(response.stderr)) {
+      throw new Error(`${path}: must serve the SPA shell directly without an internal redirect`)
+    }
+  }
+  for (const path of ['/share/Abcd1234', '/share/Abcd1234/', '/share/a/b', '/packs', '/packs/chinese', '/Aa000000000_', '/login', '/register', '/articles', '/status', '/api', '/api/auth/me', '/', '/index.html', '/internal/share-page/short/Bb1111111111', '/Aa000000000', '/Aa00000000000']) {
     request('r.morefreeze.top', path, 404)
   }
   request('rss.morefreeze.top', '/internal/share-page/long/Abcd1234', 404)

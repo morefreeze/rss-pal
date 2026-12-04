@@ -117,3 +117,74 @@ test('post-auth feed page consumes pack once and keeps a success banner when fet
   expect(feeds).toHaveLength(3)
   await noOverflow(page)
 })
+
+test('same-route pack navigation cancels the batch and restores the subscribe button', async ({ page, app }) => {
+  await app.signIn()
+  const feeds: { id: number; title: string; url: string; feed_type: string }[] = []
+  let posts = 0
+  let release!: () => void
+  const deferred = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/feeds', async route => {
+    if (route.request().method() === 'POST') {
+      posts++
+      if (posts === 1) await deferred
+      const feed = { id: feeds.length + 1, title: '合集测试源', url: route.request().postDataJSON().url, feed_type: 'rss' }
+      feeds.push(feed)
+      return route.fulfill({ json: feed })
+    }
+    return route.fulfill({ json: feeds })
+  })
+  await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
+  await page.route('**/api/articles?*', route => route.fulfill({ json: [] }))
+  await page.goto('/packs')
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'AI 与工程前沿' }) })
+  const subscribe = card.getByRole('button')
+  await subscribe.click()
+  await expect.poll(() => posts).toBe(1)
+  await page.getByRole('link', { name: '精选订阅合集', exact: true }).click()
+  release()
+  await expect(subscribe).toBeEnabled()
+  await expect(subscribe).toHaveText('一键订阅这组源')
+  await expect(card.getByRole('status', { includeHidden: true })).toBeEmpty()
+  expect(posts).toBe(1)
+  await subscribe.click()
+  await expect(card.getByText('已订阅「AI 与工程前沿」中的 2 个来源，跳过 1 个已订阅来源')).toBeVisible()
+  expect(posts).toBe(3)
+  await noOverflow(page)
+})
+
+test('partial post-auth import retains counts and working retry/read links despite an available article', async ({ page, app }) => {
+  await app.signIn()
+  const feeds: { id: number; title: string; url: string; feed_type: string }[] = []
+  let posts = 0
+  await page.route('**/api/feeds', route => {
+    if (route.request().method() === 'POST') {
+      posts++
+      const url = route.request().postDataJSON().url
+      if (url === urls[1]) return route.fulfill({ status: 503, json: { error: 'temporarily unavailable' } })
+      const feed = { id: feeds.length + 1, title: '合集测试源', url, feed_type: 'rss' }
+      feeds.push(feed)
+      return route.fulfill({ json: feed })
+    }
+    return route.fulfill({ json: feeds })
+  })
+  await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
+  await page.goto('/feeds?pack=engineering')
+  const banner = page.getByRole('status').filter({ hasText: '1 个来源暂未成功' })
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText('已订阅「AI 与工程前沿」中的 2 个来源，跳过 0 个已订阅来源；1 个来源暂未成功，请重试。')
+  await expect(page).toHaveURL(/\/feeds$/)
+  expect(posts).toBe(3)
+  expect(feeds).toHaveLength(2)
+  const retry = banner.getByRole('link', { name: '重试这个合集' })
+  const read = banner.getByRole('link', { name: '进入阅读台 →' })
+  await expect(retry).toHaveAttribute('href', '/packs/engineering')
+  await expect(read).toHaveAttribute('href', '/articles/1')
+  await noOverflow(page)
+  await read.click()
+  await expect(page).toHaveURL(/\/articles\/1$/)
+  await page.goBack()
+  // Revisiting the already-consumed feed URL must not start another import.
+  await expect(page).toHaveURL(/\/feeds$/)
+  expect(posts).toBe(3)
+})

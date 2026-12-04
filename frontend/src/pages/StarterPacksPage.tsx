@@ -16,6 +16,7 @@ function PackSubscribe({ pack, detail = false }: { pack: StarterPack; detail?: b
   visit.current = location.key
   const mounted = useRef(true)
   const submitted = useRef(false)
+  const runRef = useRef(0)
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(0)
   const [result, setResult] = useState<PackImportResult>()
@@ -29,14 +30,22 @@ function PackSubscribe({ pack, detail = false }: { pack: StarterPack; detail?: b
       return
     }
     submitted.current = true
+    const thisRun = ++runRef.current
     setBusy(true); setResult(undefined); setError(''); setDone(0)
     const owner = progressAccountId(), startVisit = visit.current
-    const active = () => mounted.current && visit.current === startVisit && progressAccountId() === owner
+    const active = () => mounted.current && runRef.current === thisRun && visit.current === startVisit && progressAccountId() === owner
     try {
       const next = await importStarterPack(pack, { isActive: active, onProgress: value => { if (active()) setDone(value) } })
       if (active() && !next.cancelled) setResult(next)
     } catch { if (active()) setError('暂时无法读取订阅，请稍后重试。') }
-    finally { submitted.current = false; if (active()) setBusy(false) }
+    finally {
+      if (runRef.current === thisRun) {
+        submitted.current = false
+        // A same-route visit retains this component but expires result writes.
+        // The settled job must still release its loading state for retry.
+        if (mounted.current) { setBusy(false); setDone(0) }
+      }
+    }
   }
   return <div className="pack-subscribe">
     <button type="button" className="landing-button" disabled={busy} onClick={() => void subscribe()}>

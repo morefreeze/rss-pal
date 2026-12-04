@@ -148,6 +148,37 @@ class ImageProxyNginxTest(unittest.TestCase):
             with self.subTest(source=source[-180:]):
                 self.assert_refused_without_write(source)
 
+    def test_anchored_literal_prefix_proves_character_class_routes_disjoint(self):
+        for pattern in ['^/share/([^/]+)$', '^/assets/[a-z]+$', '^/SHARE/([^/]+)$']:
+            with self.subTest(pattern=pattern):
+                route = f'    location ~* "{pattern}" {{ return 204; }}\n'
+                source = self.original.replace('    # API proxy.', route + '    # API proxy.')
+                self.path.write_text(source)
+                result = self.run_helper(self.path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                updated = self.path.read_text()
+                self.assertIn(route, updated)
+                self.assertEqual(self.run_helper('--check-stdin', stdin=updated).returncode, 0)
+
+    def test_literal_prefix_does_not_hide_ambiguous_or_matching_branches(self):
+        for pattern in [
+            '^/share/([^/]+)$|^/api/proxy/image$',
+            '^/share/([^/]+)$|/api/proxy/image',
+            '^/share/([^/]+)|/api/proxy/image',
+            '^/share/(foo|[^/]+)$',  # Prefix shortcut also rejects nested branches.
+            '/share/([^/]+)$',
+            '^/[s]hare/([^/]+)$',
+            '^/API/PROXY/[^/]+$',
+            '^/a?pi/proxy/[^/]+$',
+            '^/x*/api/proxy/[^/]+$',
+            '^/x{0}/api/proxy/[^/]+$',
+            '^/share/(?i)[^/]+$',
+            r'^/share/\K[^/]+$',
+        ]:
+            with self.subTest(pattern=pattern):
+                source = self.original.replace('    # API proxy.', f'    location ~* "{pattern}" {{ return 403; }}\n    # API proxy.')
+                self.assert_refused_without_write(source)
+
     def test_refuses_proxy_pass_uri_components_before_backup(self):
         for suffix in ["/", "/base", "?query=1", "#fragment"]:
             for variable in [False, True]:
