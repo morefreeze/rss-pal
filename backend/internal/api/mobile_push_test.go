@@ -21,11 +21,11 @@ func TestMobilePushPreferences(t *testing.T) {
 	defer cleanup()
 	users := repository.NewUserRepository(db)
 	accounts := repository.NewAccountAuthRepository(db)
-	owner, err := accounts.ResolveIdentity(context.Background(), "email", "push@example.com", "push@example.com", 0, true)
+	owner, _, err := accounts.ResolveIdentity(context.Background(), "email", "push@example.com", "push@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := accounts.ResolveIdentity(context.Background(), "email", "other-push@example.com", "other-push@example.com", 0, true)
+	other, _, err := accounts.ResolveIdentity(context.Background(), "email", "other-push@example.com", "other-push@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}

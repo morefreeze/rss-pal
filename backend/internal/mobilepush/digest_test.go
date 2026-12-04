@@ -206,3 +206,52 @@ func TestDigestQuietLegacyWindowPreservesPendingArticles(t *testing.T) {
 		t.Fatalf("next evening: %v %v", due, err)
 	}
 }
+
+func TestDigestEveningSurvivesMigrationReplay(t *testing.T) {
+	db, cleanup := testdb.NewThroughMigration(t, "082_mobile_push_preferences.sql")
+	defer cleanup()
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO users(id,username,password_hash) VALUES (700,'replay-owner','x');
+		INSERT INTO feeds(id,owner_id,url) VALUES (700,700,'https://example.org/replay')`); err != nil {
+		t.Fatal(err)
+	}
+	sub := webpush.Subscription{Endpoint: "https://web.push.apple.com/replay"}
+	if err := Enroll(ctx, db, 700, sub, DefaultPreferences()); err != nil {
+		t.Fatal(err)
+	}
+	evening := time.Date(2026, 12, 4, 20, 0, 0, 0, beijingTime)
+	if _, err := db.Exec(`UPDATE mobile_push_subscriptions SET due_at=$1`, evening); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO articles(id,feed_id,title,url) VALUES (710,700,'evening article','https://example.org/710')`); err != nil {
+		t.Fatal(err)
+	}
+	var defaultBefore string
+	if err := db.QueryRow(`SELECT column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mobile_push_subscriptions' AND column_name='due_at'`).Scan(&defaultBefore); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range []string{"078_mobile_push_windows.sql", "082_mobile_push_preferences.sql"} {
+		if err := testdb.ExecuteMigrationFile(db, migration); err != nil {
+			t.Fatal(err)
+		}
+		var due time.Time
+		var defaultAfter string
+		if err := db.QueryRow(`SELECT due_at FROM mobile_push_subscriptions`).Scan(&due); err != nil || !due.Equal(evening) {
+			t.Fatalf("%s changed evening due_at: %v, %v", migration, due, err)
+		}
+		if err := db.QueryRow(`SELECT column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mobile_push_subscriptions' AND column_name='due_at'`).Scan(&defaultAfter); err != nil || defaultAfter != defaultBefore {
+			t.Fatalf("%s changed preference default: %q, %v", migration, defaultAfter, err)
+		}
+	}
+	calls := 0
+	send := func(_ context.Context, actual webpush.Subscription, recent, total int, title string, articleID int) (int, error) {
+		calls++
+		if actual.Endpoint != sub.Endpoint || recent != 1 || total != 1 || title != "evening article" || articleID != 710 {
+			t.Fatalf("unexpected digest: %v %d %d %q %d", actual, recent, total, title, articleID)
+		}
+		return http.StatusCreated, nil
+	}
+	if handled, err := processNext(ctx, db, send, evening.Add(2*time.Minute)); err != nil || !handled || calls != 1 {
+		t.Fatalf("evening delivery after replay: handled=%v calls=%d err=%v", handled, calls, err)
+	}
+}

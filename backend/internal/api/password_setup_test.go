@@ -18,7 +18,7 @@ func TestFirstPasswordSetup(t *testing.T) {
 	db, cleanup := testdb.New(t)
 	defer cleanup()
 	users := repository.NewUserRepository(db)
-	uid, err := repository.NewAccountAuthRepository(db).ResolveIdentity(context.Background(), "email", "password-setup@example.com", "password-setup@example.com", 0, true)
+	uid, _, err := repository.NewAccountAuthRepository(db).ResolveIdentity(context.Background(), "email", "password-setup@example.com", "password-setup@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,11 +143,11 @@ func TestFirstPasswordSetup(t *testing.T) {
 		ctx := context.Background()
 		identities := repository.NewAccountAuthRepository(db)
 		email := strings.Repeat("a", 64) + "@example.com"
-		thirdPartyID, err := identities.ResolveQQIdentity(ctx, "qq-password-test", 0, true, "Reader", "")
+		thirdPartyID, _, err := identities.ResolveQQIdentity(ctx, "qq-password-test", 0, true, "Reader", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = identities.ResolveIdentity(ctx, "google", "google-password-test", email, thirdPartyID, false); err != nil {
+		if _, _, err = identities.ResolveIdentity(ctx, "google", "google-password-test", email, thirdPartyID, false); err != nil {
 			t.Fatal(err)
 		}
 		if err = users.ChangePassword(thirdPartyID, "!external", "third-party-password"); err != nil {
@@ -157,7 +157,7 @@ func TestFirstPasswordSetup(t *testing.T) {
 		if w := request("POST", "/login", string(body), ""); w.Code != http.StatusUnauthorized {
 			t.Fatalf("third-party profile email accepted: %d %s", w.Code, w.Body.String())
 		}
-		if _, err = identities.ResolveIdentity(ctx, "email", email, email, thirdPartyID, false); err != nil {
+		if _, _, err = identities.ResolveIdentity(ctx, "email", email, email, thirdPartyID, false); err != nil {
 			t.Fatal(err)
 		}
 		w := request("POST", "/login", string(body), "")

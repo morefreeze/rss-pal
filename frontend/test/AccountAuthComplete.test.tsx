@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   exchange: vi.fn(),
   persist: vi.fn(),
   clear: vi.fn(),
+  funnel: vi.fn(),
 }))
 vi.mock('../src/api/accountAuth', () => ({
   readAccountFlow: m.flow,
@@ -18,6 +19,7 @@ vi.mock('../src/api/accountAuth', () => ({
   clearAccountFlow: m.clear,
   safeAccountReturn: (v: string) => (v.startsWith('/feeds') ? v : '/articles'),
 }))
+vi.mock('../src/utils/funnel', () => ({ emitFunnel: m.funnel }))
 function Destination() {
   const l = useLocation()
   return <output>{l.pathname + l.search}</output>
@@ -101,4 +103,21 @@ it('notifies the original window after successfully exchanging a popup ticket', 
   expect(m.persist.mock.invocationCallOrder[0]).toBeLessThan(postMessage.mock.invocationCallOrder[0])
   expect(close).toHaveBeenCalledOnce()
  } finally {close.mockRestore();vi.unstubAllGlobals()}
+})
+
+it.each([true, false, undefined])('counts OAuth registration only for a new user (%s)', async is_new_user => {
+  m.exchange.mockResolvedValue({ token: 'app-token', user: { id: 9, username: 'reader', is_admin: false }, is_new_user })
+  const login = view()
+  await waitFor(() => expect(login).toHaveBeenCalledTimes(1))
+  expect(m.funnel).toHaveBeenCalledTimes(is_new_user === true ? 1 : 0)
+  if (is_new_user === true) expect(m.funnel).toHaveBeenCalledWith('register_success')
+})
+it('does not count account linking as registration', async () => {
+  m.owner.mockReturnValue(9)
+  m.flow.mockReturnValue({ owner: 9, binding: true, returnTo: '/feeds', createdAt: Date.now() })
+  m.exchange.mockResolvedValue({ bound: true, is_new_user: false })
+  const login = view()
+  await waitFor(() => expect(m.clear).toHaveBeenCalledTimes(1))
+  expect(login).not.toHaveBeenCalled()
+  expect(m.funnel).not.toHaveBeenCalled()
 })

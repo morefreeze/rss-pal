@@ -16,18 +16,18 @@ func TestVerifiedIdentityAtomicAndNeverMergesByEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	uid, err := r.ResolveIdentity(ctx, "google", "subject-one", "same@example.com", 0, true)
+	uid, _, err := r.ResolveIdentity(ctx, "google", "subject-one", "same@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if uid == old.ID {
 		t.Fatal("identity merged into existing account")
 	}
-	other, err := r.ResolveIdentity(ctx, "apple", "subject-two", "same@example.com", 0, true)
+	other, _, err := r.ResolveIdentity(ctx, "apple", "subject-two", "same@example.com", 0, true)
 	if err != nil || other == uid {
 		t.Fatalf("cross-provider merge: %d %v", other, err)
 	}
-	if _, err = r.ResolveIdentity(ctx, "google", "subject-one", "", old.ID, true); err == nil {
+	if _, _, err = r.ResolveIdentity(ctx, "google", "subject-one", "", old.ID, true); err == nil {
 		t.Fatal("identity takeover allowed")
 	}
 	var admin bool
@@ -50,7 +50,7 @@ func TestEmailChallengeSingleUseAndAttemptLimit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id, e := r.VerifyEmailChallenge(ctx, "challenge", "hash", 0, true)
+			id, _, e := r.VerifyEmailChallenge(ctx, "challenge", "hash", 0, true)
 			if e == nil {
 				successes <- id
 			}
@@ -65,11 +65,11 @@ func TestEmailChallengeSingleUseAndAttemptLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		if _, err := r.VerifyEmailChallenge(ctx, "attempts", "wrong", 0, true); err == nil {
+		if _, _, err := r.VerifyEmailChallenge(ctx, "attempts", "wrong", 0, true); err == nil {
 			t.Fatal("wrong code accepted")
 		}
 	}
-	if _, err := r.VerifyEmailChallenge(ctx, "attempts", "right", 0, true); err == nil {
+	if _, _, err := r.VerifyEmailChallenge(ctx, "attempts", "right", 0, true); err == nil {
 		t.Fatal("exhausted challenge accepted")
 	}
 }
@@ -83,7 +83,7 @@ func TestAccountAuthRuntimeRoleAndSendingLimits(t *testing.T) {
 	}
 	r := NewAccountAuthRepository(db)
 	ctx := context.Background()
-	uid, err := r.ResolveIdentity(ctx, "email", "runtime@example.com", "runtime@example.com", 0, true)
+	uid, _, err := r.ResolveIdentity(ctx, "email", "runtime@example.com", "runtime@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestAccountAuthRuntimeRoleAndSendingLimits(t *testing.T) {
 	if _, err = db.Exec(`UPDATE account_email_challenges SET expires_at=now()-interval '1 second',created_at=now()-interval '2 minutes' WHERE id='first'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.VerifyEmailChallenge(ctx, "first", "hash", 0, true); err == nil {
+	if _, _, err = r.VerifyEmailChallenge(ctx, "first", "hash", 0, true); err == nil {
 		t.Fatal("expired challenge accepted")
 	}
 	// Seed historical sends so the same production SQL enforces IP and global caps.

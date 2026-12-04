@@ -13,6 +13,7 @@ export type AuthMethods = {
   apple: boolean
 }
 export type AccountSession = {
+  is_new_user?: boolean
   token: string
   user: User
   refresh_token?: string

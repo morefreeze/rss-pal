@@ -11,14 +11,14 @@ func TestQQIdentityMigrationUpgradeAndReplay(t *testing.T) {
 	defer cleanup()
 	repo := NewAccountAuthRepository(db)
 	ctx := context.Background()
-	uid, err := repo.ResolveIdentity(ctx, "github", "old-gh-id", "", 0, true)
+	uid, _, err := repo.ResolveIdentity(ctx, "github", "old-gh-id", "", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := testdb.ExecuteMigrationFile(db, "069_qq_account_identity.sql"); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := repo.ResolveIdentity(ctx, "qq", "123456:opaque-QQ-ID", "", uid, true)
+	bound, _, err := repo.ResolveIdentity(ctx, "qq", "123456:opaque-QQ-ID", "", uid, true)
 	if err != nil || bound != uid {
 		t.Fatal(bound, err)
 	}
@@ -31,7 +31,7 @@ func TestQQIdentityMigrationUpgradeAndReplay(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM account_identities WHERE user_id=$1`, uid).Scan(&count); err != nil || count != 2 {
 		t.Fatal("identity lost", count, err)
 	}
-	if _, err := repo.ResolveIdentity(ctx, "not-a-provider", "x", "", uid, true); err == nil {
+	if _, _, err := repo.ResolveIdentity(ctx, "not-a-provider", "x", "", uid, true); err == nil {
 		t.Fatal("unknown provider allowed")
 	}
 }
@@ -41,7 +41,7 @@ func TestQQProfileUpgradeAndPreserveChosenNickname(t *testing.T) {
 	defer cleanup()
 	ctx := context.Background()
 	repo := NewAccountAuthRepository(db)
-	uid, err := repo.ResolveIdentity(ctx, "qq", "123:old-id", "", 0, true)
+	uid, _, err := repo.ResolveIdentity(ctx, "qq", "123:old-id", "", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestQQProfileUpgradeAndPreserveChosenNickname(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := repo.ResolveQQIdentity(ctx, "123:old-id", 0, false, "QQ昵称", "https://q.qlogo.cn/qqapp/id/40")
+	got, _, err := repo.ResolveQQIdentity(ctx, "123:old-id", 0, false, "QQ昵称", "https://q.qlogo.cn/qqapp/id/40")
 	if err != nil || got != uid {
 		t.Fatal("old QQ identity lost", err)
 	}
@@ -73,7 +73,7 @@ func TestQQProfileUpgradeAndPreserveChosenNickname(t *testing.T) {
 	if err = users.SetNickname(uid, "再次修改"); err != ErrNicknameLocked {
 		t.Fatal("QQ default must allow exactly one custom nickname", err)
 	}
-	if _, err = repo.ResolveQQIdentity(ctx, "123:old-id", 0, false, "更新QQ昵称", ""); err != nil {
+	if _, _, err = repo.ResolveQQIdentity(ctx, "123:old-id", 0, false, "更新QQ昵称", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err = testdb.ExecuteMigrationFile(db, "070_qq_profile.sql"); err != nil {
@@ -83,11 +83,11 @@ func TestQQProfileUpgradeAndPreserveChosenNickname(t *testing.T) {
 	if err != nil || user.Nickname != "自定义昵称" || user.QQNickname != "更新QQ昵称" {
 		t.Fatal("chosen nickname or profile damaged", err)
 	}
-	other, err := repo.ResolveIdentity(ctx, "email", "other@example.com", "other@example.com", 0, true)
+	other, _, err := repo.ResolveIdentity(ctx, "email", "other@example.com", "other@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = repo.ResolveQQIdentity(ctx, "123:old-id", other, true, "must-not-save", ""); err == nil {
+	if _, _, err = repo.ResolveQQIdentity(ctx, "123:old-id", other, true, "must-not-save", ""); err == nil {
 		t.Fatal("foreign identity bound")
 	}
 	user, _ = users.FindByID(uid)

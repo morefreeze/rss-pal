@@ -105,7 +105,7 @@ export default function RegisterPage({ onLogin }: RegisterPageProps) {
         </header>
         {methods?.public_registration ? <VerifiedAccountAccess
           methods={methods} mode="register" returnTo={postAuthURL(intent)}
-          onSuccess={user => { emitFunnel('register_success'); onLogin(user); navigate(postAuthURL(intent), { replace: true }) }}
+          onSuccess={user => { onLogin(user); navigate(postAuthURL(intent), { replace: true }) }}
         /> : (
           <form className="login-password-form" onSubmit={handleSubmit}>
             {intent.shareRef ? <div className="mb-2 text-sm">

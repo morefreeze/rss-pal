@@ -13,7 +13,7 @@ func TestNewNicknamePolicyPreservesExistingNamesAndChoice(t *testing.T) {
 	defer cleanup()
 	repo := NewUserRepository(db)
 	auth := NewAccountAuthRepository(db)
-	uid, err := auth.ResolveQQIdentity(context.Background(), "123:restricted-profile", 0, true, "admin", "")
+	uid, _, err := auth.ResolveQQIdentity(context.Background(), "123:restricted-profile", 0, true, "admin", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestNewNicknamePolicyPreservesExistingNamesAndChoice(t *testing.T) {
 	if _, err := db.Exec(`UPDATE users SET nickname='admin' WHERE id=$1`, uid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := auth.ResolveQQIdentity(context.Background(), "123:restricted-profile", 0, false, "官方客服", ""); err != nil {
+	if _, _, err := auth.ResolveQQIdentity(context.Background(), "123:restricted-profile", 0, false, "官方客服", ""); err != nil {
 		t.Fatal(err)
 	}
 	u, err = repo.FindByID(uid)

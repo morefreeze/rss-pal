@@ -79,7 +79,7 @@ func TestGitHubOAuthFlowAndBinding(t *testing.T) {
 			bearer := ""
 			if binding {
 				var err error
-				uid, err = repo.ResolveIdentity(context.Background(), "email", "reader@example.com", "reader@example.com", 0, true)
+				uid, _, err = repo.ResolveIdentity(context.Background(), "email", "reader@example.com", "reader@example.com", 0, true)
 				if err != nil {
 					t.Fatal(err)
 				}

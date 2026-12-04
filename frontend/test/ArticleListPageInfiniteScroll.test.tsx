@@ -202,12 +202,21 @@ describe('ArticleListPage automatic pagination', () => {
     vi.unstubAllGlobals()
   })
 
-  it.each([false, true])('offers clipping tools for an empty clip list (existing feed: %s)', async existing => {
+  it('offers clipping tools when the user has no clip feed', async () => {
     apiMocks.getArticles.mockResolvedValue([])
-    apiMocks.getFeeds.mockResolvedValue(existing ? [{ id: 4, title: '网摘', feed_type: 'clip' }] : [])
+    apiMocks.getFeeds.mockResolvedValue([])
     render(<MemoryRouter initialEntries={['/articles?view=clip']}><ArticleListPage /></MemoryRouter>)
     expect((await screen.findByRole('link', { name: '去配置收藏工具' })).getAttribute('href')).toBe('/settings#tools')
     expect(screen.getByRole('link', { name: '先去看看订阅文章' }).getAttribute('href')).toBe('/articles')
+    expect(screen.queryByRole('button', { name: '全部已读' })).toBeNull()
+  })
+
+  it('shows filtered-empty when the embedded clip feed scope has no matches', async () => {
+    apiMocks.getArticles.mockResolvedValue([])
+    apiMocks.getFeeds.mockResolvedValue([{ id: 4, title: '网摘', feed_type: 'clip' }])
+    render(<MemoryRouter initialEntries={['/articles?view=clip']}><ArticleListPage /></MemoryRouter>)
+    expect(await screen.findByText('当前筛选条件下暂无网摘')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: '去配置收藏工具' })).toBeNull()
     expect(screen.queryByRole('button', { name: '全部已读' })).toBeNull()
   })
 

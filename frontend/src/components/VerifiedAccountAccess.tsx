@@ -1,3 +1,4 @@
+import { emitFunnel } from '../utils/funnel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { getRegistrationConfig } from '../api/client'
 import {
@@ -156,6 +157,7 @@ export default function VerifiedAccountAccess({
       } else {
         if (!('token' in result)) throw Error('登录结果无效，请重试')
         persistAccountSession(result)
+        if (result.is_new_user === true) emitFunnel('register_success')
         onSuccess?.(result.user)
       }
     } catch (e) {

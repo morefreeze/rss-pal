@@ -20,11 +20,11 @@ func TestNicknamePromptPersistsAcrossLogins(t *testing.T) {
 	defer cleanup()
 	users := repository.NewUserRepository(db)
 	accounts := repository.NewAccountAuthRepository(db)
-	owner, err := accounts.ResolveIdentity(context.Background(), "email", "prompt@example.com", "prompt@example.com", 0, true)
+	owner, _, err := accounts.ResolveIdentity(context.Background(), "email", "prompt@example.com", "prompt@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := accounts.ResolveIdentity(context.Background(), "email", "other-prompt@example.com", "other-prompt@example.com", 0, true)
+	other, _, err := accounts.ResolveIdentity(context.Background(), "email", "other-prompt@example.com", "other-prompt@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -365,7 +365,12 @@ export default function ClipPage({
   const renderList = () => {
     if (loading) return <div className="card">Loading...</div>
     if (loadError) return <div role="alert" className="card"><p>{loadError}</p><button onClick={() => void loadPage(0, true, offset)}>重试</button></div>
-    if (items.length === 0) return emptyState ?? <div className="card text-muted">暂无收藏文章</div>
+    if (items.length === 0) {
+      const filtered = selection.kind !== 'all' || restrictToFeedId != null || unreadOnly || savedOnly
+      return filtered
+        ? <div className="card text-muted">当前筛选条件下暂无网摘</div>
+        : emptyState ?? <div className="card text-muted">暂无收藏文章</div>
+    }
     return (
       <>
         {items.map((it, idx) => (

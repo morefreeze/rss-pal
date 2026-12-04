@@ -318,20 +318,21 @@ func (h *AccountAuthHandler) OAuthExchange(c *gin.Context) {
 		return
 	}
 	var id int
+	var created bool
 	if f.Provider == "qq" {
-		id, e = h.repo.ResolveQQIdentity(c.Request.Context(), f.Subject, f.BindUserID, h.auth.cfg.Auth.PublicRegistration, f.QQNickname, f.QQAvatarURL)
+		id, created, e = h.repo.ResolveQQIdentity(c.Request.Context(), f.Subject, f.BindUserID, h.auth.cfg.Auth.PublicRegistration, f.QQNickname, f.QQAvatarURL)
 	} else {
-		id, e = h.repo.ResolveIdentity(c.Request.Context(), f.Provider, f.Subject, f.Email, f.BindUserID, h.auth.cfg.Auth.PublicRegistration)
+		id, created, e = h.repo.ResolveIdentity(c.Request.Context(), f.Provider, f.Subject, f.Email, f.BindUserID, h.auth.cfg.Auth.PublicRegistration)
 	}
 	if e != nil {
 		c.JSON(409, gin.H{"error": "该登录方式已绑定其他账户，或注册尚未开放"})
 		return
 	}
 	if f.BindUserID != 0 {
-		c.JSON(200, gin.H{"bound": true, "return_to": f.ReturnTo})
+		c.JSON(200, gin.H{"bound": true, "return_to": f.ReturnTo, "is_new_user": false})
 		return
 	}
-	h.respondSession(c, id, f.Remember, f.ReturnTo)
+	h.respondSession(c, id, f.Remember, f.ReturnTo, created)
 }
 
 // The library validates signature, fixed issuer, audience and expiry; bind nonce

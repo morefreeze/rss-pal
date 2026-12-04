@@ -20,7 +20,7 @@ func TestNicknameSetup(t *testing.T) {
 	db, cleanup := testdb.New(t)
 	defer cleanup()
 	users := repository.NewUserRepository(db)
-	uid, err := repository.NewAccountAuthRepository(db).ResolveIdentity(context.Background(), "email", "nickname@example.com", "nickname@example.com", 0, true)
+	uid, _, err := repository.NewAccountAuthRepository(db).ResolveIdentity(context.Background(), "email", "nickname@example.com", "nickname@example.com", 0, true)
 	if err != nil {
 		t.Fatal(err)
 	}

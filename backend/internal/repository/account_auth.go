@@ -21,71 +21,79 @@ type AccountAuthRepository struct{ db *sql.DB }
 func NewAccountAuthRepository(db *sql.DB) *AccountAuthRepository {
 	return &AccountAuthRepository{db: db}
 }
-func resolveIdentity(ctx context.Context, tx *sql.Tx, provider, subject, email string, bind int, signup bool) (int, error) {
+func resolveIdentity(ctx context.Context, tx *sql.Tx, provider, subject, email string, bind int, signup bool) (int, bool, error) {
 	// Serialize a provider subject (and each target user's provider slot) before resolving.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, provider+":"+subject); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var uid int
+	created := false
 	err := tx.QueryRowContext(ctx, `SELECT user_id FROM account_identities WHERE provider=$1 AND subject=$2`, provider, subject).Scan(&uid)
 	if err == nil {
 		if bind != 0 && bind != uid {
-			return 0, ErrAccountAuth
+			return 0, false, ErrAccountAuth
 		}
-		return uid, nil
+		return uid, false, nil
 	}
 	if err != sql.ErrNoRows {
-		return 0, err
+		return 0, false, err
 	}
 	if bind > 0 {
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, bind).Scan(&uid); err != nil {
-			return 0, ErrAccountAuth
+			return 0, false, ErrAccountAuth
 		}
 	} else {
 		if !signup {
-			return 0, ErrAccountAuth
+			return 0, false, ErrAccountAuth
 		}
 		b := make([]byte, 16)
 		if _, err := rand.Read(b); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if err := tx.QueryRowContext(ctx, `INSERT INTO users(username,password_hash,is_admin,nickname_setup_required) VALUES($1,'!external',false,true) RETURNING id`, "reader_"+hex.EncodeToString(b)).Scan(&uid); err != nil {
-			return 0, err
+			return 0, false, err
 		}
+		created = true
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO account_identities(provider,subject,user_id,email) VALUES($1,$2,$3,$4)`, provider, subject, uid, email)
-	return uid, err
+	return uid, created && err == nil, err
 }
-func (r *AccountAuthRepository) ResolveIdentity(ctx context.Context, p, s, e string, bind int, signup bool) (int, error) {
+func (r *AccountAuthRepository) ResolveIdentity(ctx context.Context, p, s, e string, bind int, signup bool) (int, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
-	id, err := resolveIdentity(ctx, tx, p, s, e, bind, signup)
+	id, created, err := resolveIdentity(ctx, tx, p, s, e, bind, signup)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return id, created, nil
 }
 
 // ResolveQQIdentity commits display metadata together with the verified identity.
 // Updating a QQ profile must never replace a user's chosen nickname or privileges.
-func (r *AccountAuthRepository) ResolveQQIdentity(ctx context.Context, subject string, bind int, signup bool, nickname, avatar string) (int, error) {
+func (r *AccountAuthRepository) ResolveQQIdentity(ctx context.Context, subject string, bind int, signup bool, nickname, avatar string) (int, bool, error) {
 	nickname = namepolicy.QQ(nickname)
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
-	id, err := resolveIdentity(ctx, tx, "qq", subject, "", bind, signup)
+	id, created, err := resolveIdentity(ctx, tx, "qq", subject, "", bind, signup)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE account_identities SET display_name=$1,avatar_url=$2 WHERE provider='qq' AND subject=$3 AND user_id=$4`, nickname, avatar, subject, id); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return id, created, nil
 }
 
 func (r *AccountAuthRepository) CreateEmailChallenge(ctx context.Context, id, email, hash, ip string, bind int) error {
@@ -119,10 +127,10 @@ func (r *AccountAuthRepository) InvalidateEmail(ctx context.Context, id string) 
 	_, err := r.db.ExecContext(ctx, `UPDATE account_email_challenges SET consumed=true WHERE id=$1`, id)
 	return err
 }
-func (r *AccountAuthRepository) VerifyEmailChallenge(ctx context.Context, id, hash string, bind int, signup bool) (int, error) {
+func (r *AccountAuthRepository) VerifyEmailChallenge(ctx context.Context, id, hash string, bind int, signup bool) (int, bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	var email, want string
@@ -131,25 +139,28 @@ func (r *AccountAuthRepository) VerifyEmailChallenge(ctx context.Context, id, ha
 	var consumed bool
 	err = tx.QueryRowContext(ctx, `SELECT email,code_hash,bind_user_id,attempts,expires_at,consumed FROM account_email_challenges WHERE id=$1 FOR UPDATE`, id).Scan(&email, &want, &owner, &attempts, &expires, &consumed)
 	if err != nil || owner != bind || consumed || attempts >= 5 || !time.Now().Before(expires) {
-		return 0, ErrAccountAuth
+		return 0, false, ErrAccountAuth
 	}
 	if subtle.ConstantTimeCompare([]byte(hash), []byte(want)) != 1 {
 		if _, err = tx.ExecContext(ctx, `UPDATE account_email_challenges SET attempts=attempts+1 WHERE id=$1`, id); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		if err = tx.Commit(); err != nil {
-			return 0, err
+			return 0, false, err
 		}
-		return 0, ErrAccountAuth
+		return 0, false, ErrAccountAuth
 	}
-	uid, err := resolveIdentity(ctx, tx, "email", email, email, bind, signup)
+	uid, created, err := resolveIdentity(ctx, tx, "email", email, email, bind, signup)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE account_email_challenges SET consumed=true WHERE id=$1`, id); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return uid, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return uid, created, nil
 }
 
 type AccountIdentity struct {

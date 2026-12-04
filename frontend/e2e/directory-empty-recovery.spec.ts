@@ -1,7 +1,7 @@
 import { test, expect } from './fixtures'
 
 for (const existingFeed of [false, true]) {
-  test(`empty clipping list offers usable tools (existing feed: ${existingFeed})`, async ({ page, app }) => {
+  test(`empty clipping list distinguishes onboarding from a feed filter (existing feed: ${existingFeed})`, async ({ page, app }) => {
     await app.signIn()
     await page.route('**/api/feeds', route => route.fulfill({ json: existingFeed ? [{ id: 4, title: '网摘', feed_type: 'clip' }] : [] }))
     await page.route('**/api/clip?*', route => route.fulfill({ json: { items: [], total: 0 } }))
@@ -10,14 +10,21 @@ for (const existingFeed of [false, true]) {
     await page.route('**/api/settings/bookmarklet-token', route => route.fulfill({ json: { token: 'test-token' } }))
     await page.goto('/articles?view=clip')
     const tools = page.getByRole('link', { name: '去配置收藏工具' })
-    await expect(tools).toBeVisible()
-    await expect(tools).toHaveAttribute('href', '/settings#tools')
-    await expect(page.getByRole('link', { name: '先去看看订阅文章' })).toHaveAttribute('href', '/articles')
+    if (existingFeed) {
+      await expect(page.getByText('当前筛选条件下暂无网摘')).toBeVisible()
+      await expect(tools).toHaveCount(0)
+    } else {
+      await expect(tools).toBeVisible()
+      await expect(tools).toHaveAttribute('href', '/settings#tools')
+      await expect(page.getByRole('link', { name: '先去看看订阅文章' })).toHaveAttribute('href', '/articles')
+    }
     await expect(page.getByRole('button', { name: '全部已读' })).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath('empty-clips.png') })
-    await tools.click()
-    await expect(page).toHaveURL(/\/settings#tools$/)
+    if (!existingFeed) {
+      await tools.click()
+      await expect(page).toHaveURL(/\/settings#tools$/)
+    }
   })
 }
 

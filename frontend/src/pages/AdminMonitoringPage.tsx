@@ -289,5 +289,5 @@ export default function AdminMonitoringPage({ user }: { user?: { is_admin: boole
   </div>
 }
 
-const funnelLabels: Record<string, string> = { public_view: '公开/分享访问', cta_click: '点击转化 CTA', register_success: '完成注册', first_subscribe: '确认首个订阅', first_read: '完成首篇阅读', d1_return: '次日回访' }
+const funnelLabels: Record<string, string> = { public_view: '公开/分享访问', cta_click: '点击转化 CTA', register_success: '完成注册', first_subscribe: '确认首个订阅', first_read: '首次打开文章', d1_return: '首读后回访' }
 const funnelEntryLabels: Record<string, string> = { landing: '公开首页 landing', share: '文章分享 share', direct: '直接访问 direct', other: '其他 other' }

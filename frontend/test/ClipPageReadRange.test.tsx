@@ -125,3 +125,28 @@ describe('clip range reading', () => {
     }
   })
 })
+
+it('shows zero-clip onboarding only for an unfiltered empty list', async () => {
+  mocks.getClip.mockResolvedValue({items: [], total: 0})
+  render(<MemoryRouter><ClipPage emptyState={<p>还没有网摘</p>} sortField="captured" sortDir="desc" /></MemoryRouter>)
+  expect(await screen.findByText('还没有网摘')).toBeTruthy()
+  expect(screen.queryByText('当前筛选条件下暂无网摘')).toBeNull()
+})
+it.each([{unreadOnly: true}, {savedOnly: true}, {restrictToFeedId: 4}])('shows filtered-empty for %j', async props => {
+  mocks.getClip.mockResolvedValue({items: [], total: 0})
+  render(<MemoryRouter><ClipPage {...props} emptyState={<p>还没有网摘</p>} /></MemoryRouter>)
+  expect(await screen.findByText('当前筛选条件下暂无网摘')).toBeTruthy()
+  expect(screen.queryByText('还没有网摘')).toBeNull()
+})
+it.each(['tag', 'untagged', 'source'])('does not show zero-clip onboarding for an empty %s selection', async kind => {
+  mocks.listTags.mockResolvedValue([{id: 3, name: 'Empty tag', article_count: 0}])
+  mocks.getClip.mockImplementation((params: {tag_ids?: number[]; untagged?: boolean; source?: string}) => Promise.resolve(
+    params.tag_ids || params.untagged || params.source ? {items: [], total: 0} : {items: [clip], total: 1}
+  ))
+  render(<MemoryRouter><ClipPage emptyState={<p>还没有网摘</p>} /></MemoryRouter>)
+  await screen.findByText('测试网摘')
+  const name = kind === 'tag' ? /Empty tag/ : kind === 'untagged' ? /无 tag/ : /blog.example/
+  fireEvent.click(await screen.findByRole('button', {name}))
+  expect(await screen.findByText('当前筛选条件下暂无网摘')).toBeTruthy()
+  expect(screen.queryByText('还没有网摘')).toBeNull()
+})

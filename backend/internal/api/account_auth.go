@@ -189,18 +189,18 @@ func (h *AccountAuthHandler) emailVerify(c *gin.Context, bind int) {
 		c.JSON(400, gin.H{"error": "验证码无效"})
 		return
 	}
-	uid, e := h.repo.VerifyEmailChallenge(c.Request.Context(), req.ID, h.keyedHash(req.ID+":"+req.Code), bind, h.auth.cfg.Auth.PublicRegistration)
+	uid, created, e := h.repo.VerifyEmailChallenge(c.Request.Context(), req.ID, h.keyedHash(req.ID+":"+req.Code), bind, h.auth.cfg.Auth.PublicRegistration)
 	if e != nil {
 		c.JSON(400, gin.H{"error": "验证码无效或已过期"})
 		return
 	}
 	if bind != 0 {
-		c.JSON(200, gin.H{"bound": true})
+		c.JSON(200, gin.H{"bound": true, "is_new_user": false})
 		return
 	}
-	h.respondSession(c, uid, req.Remember, "")
+	h.respondSession(c, uid, req.Remember, "", created)
 }
-func (h *AccountAuthHandler) respondSession(c *gin.Context, uid int, remember bool, ret string) {
+func (h *AccountAuthHandler) respondSession(c *gin.Context, uid int, remember bool, ret string, created bool) {
 	user, e := h.auth.userRepo.FindByID(uid)
 	if e != nil || user == nil {
 		c.JSON(401, gin.H{"error": "账户不可用"})
@@ -211,7 +211,7 @@ func (h *AccountAuthHandler) respondSession(c *gin.Context, uid int, remember bo
 		c.JSON(503, gin.H{"error": "登录暂不可用"})
 		return
 	}
-	resp := gin.H{"token": token, "user": user}
+	resp := gin.H{"token": token, "user": user, "is_new_user": created}
 	if ret != "" {
 		resp["return_to"] = ret
 	}
