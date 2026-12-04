@@ -1,14 +1,13 @@
-import UiIcon from './UiIcon'
+import UiIcon, { type UiIconName } from './UiIcon'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 interface Props {
-  // Only action right now; kept as an array so future low-frequency actions
-  // (举报, 复制 ID, …) can slide in without rewiring callers.
   onDelete: () => void
+  actions?: { label: string; icon: UiIconName; onClick: () => void }[]
 }
 
-export default function ArticleActionsMenu({ onDelete }: Props) {
+export default function ArticleActionsMenu({ onDelete, actions = [] }: Props) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -100,7 +99,7 @@ export default function ArticleActionsMenu({ onDelete }: Props) {
           style={{
             position: 'fixed',
             ...position,
-            width: 140,
+            width: actions.length ? 180 : 140,
             overflowY: 'auto',
             overscrollBehavior: 'contain',
             background: 'var(--bg-elevated, white)',
@@ -111,6 +110,10 @@ export default function ArticleActionsMenu({ onDelete }: Props) {
             padding: 4,
           }}
         >
+          {actions.map(action => <button key={action.label} type="button" role="menuitem"
+            className="article-secondary-action" onClick={() => { setOpen(false); action.onClick() }}>
+            <UiIcon name={action.icon} /> {action.label}
+          </button>)}
           <button
             type="button"
             role="menuitem"

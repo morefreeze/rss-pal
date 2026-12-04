@@ -72,14 +72,13 @@ vi.mock('../src/components/MarkdownArticle', () => ({
     </>
   },
 }))
-vi.mock('../src/components/TagBar', () => ({ default: () => null }))
+vi.mock('../src/components/TagBar', () => ({ default: ({ children }: { children?: React.ReactNode }) => children }))
 vi.mock('../src/components/ArticlePlayerCard', () => ({
   default: (props: { article: Article; articleAnchorID?: string }) => {
     playerCardMocks.render(props)
     return null
   },
 }))
-vi.mock('../src/components/ArticleActionsMenu', () => ({ default: () => null }))
 vi.mock('../src/components/ArticleProgressBar', () => ({ default: () => null }))
 vi.mock('../src/components/LinkSetChildren', () => ({
   LinkSetChildren: () => null,
@@ -131,6 +130,54 @@ class TestResizeObserver implements ResizeObserver {
 }
 
 describe('ArticlePage immediate loading', () => {
+  it('shows the brief without a BYOK tutorial and expands detailed summary with original anchors', () => {
+    apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
+    const cached = detail(42)
+    cached.article.summary_detailed = 'Detailed explanation [跳转原文](#article-section-001)'
+    putArticleDetail(cached)
+    render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
+    expect(screen.getByText('Cached brief')).toBeTruthy()
+    expect(screen.queryByText(/本机 API Key/)).toBeNull()
+    expect(screen.queryByRole('link', { name: '配置本机 AI' })).toBeNull()
+    expect(screen.queryByText(/Detailed explanation/)).toBeNull()
+    const toggle = screen.getByRole('button', { name: '展开详细总结' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(screen.getByText(/Detailed explanation/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: '跳转原文' }).getAttribute('href')).toBe('#article-section-001')
+    fireEvent.click(screen.getByRole('button', { name: '收起详细总结' }))
+    expect(screen.queryByText(/Detailed explanation/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    expect(apiMocks.generateSummaryStream).toHaveBeenCalled()
+  })
+
+  it.each(['', '   '])('shows detailed summary directly when the brief is empty (%s)', brief => {
+    apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
+    const cached = detail(42)
+    cached.article.summary_brief = brief
+    cached.article.summary_detailed = 'Standalone detailed explanation'
+    putArticleDetail(cached)
+    render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
+    expect(screen.getByText('Standalone detailed explanation')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '展开详细总结' })).toBeNull()
+  })
+
+  it('keeps secondary actions discoverable in More and applies mark read', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 7 }))
+    localStorage.setItem('token', 'token')
+    apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
+    putArticleDetail(detail(42))
+    render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
+    for (const name of ['喜欢', '不喜欢', '保存', '分享', '复制链接', '更多操作']) {
+      expect(screen.getByRole('button', { name, exact: true }).getAttribute('title')).toBeTruthy()
+    }
+    expect(screen.queryByRole('button', { name: '标记已读' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '标记已读' }))
+    await waitFor(() => expect(apiMocks.updateProgress).toHaveBeenCalledWith(42, 1, true))
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
   it.each([null, '', '0001-01-01T00:00:00Z', '0001-01-01T00:00:00+08:00', 'invalid date'])('hides unknown publication dates (%s)', published => {
     apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
     const cached = detail(42)
@@ -149,7 +196,7 @@ describe('ArticlePage immediate loading', () => {
     render(<MemoryRouter initialEntries={['/articles/42']}>
       <Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes>
     </MemoryRouter>)
-    expect(screen.getByText(new Date('2026-07-27T00:00:00Z').toLocaleString('zh-CN'))).toBeTruthy()
+    expect(screen.getByText(new Date('2026-07-27T00:00:00Z').toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }))).toBeTruthy()
   })
 
   it('polls a queued capture until the fetched body arrives', async () => {
@@ -268,7 +315,8 @@ describe('ArticlePage immediate loading', () => {
       <Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes>
     </MemoryRouter>)
 
-    fireEvent.click(screen.getByRole('button', { name: '阅读模式' }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '阅读模式' }))
     expect(screen.getByRole('button', { name: /退出阅读模式/ })).toBeTruthy()
     expect(Boolean(screen.queryByText('Cached brief'))).toBe(summaryOpenByDefault)
     fireEvent.click(screen.getByRole('button', { name: /AI 摘要/ }))

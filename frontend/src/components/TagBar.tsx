@@ -1,5 +1,5 @@
 import UiIcon from './UiIcon'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArticleTagsResponse,
   UserTag,
@@ -13,16 +13,20 @@ import TagChip from './TagChip'
 
 interface Props {
   articleId: number
+  compact?: boolean
+  children?: ReactNode
 }
 
-export default function TagBar({ articleId }: Props) {
+export default function TagBar({ articleId, compact = false, children }: Props) {
   const [data, setData] = useState<ArticleTagsResponse | null>(null)
   const [allTags, setAllTags] = useState<UserTag[]>([])
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  const [showSuggestedTags, setShowSuggestedTags] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
+    setShowSuggestedTags(false)
     getArticleTags(articleId).then(setData).catch(() => setData(null))
     listTags().then(setAllTags).catch(() => setAllTags([]))
   }, [articleId])
@@ -31,9 +35,7 @@ export default function TagBar({ articleId }: Props) {
     if (editing) inputRef.current?.focus()
   }, [editing])
 
-  if (!data) return null
-
-  const manualNames = new Set(data.manual.map(t => t.name))
+  const manualNames = new Set(data?.manual.map(t => t.name))
   const suggestions = allTags
     .filter(t => t.name.toLowerCase().includes(draft.trim().toLowerCase()))
     .filter(t => !manualNames.has(t.name))
@@ -59,9 +61,9 @@ export default function TagBar({ articleId }: Props) {
 
   return (
     <>
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: '12px 0' }}>
-        <TagChip name={data.source.title} variant="source" />
-        {data.manual.map(t => (
+      <div className={compact ? 'article-tag-controls' : undefined} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: compact ? '8px 0' : '12px 0' }}>
+        {data && <TagChip name={data.source.title} variant="source" />}
+        {data?.manual.map(t => (
           <TagChip
             key={t.id}
             name={t.name}
@@ -69,7 +71,7 @@ export default function TagBar({ articleId }: Props) {
             onRemove={() => removeManual(t.id)}
           />
         ))}
-        {!editing ? (
+        {data && (!editing ? (
           <button
             type="button"
             onClick={() => setEditing(true)}
@@ -106,10 +108,14 @@ export default function TagBar({ articleId }: Props) {
               </div>
             )}
           </div>
-        )}
+        ))}
+        {compact && data && data.suggestions.length > 0 && <button type="button" className="tag-add-btn" aria-expanded={showSuggestedTags} aria-controls={`suggested-tags-${articleId}`} onClick={() => setShowSuggestedTags(value => !value)}>
+          AI 建议标签 ({data.suggestions.length})
+        </button>}
+        {children}
       </div>
-      {data.suggestions.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: '4px 0 12px', fontSize: 12, color: 'var(--fg-muted)' }}>
+      {data && data.suggestions.length > 0 && (!compact || showSuggestedTags) && (
+        <div id={`suggested-tags-${articleId}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, margin: '4px 0 12px', fontSize: 12, color: 'var(--fg-muted)' }}>
           <span>AI 建议:</span>
           {data.suggestions.map(name => (
             <span key={name} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>

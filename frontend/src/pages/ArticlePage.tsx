@@ -6,7 +6,7 @@ import '../components/WorkspaceReader.css'
 import { ArticleSearch, ExcludeArticleSearch, SearchText, useArticleSearchQuery } from '../components/ArticleSearch'
 import { parsePublicationDate } from '../utils/publicationDate'
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
-import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
+import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import {
   fetchContent, likeArticle, dislikeArticle, saveArticle, unsaveArticle,
   recordReadDuration, updateProgress, resetProgress,
@@ -81,8 +81,6 @@ type ArticleLocationState = {
   from?: string
   articlePreview?: ArticleListItem
 }
-
-const LOCAL_AI_HINT_MUTE_KEY = 'rss-pal:local-ai-usage-hint-muted:v1'
 
 export default function ArticlePage() {
   const location = useLocation()
@@ -277,13 +275,9 @@ function ArticlePageContent() {
   useEffect(() => {
     if (summaryMustOpen) setSummaryDisclosure({ articleId: articleID, open: true })
   }, [articleID, summaryMustOpen])
-  const [localAIHintMuted, setLocalAIHintMuted] = useState(() => {
-    try { return localStorage.getItem(LOCAL_AI_HINT_MUTE_KEY) === '1' } catch { return false }
-  })
-  const muteLocalAIHint = () => {
-    setLocalAIHintMuted(true)
-    try { localStorage.setItem(LOCAL_AI_HINT_MUTE_KEY, '1') } catch { /* Still hide for this page if storage is unavailable. */ }
-  }
+  const [detailedDisclosure, setDetailedDisclosure] = useState<number | null>(null)
+  const detailedOpen = !!searchQuery || detailedDisclosure === articleID
+  useEffect(() => { setDetailedDisclosure(null) }, [articleID])
 
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
 
@@ -1261,7 +1255,7 @@ function ArticlePageContent() {
   }
 
   const formatDate = (dateStr: string | null) => {
-    return parsePublicationDate(dateStr)?.toLocaleString('zh-CN') ?? ''
+    return parsePublicationDate(dateStr)?.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) ?? ''
   }
 
   const progressDisplay = deriveProgressDisplay({
@@ -1362,7 +1356,7 @@ function ArticlePageContent() {
   }
 
   return (
-    <div ref={contentRef} aria-busy={loading} className={workspace ? 'workspace-article-reader' : undefined}>
+    <div ref={contentRef} aria-busy={loading} className={workspace ? 'article-reader workspace-article-reader' : 'article-reader'}>
       {fromBookmarklet && <ClipFeedBanner articleId={article.id} />}
       <ArticleProgressBar
         historicalPercent={progressDisplay.historicalPercent}
@@ -1453,6 +1447,8 @@ function ArticlePageContent() {
           {progressDisplay.currentPercent > 0 && <span>· 阅读进度 {progressDisplay.currentPercent}%</span>}
         </div>
 
+        <ArticleProvenance article={article} />
+        <TagBar key={article.id} articleId={article.id} compact>
         <ArticleNote key={article.id} articleId={article.id} note={article.capture_note || ''}
           onSaved={note => {
             savedNotesRef.current.set(article.id, { note })
@@ -1461,13 +1457,11 @@ function ArticlePageContent() {
             window.dispatchEvent(new Event('article-content-changed'))
           }} />
 
-        <ArticleProvenance article={article} />
-
-        <TagBar articleId={article.id} />
+        </TagBar>
 
         <ArticlePlayerCard article={article} articleAnchorID={primaryVideoAnchorID} />
 
-        <div className="article-reader-actions flex gap-2 mb-2" style={{ flexWrap: 'wrap' }}>
+        <div className="article-reader-actions" role="group" aria-label="文章操作">
           <button
             type="button"
             className="article-feedback article-feedback--like"
@@ -1491,46 +1485,28 @@ function ArticlePageContent() {
           <button
             className="secondary"
             onClick={handleSave}
+            aria-label={saved ? '已保存' : '保存'}
+            title={saved ? '已保存' : '保存'}
+            aria-pressed={saved}
             style={saved ? { backgroundColor: '#f59e0b', color: 'white', borderColor: '#f59e0b' } : {}}
           >
-            <UiIcon name="bookmark" /> {saved ? "已保存" : "保存"}
-          </button>
-          {progress?.is_completed ? (
-            <button
-              className="secondary"
-              onClick={handleMarkUnread}
-              style={{ fontSize: 13 }}
-            >
-              <UiIcon name="unread" /> 标记未读
-            </button>
-          ) : (
-            <button
-              className="secondary"
-              onClick={handleMarkRead}
-              style={{ fontSize: 13 }}
-            >
-              <UiIcon name="read" /> 标记已读
-            </button>
-          )}
-          <button
-            className="secondary"
-            onClick={() => reader.setMode('reading')}
-            title="进入阅读模式 (r)"
-            style={{ fontSize: 13 }}
-          >
-            <UiIcon name="book" /> 阅读模式
+            <UiIcon name="bookmark" />
           </button>
           <div className="article-share-shortcuts">
           <button
             className="secondary"
             onClick={() => setShareDialogOpen(true)}
+            aria-label="分享" title="分享"
             style={{ fontSize: 13 }}
           >
-            <UiIcon name="share" /> 分享
+            <UiIcon name="share" />
           </button>
-          <CopyPublicLinkButton key={article.id} articleId={article.id} />
+          <CopyPublicLinkButton key={article.id} articleId={article.id} compact />
           </div>
-          <ArticleActionsMenu onDelete={handleDelete} />
+          <ArticleActionsMenu onDelete={handleDelete} actions={[
+            { label: progress?.is_completed ? '标记未读' : '标记已读', icon: progress?.is_completed ? 'unread' : 'read', onClick: progress?.is_completed ? handleMarkUnread : handleMarkRead },
+            { label: '阅读模式', icon: 'book', onClick: () => reader.setMode('reading') },
+          ]} />
         </div>
       </div>
 
@@ -1614,8 +1590,9 @@ function ArticlePageContent() {
           <button type="button" className="article-summary-toggle" aria-label={summaryOpen ? '收起 AI 总结' : '展开 AI 总结'} aria-expanded={summaryOpen} aria-controls={`article-summary-${articleID}`} disabled={summaryMustOpen} onClick={toggleSummary}>
             <UiIcon name={summaryOpen ? "chevronDown" : "chevronRight"} size={14} /> AI 总结
           </button>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="article-summary-tools">
             <select
+              aria-label="总结模板"
               value={selectedTemplateId ?? ''}
               onChange={e => setSelectedTemplateId(e.target.value ? Number(e.target.value) : undefined)}
               style={{ fontSize: 13, padding: '2px 6px' }}
@@ -1640,13 +1617,6 @@ function ArticlePageContent() {
         {summaryOpen && <>
         {streamPhase === 'idle' && summaryJob?.state === 'running' && <p role="status" className="text-muted text-sm">总结正在生成，完成后会自动更新。</p>}
         {streamPhase === 'idle' && (summaryError || summaryJob?.state === 'failed') && <p role="alert" className="text-sm">{summaryError || summaryJob?.last_error || '上次生成失败，可以重试。'}</p>}
-        {!localAIHintMuted && (
-          <p className="text-muted text-sm mb-2">
-            本机 API Key 仅在手动点击“生成总结”或“重新生成”时使用，浏览器直接调用模型，完成后同步摘要。请保持页面打开；未配置时使用系统 AI。<Link to="/settings#ai">配置本机 AI</Link>
-            <button type="button" className="btn-ghost btn-sm" onClick={muteLocalAIHint} aria-label="不再显示本机 AI 使用提示" style={{ marginLeft: 8 }}>不再提示</button>
-          </p>
-        )}
-
         {streamPhase !== 'idle' ? (
           <div className="markdown-body">
             {streamingBrief && (
@@ -1667,11 +1637,14 @@ function ArticlePageContent() {
             {article.summary_brief && (
               <SummaryMarkdown source={article.summary_brief} />
             )}
-            {article.summary_detailed && (
-              <>
-                <hr style={{ margin: '12px 0', borderColor: 'var(--border)' }} />
+            {article.summary_brief?.trim() && article.summary_detailed && <button type="button" className="article-detailed-toggle" aria-expanded={detailedOpen} aria-controls={`article-detailed-${articleID}`} disabled={!!searchQuery} onClick={() => setDetailedDisclosure(detailedOpen ? null : articleID)}>
+              {detailedOpen ? '收起详细总结' : '展开详细总结'}<UiIcon name={detailedOpen ? 'chevronUp' : 'chevronDown'} size={14} />
+            </button>}
+            {article.summary_detailed && (!article.summary_brief?.trim() || detailedOpen) && (
+              <div id={`article-detailed-${articleID}`}>
+                {article.summary_brief?.trim() && <hr />}
                 <SummaryMarkdown source={article.summary_detailed} />
-              </>
+              </div>
             )}
           </div>
         ) : summaryJob?.state === 'running' ? null : (

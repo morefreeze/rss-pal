@@ -11,7 +11,7 @@ function publicURL(row: ArticleShareListItem): string | null {
   } catch { return null }
 }
 
-export default function CopyPublicLinkButton({ articleId }: { articleId: number }) {
+export default function CopyPublicLinkButton({ articleId, compact = false }: { articleId: number; compact?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -72,7 +72,7 @@ export default function CopyPublicLinkButton({ articleId }: { articleId: number 
 
   return <div className="article-copy-public-link">
     <button type="button" className="secondary" style={{ fontSize: 13 }} disabled={busy}
-      title="复制公开分享链接" onClick={() => void copy()}><UiIcon name="link" /> {busy ? '复制中…' : '复制链接'}</button>
+      aria-label={busy ? '复制中…' : '复制链接'} title="复制公开分享链接" onClick={() => void copy()}><UiIcon name="link" /> {!compact && (busy ? '复制中…' : '复制链接')}</button>
     {message && <span role="status" className="text-muted text-sm">{message}</span>}
     {error && <span role="alert" className="text-sm">{error}</span>}
     {fallback && <input ref={input} aria-label="公开分享链接" readOnly value={fallback}
