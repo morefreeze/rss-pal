@@ -198,6 +198,39 @@ test('tablet and desktop keep their list scroller without mobile tabs', async ({
   }
 })
 
+test('tablet and desktop reader return preserves scrolling but scope selection resets it', async ({ page, app }) => {
+  await app.signIn()
+  const rows = Array.from({ length: 20 }, (_, index) => ({ ...articles[index % 3], id: index + 1 }))
+  await page.route('**/api/clip?*', route => route.fulfill({ json: { items: rows, total: rows.length } }))
+  for (const width of [900, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/clip')
+    const list = page.locator('.workspace-list:not([hidden])')
+    await expect(list.locator('[data-article-card]')).toHaveCount(20)
+    const opener = list.locator('a[href="/articles/3"]').first()
+    await opener.evaluate(element => element.scrollIntoView({ block: 'start' }))
+    const savedScroll = await list.evaluate(element => element.scrollTop)
+    expect(savedScroll).toBeGreaterThan(0)
+    await opener.click()
+    await expect(page.getByRole('main', { name: '文章阅读器' })).toBeVisible()
+    await page.getByRole('button', { name: '返回列表' }).click()
+    await expect(page).toHaveURL(/\/clip$/)
+    await expect.poll(async () => Math.abs(await list.evaluate(element => element.scrollTop) - savedScroll)).toBeLessThanOrEqual(1)
+
+    await opener.click()
+    await expect(page.getByRole('main', { name: '文章阅读器' })).toBeVisible()
+    await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+    if (width < 1200) await page.getByRole('button', { name: '导航与筛选' }).click()
+    // Re-select the same scope: no fetch/loading collapse can accidentally
+    // reset the list and hide the race between navigation and scroll events.
+    await page.locator('.workspace-scopes').getByRole('button', { name: '全部', exact: true }).click()
+    await expect(page).toHaveURL(/\/clip$/)
+    await expect(page.getByRole('main', { name: '阅读概览' })).toBeVisible()
+    await expect(list.locator('[data-article-card]')).toHaveCount(20)
+    await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(0)
+  }
+})
+
 test('clip, explore and briefing lists use the phone shell and retain each list offset', async ({ page, context, app }, testInfo) => {
   test.skip(testInfo.project.name === 'desktop-chrome', 'Phone navigation')
   await app.signIn()

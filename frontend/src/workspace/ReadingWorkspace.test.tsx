@@ -18,7 +18,10 @@ function MockList() {
     <button onClick={() => { const element = workspace?.getListScrollElement(); if (element) element.scrollTop = 321 }}>scroll list</button>
     <button onClick={() => setCount(value => value + 1)}>count {count}</button>
     <button onClick={() => navigate('/articles/42', { state: { from: location.pathname + location.search } })}>open article</button>
-    <WorkspaceSidebar><button>scope {location.pathname}</button></WorkspaceSidebar>
+    <WorkspaceSidebar><button>scope {location.pathname}</button><button onClick={() => {
+      workspace?.closeReader()
+      workspace?.getListScrollElement()?.scrollTo(0, 0)
+    }}>reset scope {location.pathname}</button></WorkspaceSidebar>
     <WorkspaceOverview><p>overview {location.pathname}</p></WorkspaceOverview>
     {count === 0 && <WorkspaceEmptyReader><StarterSamplePreview /></WorkspaceEmptyReader>}
   </div>
@@ -95,7 +98,69 @@ describe('ReadingWorkspace', () => {
     // Browsers can reset a hidden scroll container; restoring must use its own
     // saved offset rather than the reader's window scroll position.
     list.scrollTop = 0
+    // Sidebar portals remain interactive while their owning list is hidden.
+    fireEvent.click(screen.getByText('scope /articles'))
     fireEvent.click(screen.getByText('返回列表'))
+    expect(list.scrollTop).toBe(321)
+  })
+  it.each([900, 1440])('honors an explicit scope reset when closing the reader at width %i', width => {
+    viewport(width)
+    harness()
+    const list = screen.getByTestId('mock-list').closest('.workspace-list') as HTMLDivElement
+    // Model native scrollTo: the offset changes synchronously, while its scroll
+    // event can arrive after React commits navigation and runs passive effects.
+    list.scrollTo = vi.fn((x?: number | ScrollToOptions, y?: number) => {
+      list.scrollTop = (typeof x === 'object' ? x.top : y) ?? list.scrollTop
+    })
+    fireEvent.click(screen.getByText('scroll list'))
+    fireEvent.scroll(list)
+    fireEvent.click(screen.getByText('open article'))
+    expect(list.hidden).toBe(false)
+    fireEvent.click(screen.getByText('reset scope /articles'))
+    expect(screen.queryByText('actual detail')).toBeNull()
+    expect(list.scrollTo).toHaveBeenCalledWith(0, 0)
+    expect(list.scrollTop).toBe(0)
+  })
+  it.each([900, 1440])('preserves the visible list offset on ordinary reader return at width %i', width => {
+    viewport(width)
+    harness()
+    const list = screen.getByTestId('mock-list').closest('.workspace-list') as HTMLDivElement
+    fireEvent.click(screen.getByText('scroll list'))
+    fireEvent.scroll(list)
+    fireEvent.click(screen.getByText('open article'))
+    // A visible list can scroll again while the reader is open; closing must
+    // preserve its live offset even before another scroll event is delivered.
+    list.scrollTop = 456
+    fireEvent.click(screen.getByText('返回列表'))
+    expect(screen.queryByText('actual detail')).toBeNull()
+    expect(list.scrollTop).toBe(456)
+  })
+  it.each([900, 1440])('restores the hidden list after leaving focus mode at width %i', width => {
+    viewport(width)
+    harness()
+    const list = screen.getByTestId('mock-list').closest('.workspace-list') as HTMLDivElement
+    fireEvent.click(screen.getByText('scroll list'))
+    fireEvent.scroll(list)
+    fireEvent.click(screen.getByText('open article'))
+    fireEvent.click(screen.getByText('专注阅读'))
+    expect(list.hidden).toBe(true)
+    list.scrollTop = 0
+    fireEvent.click(screen.getByText('scope /articles'))
+    fireEvent.click(screen.getByText('退出专注'))
+    expect(list.hidden).toBe(false)
+    expect(list.scrollTop).toBe(321)
+  })
+  it.each([390, 900, 1440])('restores the cached list after changing modules at width %i', width => {
+    viewport(width)
+    harness()
+    const list = screen.getByTestId('mock-list').closest('.workspace-list') as HTMLDivElement
+    fireEvent.click(screen.getByText('scroll list'))
+    fireEvent.scroll(list)
+    fireEvent.click(screen.getByText('explore nav'))
+    expect(list.hidden).toBe(true)
+    list.scrollTop = 0
+    fireEvent.click(screen.getByText('articles nav'))
+    expect(list.hidden).toBe(false)
     expect(list.scrollTop).toBe(321)
   })
   it('provides keyboard-close and focus restoration for tablet scopes', () => {
