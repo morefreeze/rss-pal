@@ -273,6 +273,9 @@ func main() {
 
 	sharePageLimit, shareAssetLimit := api.NewPublicShareRateLimiters(time.Now)
 	router.GET("/internal/share-page/long/:token", sharePageLimit, shareHandler.GetLongHTML)
+	packHTMLHandler := api.NewPackHTMLHandler()
+	router.GET("/internal/pack-page", packHTMLHandler.GetHTML)
+	router.GET("/internal/pack-page/:slug", packHTMLHandler.GetHTML)
 	router.GET("/internal/share-page/short/:shortCode", sharePageLimit, shareHandler.GetShortHTML)
 	router.GET("/api/share/:token", sharePageLimit, shareHandler.GetPublic)
 	router.GET("/api/share/:token/assets/:asset", shareAssetLimit, shareHandler.GetAsset)

@@ -14,6 +14,8 @@ import { toast } from '../utils/toast'
 import { parseAuthIntent } from '../utils/authIntent'
 import { hackerNewsItemURL } from '../utils/hackerNews'
 import { feedTypeLabel } from '../utils/feedTypeLabel'
+import { findStarterPack, type StarterPack } from '../data/starterPacks'
+import { importStarterPack, packImportSummary } from '../utils/starterPackImport'
 
 // isPDFURL returns true when the user-supplied URL looks like a PDF.
 // Detection is intentionally URL-only (no HEAD probe) — the backend
@@ -78,6 +80,44 @@ export default function FeedListPage() {
   const previewGeneration = useRef(0)
   const previewAbortController = useRef<AbortController | null>(null)
   const mounted = useRef(true)
+  const [packRequest, setPackRequest] = useState<{ pack: StarterPack; target: string }>()
+  const startedPack = useRef<typeof packRequest>()
+  const [packStatus, setPackStatus] = useState('')
+  const currentURL = useRef('')
+  currentURL.current = location.pathname + location.search + location.hash
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    if (!params.has('pack')) return
+    const intent = parseAuthIntent(`?intent=pack&${params.toString()}`)
+    params.delete('pack')
+    const target = location.pathname + (params.size ? `?${params}` : '') + location.hash
+    navigate(target, { replace: true })
+    const pack = intent.kind === 'pack' ? findStarterPack(intent.pack) : undefined
+    if (pack) setPackRequest({ pack, target })
+    else setPackStatus('未找到这个订阅合集，请浏览精选合集重新选择。')
+  }, [location.pathname, location.search, location.hash, navigate])
+
+  useEffect(() => {
+    if (!packRequest || startedPack.current === packRequest || currentURL.current !== packRequest.target) return
+    startedPack.current = packRequest
+    const owner = progressAccountId()
+    const startVisit = visit.current
+    const active = () => mounted.current && progressAccountId() === owner && visit.current === startVisit
+    setPackStatus(`正在订阅「${packRequest.pack.title}」并准备首篇文章…`)
+    void importStarterPack(packRequest.pack, { isActive: active }).then(async result => {
+      if (!active() || result.cancelled) return
+      setPackStatus(packImportSummary(packRequest.pack, result))
+      if (result.firstArticle) {
+        navigate(`/articles/${result.firstArticle.id}`, { state: { from: '/articles' } })
+      } else {
+        try {
+          const latest = await getFeeds()
+          if (active()) setFeeds(latest || [])
+        } catch { /* Keep the confirmed import summary if the list refresh fails. */ }
+      }
+    }).catch(() => { if (active()) setPackStatus('暂时无法完成合集订阅，请前往精选合集重试；已添加的来源会自动跳过。') })
+  }, [packRequest, location.key, navigate])
 
   useEffect(() => { loadFeeds() }, [])
   useEffect(() => {
@@ -361,6 +401,7 @@ export default function FeedListPage() {
       <div className="mb-2">
         <h2>订阅管理</h2>
       </div>
+      {packStatus && <div className="card mb-2" role="status"><p>{packStatus}</p><Link to="/articles">进入阅读台 →</Link>{' · '}<Link to="/packs">浏览精选合集</Link></div>}
 
       <details id="opml" className="card mb-2" open={location.hash === '#opml' || feeds.length > 0}>
         <summary>导入 / 导出 OPML</summary>

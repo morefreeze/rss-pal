@@ -6,7 +6,7 @@ import { recordFunnelVisit } from '../utils/funnel'
 
 const visitorKey = 'rsspal.traffic.visitor'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const publicPage = /^\/$|^\/(?:login|register|capture|extension-config|share\/[^/]+)\/?$/i
+const publicPage = /^\/$|^\/(?:login|register|capture|extension-config|packs(?:\/[^/]+)?|share\/[^/]+)\/?$/i
 const privatePage = /^\/(?:articles(?:\/\d+)?|explore(?:\/articles\/\d+)?|feeds(?:\/health)?|daily|weekly|clip|interests|stats|history|settings)\/?$/i
 
 function landingSource(search: string): string {

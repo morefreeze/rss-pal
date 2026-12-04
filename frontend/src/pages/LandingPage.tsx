@@ -14,7 +14,7 @@ export default function LandingPage() {
       <header className="landing-topbar landing-container">
         <Link className="landing-brand" to="/" aria-label="RSS Pal 首页"><img src="/favicon.svg" width="32" height="32" alt="" />RSS Pal</Link>
         <nav aria-label="首页导航">
-          <a href="#samples">体验样例</a><a href="/status">服务状态</a><a href="/privacy.html">隐私政策</a>
+          <a href="#samples">体验样例</a><Link to="/packs">精选合集</Link><a href="/status">服务状态</a><a href="/privacy.html">隐私政策</a>
         </nav>
         <div className="landing-account"><Link to="/login">登录</Link><Link className="landing-button" to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>免费开始使用</Link></div>
       </header>
@@ -54,13 +54,15 @@ export default function LandingPage() {
           <div className="landing-conversion"><p>想要把你关注的博客和信息源也这样自动整理？</p><Link className="landing-button" to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>免费注册并添加来源 <span aria-hidden="true">→</span></Link></div>
         </section>
 
+        <p className="landing-quiet"><Link to="/packs">浏览精选订阅合集 →</Link></p>
+
         <section className="landing-how" aria-labelledby="how-title"><p className="landing-eyebrow">少一点整理，多一点阅读</p><h2 id="how-title">三步，搭好你的阅读台。</h2><ol>
           <li><span>01</span><h3>从你关心的来源开始</h3><p>选择信息源，或粘贴 RSS / 网页链接。</p></li>
           <li><span>02</span><h3>让长文先有个重点</h3><p>自动抓取全文，生成中文要点，帮你决定要不要深入读。</p></li>
           <li><span>03</span><h3>读进去，也留下来</h3><p>干净阅读、摘录想法，再一键分享给朋友。</p></li>
         </ol></section>
       </main>
-      <footer className="landing-footer landing-container"><span className="landing-brand"><img src="/favicon.svg" width="24" height="24" alt="" />RSS Pal</span><p>把注意力，留给值得读的内容。</p><nav aria-label="页脚导航"><a href="/privacy.html">隐私政策</a><a href="/status">服务状态</a><Link to="/login">登录</Link><Link to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>注册</Link></nav></footer>
+      <footer className="landing-footer landing-container"><span className="landing-brand"><img src="/favicon.svg" width="24" height="24" alt="" />RSS Pal</span><p>把注意力，留给值得读的内容。</p><nav aria-label="页脚导航"><Link to="/packs">精选合集</Link><a href="/privacy.html">隐私政策</a><a href="/status">服务状态</a><Link to="/login">登录</Link><Link to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>注册</Link></nav></footer>
     </div>
   )
 }

@@ -5,6 +5,7 @@ const visitorKey = 'rsspal.traffic.visitor'
 const entryKey = 'rsspal.funnel.entry'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const enabled = () => navigator.doNotTrack !== '1' && !!window.crypto?.randomUUID
+const isLandingPage = (path: string) => path === '/' || /^\/packs(?:\/[^/]+)?\/?$/.test(path)
 
 // Persist only the category, never the share reference, URL or account identity.
 export function rememberFunnelEntry(pathname = window.location.pathname, search = window.location.search, hint?: FunnelEntry): FunnelEntry {
@@ -14,7 +15,7 @@ export function rememberFunnelEntry(pathname = window.location.pathname, search 
     if (saved && ['landing', 'share', 'direct', 'other'].includes(saved)) return saved as FunnelEntry
     const share = window.location.hostname === 'r.morefreeze.top' || /^\/share\/[^/]+\/?$/.test(pathname)
       || (/^\/(register|login)\/?$/.test(pathname) && !!new URLSearchParams(search).get('share'))
-    const entry = share ? 'share' : hint ?? (pathname === '/' ? 'landing' : 'direct')
+    const entry = share ? 'share' : hint ?? (isLandingPage(pathname) ? 'landing' : 'direct')
     localStorage.setItem(entryKey, entry)
     return entry
   } catch { return hint ?? 'direct' }
@@ -50,7 +51,7 @@ export function recordFunnelVisit(pathname: string, search: string, authenticate
   if (!enabled()) return
   try {
     rememberFunnelEntry(pathname, search)
-    if (!authenticated && (pathname === '/' || /^\/share\/[^/]+\/?$/.test(pathname))) emitFunnel('public_view')
+    if (!authenticated && (isLandingPage(pathname) || /^\/share\/[^/]+\/?$/.test(pathname))) emitFunnel('public_view')
     if (!authenticated) return
     const key = 'rsspal.funnel.first_read_at'
     const first = Number(localStorage.getItem(key))

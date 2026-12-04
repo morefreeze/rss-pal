@@ -64,7 +64,7 @@ for (const [name, block] of [
   }
 }
 
-const rootCodeLocation = locationFor('location ~ "^/([0-9A-Za-z]{12})$"')
+const rootCodeLocation = locationFor('location ~ "^/((0|1|2|3|4|5|6|7|8|9|A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P|Q|R|S|T|U|V|W|X|Y|Z|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z){12})$"')
 for (const expected of [
   'proxy_pass $upstream_api/internal/share-page/short/$1;',
   'proxy_intercept_errors on;',
@@ -112,7 +112,7 @@ if (staticLocations.some(block => block.includes('proxy_pass'))) {
 if (/location\s+(?:\^~\s+)?\/api(?:\s|\{)/.test(shortBlock)) {
   throw new Error('short-share server must not expose a generic /api location')
 }
-for (const forbidden of ['/login', '/register', '/articles', '/status']) {
+for (const forbidden of ['/packs', '/packs/chinese', '/Aa000000000_', '/login', '/register', '/articles', '/status']) {
   if (shortBlock.includes(forbidden)) {
     throw new Error(`short-share server must not expose application route: ${forbidden}`)
   }
@@ -140,7 +140,7 @@ for (const expected of ['internal;', 'try_files $uri =404;', 'add_header Cache-C
 if (!/location \^~ \/internal\/\s*\{\s*return 404;\s*\}/.test(mainBlock)) {
   throw new Error('main host must deny externally requested internal endpoints')
 }
-const longLocation = mainBlock.slice(mainBlock.indexOf('location ~ "^/share/([^/]+)$"'), mainBlock.indexOf('    # Internal error-page'))
+const longLocation = mainBlock.slice(mainBlock.indexOf('location ~ "^/share/(.+)$"'), mainBlock.indexOf('    # Internal error-page'))
 for (const expected of ['proxy_pass $upstream_api/internal/share-page/long/$1;', 'proxy_intercept_errors on;', 'error_page 502 503 504 =200 /index.html;', 'add_header Cache-Control "no-store" always;', 'add_header Referrer-Policy "no-referrer" always;', 'add_header X-Content-Type-Options "nosniff" always;']) {
   if (!longLocation.includes(expected)) throw new Error(`long share proxy should include: ${expected}`)
 }
@@ -222,7 +222,7 @@ try {
       if (response.stderr.split(header).length !== 2) throw new Error(`${host}${path}: missing or duplicate ${header}`)
     }
   }
-  for (const path of ['/login', '/register', '/articles', '/status', '/api', '/api/auth/me', '/', '/index.html', '/internal/share-page/short/Bb1111111111', '/Aa000000000', '/Aa00000000000']) {
+  for (const path of ['/packs', '/packs/chinese', '/Aa000000000_', '/login', '/register', '/articles', '/status', '/api', '/api/auth/me', '/', '/index.html', '/internal/share-page/short/Bb1111111111', '/Aa000000000', '/Aa00000000000']) {
     request('r.morefreeze.top', path, 404)
   }
   request('rss.morefreeze.top', '/internal/share-page/long/Abcd1234', 404)

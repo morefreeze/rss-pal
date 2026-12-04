@@ -6,6 +6,16 @@ beforeEach(() => { localStorage.clear(); request.mockClear(); vi.stubGlobal('fet
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const events = () => request.mock.calls.map(([, options]) => JSON.parse(options.body))
 
+it.each(['/packs', '/packs/', '/packs/chinese', '/packs/engineering', '/packs/product/'])('attributes public pack visits to landing without collecting the slug: %s', path => {
+  recordFunnelVisit(path, '?private=hidden', false)
+  expect(events()).toHaveLength(1)
+  expect(events()[0]).toMatchObject({ step: 'public_view', entry: 'landing' })
+  recordFunnelVisit(path, '', true)
+  expect(events()).toHaveLength(1)
+  expect(JSON.stringify(events())).not.toContain('packs')
+  expect(rememberFunnelEntry('/register', '?intent=pack&pack=chinese')).toBe('landing')
+})
+
 it('preserves first touch across registration and sends only anonymous allowlisted fields', () => {
   rememberFunnelEntry('/', '')
   emitFunnel('public_view', 'landing')

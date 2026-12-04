@@ -1,3 +1,5 @@
+import { findStarterPack } from '../data/starterPacks'
+
 export type ArticleTitleLocationState = {
   articlePreview?: {
     id?: number
@@ -10,6 +12,7 @@ const APP_TITLE = 'RSS Pal'
 const STATIC_ROUTE_TITLES: Record<string, string> = {
   '/login': '登录',
   '/register': '注册',
+  '/packs': '精选订阅合集',
   '/share': '分享文章',
   '/extension-config': '浏览器扩展配置',
   '/feeds': '订阅源',
@@ -78,6 +81,9 @@ export function getRoutePageTitle(
   }
 
   if (pathname.startsWith('/share/')) return STATIC_ROUTE_TITLES['/share']
+  if (pathname === '/packs/') return STATIC_ROUTE_TITLES['/packs']
+  const packMatch = pathname.match(/^\/packs\/([^/]+)\/?$/)
+  if (packMatch) return findStarterPack(packMatch[1])?.title ?? '未找到这个订阅合集'
 
   return STATIC_ROUTE_TITLES[pathname] ?? APP_TITLE
 }

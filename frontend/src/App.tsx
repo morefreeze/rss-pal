@@ -7,6 +7,7 @@ import { prepareMobilePush } from './utils/mobilePushDevice'
 import { useConnectionKeepAlive } from './hooks/useConnectionKeepAlive'
 import LoginPage from './pages/LoginPage'
 import LandingPage from './pages/LandingPage'
+import StarterPacksPage from './pages/StarterPacksPage'
 import AccountAuthComplete from './pages/AccountAuthComplete'
 import RegisterPage from './pages/RegisterPage'
 import FeedListPage from './pages/FeedListPage'
@@ -107,6 +108,9 @@ export function AppRoutes({
   return (
     <Routes>
       <Route path="/" element={isLoggedIn() ? <Navigate to="/articles" replace /> : <LandingPage />} />
+      <Route path="/packs" element={<StarterPacksPage />} />
+      <Route path="/packs/:slug" element={<StarterPacksPage />} />
+      <Route path="/packs/*" element={<StarterPacksPage />} />
       <Route path="/login" element={<LoginPage onLogin={onLogin} />} />
       <Route path="/register" element={<RegisterPage onLogin={onLogin} />} />
       <Route path="/auth/complete" element={<AccountAuthComplete onLogin={onLogin} />} />

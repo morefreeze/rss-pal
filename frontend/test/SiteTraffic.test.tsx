@@ -52,12 +52,12 @@ it('excludes private route arrivals when the visitor has no session', async () =
   }
 })
 
-it.each(['/', '/share/token'])('records public page view and funnel on %s', path => {
+it.each(['/', '/share/token', '/packs', '/packs/chinese', '/packs/engineering', '/packs/product'])('records public page view and funnel on %s', path => {
   const request = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', request)
   try {
     render(<MemoryRouter initialEntries={[path]}><SiteTraffic /></MemoryRouter>)
     expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/traffic/funnel', '/api/traffic/page-view'])
-    expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({ step: 'public_view', entry: path === '/' ? 'landing' : 'share' })
+    expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({ step: 'public_view', entry: path.startsWith('/share/') ? 'share' : 'landing' })
   } finally { vi.unstubAllGlobals() }
 })

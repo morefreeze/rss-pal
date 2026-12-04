@@ -20,7 +20,7 @@ it('ships index metadata with canonical and social previews', () => {
   expect(readFileSync(resolve('public/app-icon-512.png')).length).toBeGreaterThan(0)
 })
 
-it('ships crawl directives and a valid sitemap for the three public pages', () => {
+it('ships crawl directives and a valid sitemap including the official packs', () => {
   const robots = read('public/robots.txt')
   expect(robots).toContain('User-agent: *')
   for (const path of ['/', '/privacy.html', '/status']) expect(robots.split('\n')).toContain(`Allow: ${path}`)
@@ -29,7 +29,7 @@ it('ships crawl directives and a valid sitemap for the three public pages', () =
   const sitemap = new DOMParser().parseFromString(read('public/sitemap.xml'), 'application/xml')
   expect(sitemap.querySelector('parsererror')).toBeNull()
   expect(sitemap.documentElement.namespaceURI).toBe('http://www.sitemaps.org/schemas/sitemap/0.9')
-  expect(Array.from(sitemap.querySelectorAll('url > loc'), loc => loc.textContent)).toEqual([`${origin}/`, `${origin}/privacy.html`, `${origin}/status`])
+  expect(Array.from(sitemap.querySelectorAll('url > loc'), loc => loc.textContent)).toEqual(['/', '/privacy.html', '/status', '/packs', '/packs/chinese', '/packs/engineering', '/packs/product'].map(path => `${origin}${path}`))
 })
 
 it('serves crawler files as exact static routes only on the main nginx host', () => {
