@@ -1696,20 +1696,55 @@ body.reading-mode-active:not(.reading-chrome-visible) .mobile-tab-bar {
 
 .explore-article-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 
-/* Shared controls wrap on narrow screens; fallbacks stay in the reading flow. */
+/* Compact share icons stay on one row; fallbacks stay in the reading flow. */
 .social-share { min-width: 0; max-width: 100%; }
-.social-share-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.social-share-buttons { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; }
+.social-share-buttons > button,
+.social-share-buttons > a.public-reader-x-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg-muted);
+}
+.social-share-buttons > button:not(:disabled):hover,
+.social-share-buttons > a.public-reader-x-cta:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.social-share-buttons > button:focus-visible,
+.social-share-buttons > a.public-reader-x-cta:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.social-share-buttons > button:disabled { opacity: .5; cursor: wait; }
+.social-share-buttons > * > svg { flex-shrink: 0; }
+.public-reader-share { padding: 10px 12px; }
 .social-share textarea, .share-copy-fallback textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
 .wechat-share-help { margin-top: 12px; overflow-wrap: anywhere; }
 .wechat-share-help svg { background: white; max-width: 100%; height: auto; }
-.share-list-actions { flex: 1 1 100%; min-width: 0; }
+.share-list-actions { flex: 1 1 100%; min-width: 0; align-items: center; }
 .share-list > li { flex-wrap: wrap; }
 .public-reader-actions { flex-wrap: wrap; }
 @media (max-width: 640px) {
   .share-dialog { max-height: 90dvh; }
   .share-dialog-body { max-height: calc(90dvh - 62px); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
-  .social-share-buttons button, .social-share-buttons a, .share-list-actions > button { min-height: 44px; }
-  .social-share-buttons > *, .share-list-actions .social-share-buttons button { flex: 1 1 120px; text-align: center; white-space: nowrap; }
+  .social-share-buttons > button, .social-share-buttons > a.public-reader-x-cta {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .share-list-actions > button { min-height: 44px; }
   .share-list-actions .social-share { flex-basis: 100%; }
 }
 

@@ -72,6 +72,20 @@ describe('ShareDialog', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('uses named share icons while preserving the independent link-copy action', async () => {
+    apiMocks.listArticleShares.mockResolvedValue([activeShare('icons')])
+    renderShareDialog()
+    const row = (await screen.findByText('icons')).closest('li')!
+    expect(within(row).getAllByRole('button', { name: '复制链接', exact: true })).toHaveLength(1)
+    for (const name of ['复制分享文案', '分享到 X', '分享到微信', '更多分享']) {
+      const control = within(row).getByRole('button', { name, exact: true })
+      expect(control.getAttribute('aria-label')).toBe(name)
+      expect(control.getAttribute('title')).toBe(name)
+      expect(control.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+      expect(control.textContent).toBe('')
+    }
+  })
+
   it('loads only while open, shows loading, and loads again after reopening', async () => {
     const first = deferred<ArticleShareListItem[]>()
     apiMocks.listArticleShares.mockReturnValueOnce(first.promise).mockResolvedValueOnce([])

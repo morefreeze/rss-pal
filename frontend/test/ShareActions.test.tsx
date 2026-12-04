@@ -6,10 +6,44 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
   Object.defineProperty(navigator, 'share', { configurable: true, value: undefined })
 })
+it.each([false, true])('renders named icon controls with hover hints (xAsButton=%s)', xAsButton => {
+  render(<ShareActions {...input} xAsButton={xAsButton} />)
+  for (const name of ['复制分享文案', '复制链接', '分享到 X', '分享到微信', '更多分享']) {
+    const control = screen.getByRole(name === '分享到 X' && !xAsButton ? 'link' : 'button', { name, exact: true })
+    expect(control.getAttribute('aria-label')).toBe(name)
+    expect(control.getAttribute('title')).toBe(name)
+    expect(control.textContent).toBe('')
+    expect(control.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+  }
+})
+it('omits only the link-copy icon when copyLink is false', () => {
+  render(<ShareActions {...input} copyLink={false} />)
+  expect(screen.queryByRole('button', { name: '复制链接', exact: true })).toBeNull()
+  expect(screen.getAllByRole('button')).toHaveLength(3)
+  expect(screen.getByRole('link', { name: '分享到 X', exact: true })).toBeTruthy()
+})
+it('disables both native-share actions while a share is pending', async () => {
+  let resolve!: () => void
+  const share = vi.fn(() => new Promise<void>(done => { resolve = done }))
+  Object.defineProperty(navigator, 'share', { configurable: true, value: share })
+  render(<ShareActions {...input} />)
+  const more = screen.getByRole('button', { name: '更多分享' }) as HTMLButtonElement
+  const wechat = screen.getByRole('button', { name: '分享到微信' }) as HTMLButtonElement
+  fireEvent.click(more)
+  expect(share).toHaveBeenCalledTimes(1)
+  expect(more.disabled).toBe(true)
+  expect(wechat.disabled).toBe(true)
+  fireEvent.click(wechat)
+  expect(share).toHaveBeenCalledTimes(1)
+  resolve()
+  await waitFor(() => expect(more.disabled).toBe(false))
+  expect(wechat.disabled).toBe(false)
+})
 it('copies composed text and separately supports URL-only copy', async () => {
   render(<ShareActions {...input} />)
   fireEvent.click(screen.getByRole('button', {name: '复制分享文案'}))
   await screen.findByText('分享文案已复制')
+  expect(screen.getByRole('status').textContent).toBe('分享文案已复制')
   expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('标题\n\nAI 总结\n\nhttps://r.example/abc')
   fireEvent.click(screen.getByRole('button', {name: '复制链接'}))
   await screen.findByText('链接已复制')

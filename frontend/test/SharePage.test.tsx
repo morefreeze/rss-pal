@@ -109,6 +109,19 @@ afterEach(() => {
 })
 
 describe('SharePage public reader', () => {
+  it('exposes all five share icons with exact accessible names and hover hints', async () => {
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot() })
+    renderSharePage()
+    await screen.findByRole('heading', { name: 'Shared title' })
+    for (const name of ['复制分享文案', '复制链接', '分享到 X', '分享到微信', '更多分享']) {
+      const control = screen.getByRole(name === '分享到 X' ? 'link' : 'button', { name, exact: true })
+      expect(control.getAttribute('aria-label')).toBe(name)
+      expect(control.getAttribute('title')).toBe(name)
+      expect(control.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+      expect(control.textContent).toBe('')
+    }
+  })
+
   it.each([null, '', '0001-01-01T00:00:00Z', 'invalid date'])('omits unknown publication dates (%s)', async published_at => {
     axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ published_at }) })
     const { container } = renderSharePage()
