@@ -258,6 +258,9 @@ test('clip, explore and briefing lists use the phone shell and retain each list 
     requested_date: '2026-12-04', shown_date: '2026-12-04', mode: 'live', articles: rows,
   } }))
   await page.route('**/api/briefing/last-tab', route => route.fulfill({ json: { tab: 'daily' } }))
+  await page.route('**/api/briefing/index*', route => route.fulfill({ json: {
+    type: 'daily', today_label: '2026-12-04', pending_window_start: '2026-12-04', cached: ['2026-12-04'],
+  } }))
   await page.goto('/clip')
   await expect(page.locator('[data-article-card]')).toHaveCount(20)
   await scrollList(page)
