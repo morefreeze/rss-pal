@@ -325,9 +325,12 @@ test('phone player, reminder, toast and sheet remain above the flow navigation',
   await expectShell(page)
   await page.getByRole('button', { name: '更多', exact: true }).click()
   await page.getByRole('button', { name: '登出', exact: true }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(page.getByRole('heading', { name: '登录 RSS Pal' })).toBeVisible()
   await expect(page.locator('.mobile-tab-bar')).toHaveCount(0)
   await expect(page.locator('html')).not.toHaveClass(/mobile-shell-active/)
   await expect(page.locator('body')).not.toHaveClass(/mobile-shell-active/)
+  await page.waitForLoadState('networkidle')
 })
 
 test('mark-read continuation and filter reset scroll the phone list, not the window', async ({ page, app }, testInfo) => {
