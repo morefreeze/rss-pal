@@ -83,6 +83,7 @@ function ExplorePageContent() {
 
   useInfiniteScrollTrigger({
     targetRef: loadMoreRef,
+    getScrollRoot: workspace?.getListScrollElement,
     enabled: (workspace?.isListVisible ?? true) && feed.hasMore && !feed.loading && !feed.loadingMore,
     refreshKey: feed.articles.length,
     activationKey: feed.requestGeneration,

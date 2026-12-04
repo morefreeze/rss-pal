@@ -1,7 +1,7 @@
 import UiIcon, { type UiIconName } from './UiIcon'
 import PostReadPushNudge from './PostReadPushNudge'
 import AccountDisplay, { type DisplayAccount } from './AccountDisplay'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { getUnreadCount, getServerHealth } from '../api/client'
 import Toaster from './Toaster'
@@ -242,6 +242,18 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
     if (workspaceRoute && workspaceRoute.articleId == null) rememberWorkspaceDestination(user?.id, workspaceRoute.module, workspaceRoute.listPath)
   }, [user?.id, workspaceRoute?.module, workspaceRoute?.listPath, workspaceRoute?.articleId])
   const showTabs = bp === 'phone' && workspaceRoute?.articleId == null
+  useLayoutEffect(() => {
+    if (!showTabs) return
+    document.documentElement.classList.add('mobile-shell-active')
+    document.body.classList.add('mobile-shell-active')
+    window.scrollTo(0, 0)
+    // Layout cleanup runs before the reader's layout effects restore window
+    // progress, so switching to a reader never restores into a locked viewport.
+    return () => {
+      document.documentElement.classList.remove('mobile-shell-active')
+      document.body.classList.remove('mobile-shell-active')
+    }
+  }, [showTabs])
   const navItems: NavItem[] = isAdmin ? [...NAV_ITEMS, { to: '/admin', icon: 'shield', label: '后台管理' }] : NAV_ITEMS
   const itemIsActive = (item: NavItem) => {
     if (item.to === '/articles') return workspaceRoute?.module === 'articles'
@@ -255,15 +267,18 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
     const playerH = player.articleId !== null ? 64 : 0
     document.body.style.setProperty('--bottom-chrome', `calc(${tabH + playerH + 16}px + env(safe-area-inset-bottom))`)
     document.body.style.setProperty('--mobile-tabs-offset', showTabs ? 'calc(56px + env(safe-area-inset-bottom))' : '0px')
-    return () => { document.body.style.removeProperty('--bottom-chrome'); document.body.style.removeProperty('--mobile-tabs-offset') }
+    document.body.style.setProperty('--shell-scroll-clearance', `${playerH + 16}px`)
+    return () => { document.body.style.removeProperty('--bottom-chrome'); document.body.style.removeProperty('--mobile-tabs-offset'); document.body.style.removeProperty('--shell-scroll-clearance') }
   }, [showTabs, player.articleId])
   const navigation = <nav className="workspace-nav" aria-label="主导航">{navItems.slice(0, 4).filter(item => allowPreviews || !isPreviewPath(item.to)).map(item => <Link key={item.to} to={moduleDestination(item.to, destinations)} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav>
   const account = <><details className="workspace-more"><summary title="更多"><UiIcon name="more" /><span className="workspace-nav-label">更多</span></summary><nav className="workspace-nav" aria-label="更多导航">{navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav></details>{user && <UserMenu user={user} onLogout={onLogout} />}</>
   return <>
-    <ReadingWorkspace key={`${user?.id}:${allowPreviews}`} allowPreviews={allowPreviews} navigation={navigation} account={account} footer={<VersionFooter backend={backendVersion} />}><Outlet /></ReadingWorkspace>
+    <div className={showTabs ? 'app-layout mobile-app-shell' : 'app-layout'}>
+      <ReadingWorkspace key={`${user?.id}:${allowPreviews}`} allowPreviews={allowPreviews} navigation={navigation} account={account} footer={<VersionFooter backend={backendVersion} />}><Outlet /></ReadingWorkspace>
+      {showTabs && <MobileTabBar destinations={destinations} user={user} unreadCount={unreadCount} onLogout={onLogout} isAdmin={isAdmin} allowPreviews={allowPreviews} />}
+    </div>
     <PostReadPushNudge key={user?.id} userID={user?.id} />
     <Toaster />
     <MiniPlayer />
-    {showTabs && <MobileTabBar destinations={destinations} user={user} unreadCount={unreadCount} onLogout={onLogout} isAdmin={isAdmin} allowPreviews={allowPreviews} />}
   </>
 }

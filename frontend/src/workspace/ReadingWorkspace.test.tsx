@@ -15,6 +15,7 @@ function MockList() {
   return <div data-testid="mock-list" data-active={workspace?.isActive} data-visible={workspace?.isListVisible}>
     <span>source {location.pathname}</span>
     <button onClick={() => workspace?.closeReader()}>apply scope</button>
+    <button onClick={() => { const element = workspace?.getListScrollElement(); if (element) element.scrollTop = 321 }}>scroll list</button>
     <button onClick={() => setCount(value => value + 1)}>count {count}</button>
     <button onClick={() => navigate('/articles/42', { state: { from: location.pathname + location.search } })}>open article</button>
     <WorkspaceSidebar><button>scope {location.pathname}</button></WorkspaceSidebar>
@@ -82,6 +83,20 @@ describe('ReadingWorkspace', () => {
     expect(screen.getByRole('main').hidden).toBe(false)
     fireEvent.click(screen.getByText('返回列表'))
     expect((screen.getByTestId('mock-list').closest('.workspace-list') as HTMLDivElement).hidden).toBe(false)
+  })
+  it('uses and restores the phone list container independently of window scrolling', () => {
+    viewport(390)
+    harness()
+    const list = screen.getByTestId('mock-list').closest('.workspace-list') as HTMLDivElement
+    fireEvent.click(screen.getByText('scroll list'))
+    expect(list.scrollTop).toBe(321)
+    fireEvent.scroll(list)
+    fireEvent.click(screen.getByText('open article'))
+    // Browsers can reset a hidden scroll container; restoring must use its own
+    // saved offset rather than the reader's window scroll position.
+    list.scrollTop = 0
+    fireEvent.click(screen.getByText('返回列表'))
+    expect(list.scrollTop).toBe(321)
   })
   it('provides keyboard-close and focus restoration for tablet scopes', () => {
     viewport(900)

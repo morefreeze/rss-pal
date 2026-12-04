@@ -30,16 +30,20 @@ function Harness({
   enabled = true,
   refreshKey = 0,
   activationKey = 0,
+  contained = false,
 }: {
   onLoadMore: () => Promise<void>
   enabled?: boolean
   refreshKey?: number
   activationKey?: number
+  contained?: boolean
 }) {
   const targetRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
 
   useInfiniteScrollTrigger({
     targetRef,
+    getScrollRoot: () => contained ? rootRef.current : null,
     enabled,
     refreshKey,
     activationKey,
@@ -47,7 +51,7 @@ function Harness({
     onLoadMore,
   })
 
-  return <div ref={targetRef} data-testid="infinite-scroll-target" />
+  return <div ref={rootRef} data-testid="scroll-root"><div ref={targetRef} data-testid="infinite-scroll-target" /></div>
 }
 
 describe('useInfiniteScrollTrigger', () => {
@@ -135,6 +139,23 @@ describe('useInfiniteScrollTrigger', () => {
     expect(intersectionObserverInstance?.rootMargin).toBe('200px')
     expect(intersectionObserverInstance?.observe).toHaveBeenCalledTimes(1)
     expect(intersectionObserverInstance?.observe).toHaveBeenCalledWith(target)
+    expect(onLoadMore).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the list viewport for both observer and fallback, and responds to container scrolling', async () => {
+    const onLoadMore = vi.fn(async () => {})
+    render(<Harness contained onLoadMore={onLoadMore} />)
+    const root = screen.getByTestId('scroll-root')
+    const target = screen.getByTestId('infinite-scroll-target')
+    expect(intersectionObserverOptions?.root).toBe(root)
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 54, 390, 400))
+    let targetTop = 700 // Within the window margin, but outside the list margin.
+    vi.spyOn(target, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, targetTop, 100, 100))
+    await act(async () => { flushAnimationFrames(); await flushPromiseChain() })
+    expect(onLoadMore).not.toHaveBeenCalled()
+    targetTop = 600
+    fireEvent.scroll(root)
+    await act(async () => { flushAnimationFrames(); await flushPromiseChain() })
     expect(onLoadMore).toHaveBeenCalledTimes(1)
   })
 

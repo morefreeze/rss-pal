@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 
 
 interface InfiniteScrollTriggerOptions {
   targetRef: RefObject<HTMLElement>
+  getScrollRoot?: () => HTMLElement | null | undefined
   enabled: boolean
   refreshKey: number
   activationKey: number
@@ -11,6 +12,7 @@ interface InfiniteScrollTriggerOptions {
 
 export function useInfiniteScrollTrigger({
   targetRef,
+  getScrollRoot,
   enabled,
   refreshKey,
   activationKey,
@@ -22,10 +24,12 @@ export function useInfiniteScrollTrigger({
     requestToken: symbol
   } | null>(null)
   const onLoadMoreRef = useRef(onLoadMore)
+  const getScrollRootRef = useRef(getScrollRoot)
 
   useLayoutEffect(() => {
     onLoadMoreRef.current = onLoadMore
-  }, [onLoadMore])
+    getScrollRootRef.current = getScrollRoot
+  }, [onLoadMore, getScrollRoot])
 
   const triggerLoad = useCallback(() => {
     if (!enabled || inFlightRef.current?.activationKey === activationKey) return
@@ -47,6 +51,7 @@ export function useInfiniteScrollTrigger({
 
     const target = targetRef.current
     if (!target) return
+    const scrollRoot = getScrollRootRef.current?.() ?? null
 
     let active = true
     let animationFrameId: number | null = null
@@ -54,7 +59,8 @@ export function useInfiniteScrollTrigger({
     const checkTargetPosition = () => {
       animationFrameId = null
       if (!active) return
-      if (target.getBoundingClientRect().top <= window.innerHeight + rootMarginPx) {
+      const viewportBottom = scrollRoot?.getBoundingClientRect().bottom ?? window.innerHeight
+      if (target.getBoundingClientRect().top <= viewportBottom + rootMarginPx) {
         triggerLoad()
       }
     }
@@ -76,7 +82,7 @@ export function useInfiniteScrollTrigger({
           triggerLoad()
         }
       },
-      { rootMargin: `${rootMarginPx}px` },
+      { root: scrollRoot, rootMargin: `${rootMarginPx}px` },
     )
     observer.observe(target)
 

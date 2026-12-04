@@ -1,4 +1,11 @@
 body.reading-workspace-mounted #root { max-width: none; padding: 0; }
+/* Phone navigation is a flex row in a non-scrolling viewport, not a fixed
+   layer attached to WebKit's rubber-banding root scroller. Body's border-box
+   safe-area padding reduces the root's content height exactly once. */
+html.mobile-shell-active { height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+body.mobile-shell-active { height: 100%; min-height: 0; overflow: hidden; overscroll-behavior: none; }
+body.mobile-shell-active #root { height: 100%; min-height: 0; overflow: hidden; }
+.mobile-app-shell { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .reading-workspace { --workspace-sidebar-width: 220px; --workspace-header-height: 0px; min-height: 100dvh; }
 .reading-workspace [hidden] { display: none !important; }
 .workspace-sidebar { position: fixed; inset: 0 auto 0 0; width: var(--workspace-sidebar-width); display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); padding: 24px 14px calc(var(--bottom-chrome, 16px) + 8px); z-index: 31; overflow-y: auto; }
@@ -141,6 +148,19 @@ body.reading-workspace-mounted[data-theme='pearl'] { --workspace-canvas: #f5f5f5
   .reading-workspace .workspace-list :is(button,select,input[type='search']) { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .reading-workspace *, .mobile-tab-bar * { scroll-behavior: auto !important; transition: none !important; } }
+@media (max-width: 767px) {
+  .mobile-app-shell .reading-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .mobile-app-shell .workspace-mobile-header { position: relative; flex-shrink: 0; }
+  /* The scroller owns clearance now; the footer must not reserve the old
+     fixed navigation height a second time. */
+  .mobile-app-shell .version-footer { margin-bottom: 0; }
+  .mobile-app-shell .reading-workspace .workspace-list,
+  .mobile-app-shell .workspace-utility .workspace-reader {
+    position: relative; inset: auto; flex: 1; min-height: 0; width: 100%; margin-left: 0;
+    overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
+    padding-bottom: var(--shell-scroll-clearance, 16px);
+  }
+}
 @media (max-height: 600px) {
   .reading-workspace .workspace-sidebar { overflow-y: auto; }
   .reading-workspace .workspace-scopes { flex: none; overflow: visible; }

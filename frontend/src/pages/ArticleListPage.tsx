@@ -742,6 +742,7 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
 
   useInfiniteScrollTrigger({
     targetRef: loadMoreRef,
+    getScrollRoot: workspace?.getListScrollElement,
     enabled: (workspace?.isListVisible ?? true) && hasMore
       && !loading
       && searchQuery.length === 0

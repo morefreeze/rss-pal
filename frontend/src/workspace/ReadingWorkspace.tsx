@@ -64,7 +64,7 @@ export default function ReadingWorkspace({ children, navigation, account, footer
     return () => window.removeEventListener('resize', resize)
   }, [])
   const listElements = useRef<Record<string, HTMLDivElement | null>>({})
-  const phoneScroll = useRef<Record<string, number>>({})
+  const listScroll = useRef<Record<string, number>>({})
   const listFocus = useRef<Record<string, HTMLElement | null>>({})
   const previousReader = useRef(false)
   const drawer = useRef<HTMLElement>(null)
@@ -107,14 +107,13 @@ export default function ReadingWorkspace({ children, navigation, account, footer
     else if (previousReader.current && activeKey) listFocus.current[activeKey]?.focus({ preventScroll: true })
     previousReader.current = isReader
   }, [location.pathname, isReader, activeKey])
-  // Window remains the reader scroller. Only phone lists use it, and retain their
-  // own position independently from the reader's progress restoration.
-  useLayoutEffect(() => {
-    if (!isPhone || isReader || !activeKey) return
-    window.scrollTo(0, phoneScroll.current[activeKey] || 0)
-    const save = () => { phoneScroll.current[activeKey] = window.scrollY }
-    window.addEventListener('scroll', save, { passive: true })
-    return () => window.removeEventListener('scroll', save)
+  // Lists keep their own scroll offsets on every breakpoint. Restore after the
+  // shell's layout effect has installed the root viewport lock, and after a
+  // hidden list becomes measurable again. The reader still scrolls the window.
+  useEffect(() => {
+    if ((isPhone && isReader) || !activeKey) return
+    const element = listElements.current[activeKey]
+    if (element) element.scrollTop = listScroll.current[activeKey] || 0
   }, [isPhone, isReader, activeKey])
 
   const setWidth = (width: number) => {
@@ -144,7 +143,7 @@ export default function ReadingWorkspace({ children, navigation, account, footer
     activeModule: route.module, isActive: true, isListVisible: !(isPhone && isReader) && !focusMode, isReaderOpen: isReader,
     showBriefingOverview,
     selectedArticleId: route.articleId, isPhone, isCompact: !isPhone,
-    listPath: route.listPath, returnPath: route.returnPath, getListScrollElement: () => isPhone ? null : listElements.current[route.cacheKey],
+    listPath: route.listPath, returnPath: route.returnPath, getListScrollElement: () => listElements.current[route.cacheKey],
     closeReader, openScopes, sidebarTarget, overviewTarget,
   } : null
   return <div className={`reading-workspace ${route ? 'workspace-reading' : 'workspace-utility'}${isReader ? ' workspace-has-reader' : ''}${focusMode ? ' workspace-focus' : ''}${isRail ? ' workspace-sidebar-collapsed' : ''}`} style={{ '--workspace-sidebar-width': `${sidebarWidth}px`, '--workspace-list-width': `${effectiveListWidth}px` } as CSSProperties}>
@@ -176,8 +175,9 @@ export default function ReadingWorkspace({ children, navigation, account, footer
       const active = key === activeKey
       const hidden = !active || (isPhone && isReader) || focusMode
       const value: ReadingWorkspaceValue = { ...shared!, activeModule: route?.module || saved.module, isActive: active, isListVisible: !hidden, isReaderOpen: active && isReader, showBriefingOverview: active && showBriefingOverview, selectedArticleId: active ? route?.articleId ?? null : null,
-        isPhone, isCompact: !isPhone, listPath: saved.listPath, returnPath: active && route ? route.returnPath : saved.listPath, getListScrollElement: () => isPhone ? null : listElements.current[key], closeReader: active ? resetReaderToList : () => {}, openScopes, sidebarTarget, overviewTarget }
-      return <div key={key} ref={el => { listElements.current[key] = el; if (el) el.inert = hidden || drawerOpen }} hidden={hidden} onFocusCapture={event => { listFocus.current[key] = event.target as HTMLElement }} onClickCapture={event => {
+        isPhone, isCompact: !isPhone, listPath: saved.listPath, returnPath: active && route ? route.returnPath : saved.listPath, getListScrollElement: () => listElements.current[key], closeReader: active ? resetReaderToList : () => {}, openScopes, sidebarTarget, overviewTarget }
+      return <div key={key} ref={el => { listElements.current[key] = el; if (el) el.inert = hidden || drawerOpen }} hidden={hidden} onScroll={event => { if (!hidden) listScroll.current[key] = event.currentTarget.scrollTop }} onFocusCapture={event => { listFocus.current[key] = event.target as HTMLElement }} onClickCapture={event => {
+        listScroll.current[key] = event.currentTarget.scrollTop
         const target = (event.target as HTMLElement).closest<HTMLElement>('a[href], button, [tabindex]')
         if (target) listFocus.current[key] = target
       }} className="workspace-list" aria-label={`${titles[saved.module]}列表`}>

@@ -65,8 +65,8 @@ export default function MobileTabBar({ unreadCount, onLogout, isAdmin = false, a
         className="mobile-tab-bar"
         aria-label="主导航"
         style={{
-          position: 'fixed',
-          left: 0, right: 0, bottom: 0,
+          position: 'relative',
+          flexShrink: 0,
           height: 'calc(56px + env(safe-area-inset-bottom))',
           paddingBottom: 'env(safe-area-inset-bottom)',
           background: 'var(--surface)',
