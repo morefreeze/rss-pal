@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { getAdminMonitoring, type MonitoringResponse } from '../api/monitoring'
+import FunnelPanel from '../components/FunnelPanel'
 import './AdminMonitoringPage.css'
 
 const labels: Record<string, string> = {
@@ -213,27 +214,7 @@ export default function AdminMonitoringPage({ user }: { user?: { is_admin: boole
           </details>}
         </> : <p className="text-muted">流量统计暂不可用</p>}
       </section>
-      <section className="card monitor-section monitor-funnel" aria-labelledby="monitor-funnel">
-        <h3 id="monitor-funnel">转化漏斗</h3>
-        {data.funnel ? <>
-          <p className="text-muted text-sm">采集开始于 {when(data.funnel.collection_since)} · 按匿名浏览器标识去重</p>
-          {data.funnel.partial && <p className="text-muted text-sm">仅覆盖采集开始后的漏斗数据，所选窗口不完整。</p>}
-          <Table headers={['阶段', '独立访客', '事件数', '上一步转化率']}>
-            {data.funnel.steps.map((row, i, rows) => <tr key={row.step}>
-              <td>{funnelLabels[row.step] || row.step}</td><td>{number(row.visitors)}</td><td>{number(row.events)}</td>
-              <td>{i > 0 && rows[i - 1].visitors > 0 ? `${(100 * row.visitors / rows[i - 1].visitors).toFixed(1)}%` : '—'}</td>
-            </tr>)}
-          </Table>
-          <h4>入口来源 · 各阶段独立访客</h4>
-          <Table headers={['入口', ...data.funnel.steps.map(row => funnelLabels[row.step] || row.step)]}>
-            {data.funnel.by_entry.map(row => <tr key={row.entry}><th scope="row">{funnelEntryLabels[row.entry] || row.entry}</th>
-              {data.funnel!.steps.map(step => <td key={step.step}>{number(row.steps.find(value => value.step === step.step)?.visitors ?? 0)}</td>)}
-            </tr>)}
-          </Table>
-          <p className="text-muted text-sm">首次入口归因。比率为窗口内阶段人数之比，并非同一批用户的顺序转化，可能超过 100%。短链站与主站分别去重，仅通过分享注册链接延续入口分类。</p>
-          <p className="text-muted text-sm">首篇阅读按首次打开文章页记录；次日回访按首读至少 20 小时后访问、每 UTC 日一次。浏览器禁用追踪或清除存储会影响统计。</p>
-        </> : <p className="text-muted">漏斗统计暂不可用</p>}
-      </section>
+      <FunnelPanel funnel={data.funnel} />
       <section className="card monitor-section"><h3>事件趋势</h3><p className="text-muted text-sm">注册相关请求结果、验证码拒绝／故障、限流事件；同一请求可能产生多类事件。</p>
         {data.time_series.length ? <EventTrend points={data.time_series} /> : <p>尚无数据</p>}
       </section>
@@ -288,6 +269,3 @@ export default function AdminMonitoringPage({ user }: { user?: { is_admin: boole
     </>}
   </div>
 }
-
-const funnelLabels: Record<string, string> = { public_view: '公开/分享访问', cta_click: '点击转化 CTA', register_success: '完成注册', first_subscribe: '确认首个订阅', first_read: '首次打开文章', d1_return: '首读后回访' }
-const funnelEntryLabels: Record<string, string> = { landing: '公开首页 landing', share: '文章分享 share', direct: '直接访问 direct', other: '其他 other' }
