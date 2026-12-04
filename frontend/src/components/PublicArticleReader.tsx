@@ -40,6 +40,19 @@ type Props = ArticleProps & {
 
 const MAIN_SITE_ORIGIN = 'https://rss.morefreeze.top'
 
+function isSubscribableShareSource(article: SharedArticleSnapshot, sourceURL: string | null): boolean {
+  if (!sourceURL) return false
+  const feedTitle = article.feed_title?.trim()
+  if (feedTitle === '⭐ 网摘' || feedTitle === '网摘') return false
+  const hostname = new URL(sourceURL).hostname.toLowerCase().replace(/\.+$/, '')
+  return hostname !== 'mp.weixin.qq.com' && !hostname.endsWith('.mp.weixin.qq.com')
+}
+
+function displaySharerName(name?: string | null): string | null {
+  const trimmed = name?.trim()
+  return !trimmed || trimmed.toLowerCase() === 'admin' ? null : trimmed
+}
+
 function formatDate(value?: string | null): string {
   return parsePublicationDate(value)?.toLocaleString('zh-CN') ?? ''
 }
@@ -174,8 +187,10 @@ function PublicMedia({ article, sourceURL }: ArticleProps & { sourceURL: string 
 export default function PublicArticleReader({ article, shareURL, shareRef }: Props) {
   const published = formatDate(article.published_at)
   const sourceURL = safePublicSourceURL(article.url)
+  const subscribableSourceURL = isSubscribableShareSource(article, sourceURL) ? sourceURL : null
+  const sharerName = displaySharerName(article.sharer_name)
   const primaryIntent = {
-    ...parseAuthIntent(sourceURL ? `?intent=subscribe&source=${encodeURIComponent(sourceURL)}` : '?intent=use'),
+    ...parseAuthIntent(subscribableSourceURL ? `?intent=subscribe&source=${encodeURIComponent(subscribableSourceURL)}` : '?intent=use'),
     shareRef,
   }
   const useIntent = { kind: 'use', returnTo: '/articles', shareRef } as const
@@ -196,7 +211,7 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
 
       <article>
         <section className="card public-reader-heading">
-          {article.sharer_name && <p className="text-muted text-sm" style={{ margin: '0 0 10px', overflowWrap: 'anywhere' }}>来自 {article.sharer_name} 的分享</p>}
+          {sharerName && <p className="text-muted text-sm" style={{ margin: '0 0 10px', overflowWrap: 'anywhere' }}>来自 {sharerName} 的分享</p>}
           <h1>{article.title}</h1>
           <div className="public-reader-meta text-muted text-sm">
             {article.feed_title && <span>{article.feed_title}</span>}
@@ -218,7 +233,9 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
 
         <aside className="card public-reader-conversion" aria-label="用 RSS Pal 阅读">
           <h2>喜欢这种先看中文要点、再读原文的阅读方式？</h2>
-          <p>用 RSS Pal 订阅你关注的博客和网站，自动抓取全文并提炼中文要点。</p>
+          <p>{primaryIntent.kind === 'subscribe'
+            ? '用 RSS Pal 订阅你关注的博客和网站，自动抓取全文并提炼中文要点。'
+            : '用 RSS Pal 收藏长文、订阅你关注的博客和网站，自动抓取全文并提炼中文要点。'}</p>
           <div className="public-reader-conversion-links">
             <a className="public-reader-primary-cta" href={registerURL}>
               {primaryIntent.kind === 'subscribe' ? '免费订阅此来源' : '免费使用 RSS Pal'}
@@ -251,7 +268,7 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
         <span className="text-muted">由 RSS Pal 提供</span>
         <div className="public-reader-ctas">
           <a href={useURL}>使用 RSS Pal</a>
-          <a href={registerURL}>订阅原始来源</a>
+          {primaryIntent.kind === 'subscribe' && <a href={registerURL}>订阅原始来源</a>}
         </div>
       </footer>
     </main>

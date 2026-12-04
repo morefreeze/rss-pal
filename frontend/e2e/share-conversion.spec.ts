@@ -32,3 +32,35 @@ for (const hasSummary of [true, false]) {
     await expect(primary).toBeFocused()
   })
 }
+
+for (const feed_title of ['⭐ 网摘', '微信公众号']) {
+  test(`non-subscribable ${feed_title} share keeps the original and offers RSS Pal signup`, async ({ page }) => {
+    const originalURL = feed_title === '⭐ 网摘'
+      ? 'https://source.example/clipped-post'
+      : 'https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg'
+    await page.route('**/api/share/page-ci-share', async route => {
+      await route.fulfill({ json: {
+        title: '收藏的长文', url: originalURL, feed_title, sharer_name: ' Admin ',
+        summary_brief: '这篇文章的中文要点。', content: '# 原文正文\n\n阅读内容。',
+        snapshotted_at: '2026-12-03T00:00:00Z',
+      } })
+    })
+    await page.goto('/share/page-ci-share')
+    const card = page.getByRole('complementary', { name: '用 RSS Pal 阅读' })
+    const primary = card.getByRole('link', { name: '免费使用 RSS Pal', exact: true })
+    await expect(primary).toBeVisible()
+    await expect(primary).toHaveClass('public-reader-primary-cta')
+    const registerURL = new URL((await primary.getAttribute('href'))!)
+    expect(registerURL.origin + registerURL.pathname).toBe('https://rss.morefreeze.top/register')
+    expect(registerURL.searchParams.get('intent')).toBe('use')
+    expect(registerURL.searchParams.has('source')).toBe(false)
+    await expect(card.getByRole('link', { name: '已有账号？登录' })).toHaveAttribute('href', registerURL.href.replace('/register?', '/login?'))
+    await expect(page.getByRole('link', { name: '免费订阅此来源' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '订阅原始来源' })).toHaveCount(0)
+    await expect(page.getByText(/^来自 .* 的分享$/)).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '阅读原文' })).toHaveAttribute('href', originalURL)
+    await expect(page.getByRole('link', { name: '使用 RSS Pal', exact: true })).toHaveAttribute('href', registerURL.href)
+    await expect(card).toContainText('用 RSS Pal 收藏长文、订阅你关注的博客和网站，自动抓取全文并提炼中文要点。')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+  })
+}

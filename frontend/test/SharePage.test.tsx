@@ -234,7 +234,8 @@ describe('SharePage public reader', () => {
     await screen.findByRole('heading', { name: 'Shared title' })
     expect(screen.queryByRole('link', { name: '阅读原文' })).toBeNull()
     expect(screen.queryByRole('link', { name: '前往原网站播放' })).toBeNull()
-    expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(
+    expect(screen.queryByRole('link', { name: '订阅原始来源' })).toBeNull()
+    expect(screen.getByRole('link', { name: '免费使用 RSS Pal' }).getAttribute('href')).toBe(
       'https://rss.morefreeze.top/register?intent=use',
     )
   })
@@ -255,16 +256,18 @@ describe('SharePage public reader', () => {
     axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ url: `https://source.example/${'x'.repeat(2049)}` }) })
     renderSharePage()
 
-    const subscribe = await screen.findByRole('link', { name: '订阅原始来源' })
-    expect(subscribe.getAttribute('href')).toBe('https://rss.morefreeze.top/register?intent=use')
+    const use = await screen.findByRole('link', { name: '免费使用 RSS Pal' })
+    expect(use.getAttribute('href')).toBe('https://rss.morefreeze.top/register?intent=use')
+    expect(screen.queryByRole('link', { name: '订阅原始来源' })).toBeNull()
   })
 
   it('limits the encoded subscription source and does not double-encode a normal source', async () => {
     axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ url: `https://source.example/${'中'.repeat(2000)}` }) })
     const oversized = renderSharePage()
-    expect((await screen.findByRole('link', { name: '订阅原始来源' })).getAttribute('href')).toBe(
+    expect((await screen.findByRole('link', { name: '免费使用 RSS Pal' })).getAttribute('href')).toBe(
       'https://rss.morefreeze.top/register?intent=use',
     )
+    expect(screen.queryByRole('link', { name: '订阅原始来源' })).toBeNull()
     oversized.unmount()
 
     axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ url: 'https://source.example/文章?q=阅读' }) })
@@ -652,6 +655,49 @@ it('renders HTML in share names as plain text', async () => {
  expect(document.querySelector('img[src="x"]')).toBeNull()
 })
 
+it.each(['admin', ' Admin ', '', '   ', null, undefined])('hides empty or default admin sharer names (%s)', async sharer_name => {
+  axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ sharer_name }) })
+  renderSharePage()
+  await screen.findByRole('heading', { name: 'Shared title' })
+  expect(screen.queryByText(/^来自 .* 的分享$/)).toBeNull()
+})
+
+it.each(['morefreeze', '爱读书的人', ' morefreeze '])('displays a trimmed personal sharer name (%s)', async sharer_name => {
+  axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ sharer_name }) })
+  renderSharePage()
+  const attribution = await screen.findByText(`来自 ${sharer_name.trim()} 的分享`)
+  expect(attribution.textContent).toBe(`来自 ${sharer_name.trim()} 的分享`)
+})
+
+it.each([
+  { feed_title: '⭐ 网摘', url: 'https://source.example/post?from=share' },
+  { feed_title: ' 网摘 ', url: 'https://source.example/post?from=share' },
+  { feed_title: ' ⭐ 网摘 ', url: 'https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg' },
+  { feed_title: 'Source feed', url: 'https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg' },
+  { feed_title: 'Source feed', url: 'https://NEWS.MP.WEIXIN.QQ.COM./s/example' },
+])('offers use intent for non-subscribable shares while retaining the original ($feed_title, $url)', async article => {
+  axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ ...article, registration_allowed: true }) })
+  renderSharePage('/Aa0000000000', false, false, 'short')
+  const primary = await screen.findByRole('link', { name: '免费使用 RSS Pal' })
+  const expected = 'https://rss.morefreeze.top/register?intent=use&share=s%3AAa0000000000'
+  expect(primary.classList.contains('public-reader-primary-cta')).toBe(true)
+  expect(primary.getAttribute('href')).toBe(expected)
+  expect(screen.getByRole('link', { name: '已有账号？登录' }).getAttribute('href')).toBe(expected.replace('/register?', '/login?'))
+  expect(screen.getByRole('link', { name: '使用 RSS Pal' }).getAttribute('href')).toBe(expected)
+  expect(screen.getByRole('link', { name: '阅读原文' }).getAttribute('href')).toBe(article.url)
+  expect(screen.queryByRole('link', { name: '免费订阅此来源' })).toBeNull()
+  expect(screen.queryByRole('link', { name: '订阅原始来源' })).toBeNull()
+  expect(screen.getByText('用 RSS Pal 收藏长文、订阅你关注的博客和网站，自动抓取全文并提炼中文要点。')).toBeTruthy()
+})
+
+it.each(['https://mp.weixin.qq.com.example/post', 'https://notmp.weixin.qq.com/post'])('keeps subscribe intent for unrelated hostnames (%s)', async url => {
+  axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ url }) })
+  renderSharePage()
+  const primary = await screen.findByRole('link', { name: '免费订阅此来源' })
+  expect(new URL(primary.getAttribute('href')!).searchParams.get('intent')).toBe('subscribe')
+  expect(screen.getByRole('link', { name: '订阅原始来源' }).getAttribute('href')).toBe(primary.getAttribute('href'))
+})
+
 it.each(['long', 'short'] as const)('places the registration card after the summary and preserves the %s invitation in both auth paths', async kind => {
   const id = kind === 'short' ? 'Aa0000000000' : 'Abcd1234'
   axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ registration_allowed: true }) })
@@ -667,6 +713,7 @@ it.each(['long', 'short'] as const)('places the registration card after the summ
   expect(login.origin).toBe(register.origin)
   expect(login.pathname).toBe('/login')
   expect(login.search).toBe(register.search)
+  expect(register.searchParams.get('intent')).toBe('subscribe')
   expect(register.searchParams.get('source')).toBe('https://source.example/post?from=share')
   expect(register.searchParams.get('share')).toBe(`${kind === 'short' ? 's' : 't'}:${id}`)
   expect(register.searchParams.has('next')).toBe(false)
@@ -689,4 +736,5 @@ it('places the use CTA directly after the heading when summary and safe source a
   expect(primary.getAttribute('href')).toBe(expected)
   expect(screen.getByRole('link', { name: '已有账号？登录' }).getAttribute('href')).toBe(expected.replace('/register?', '/login?'))
   expect(screen.queryByRole('link', { name: '免费订阅此来源' })).toBeNull()
+  expect(screen.queryByRole('link', { name: '订阅原始来源' })).toBeNull()
 })
