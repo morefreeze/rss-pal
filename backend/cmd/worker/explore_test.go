@@ -729,7 +729,7 @@ func TestSQLExploreRankInputsListsOnlyUsersMissingDoneSnapshots(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO explore_batches(user_id,slot_at,status,completed_at) VALUES ($1,$2,'done',NOW())`, readyUserID, repository.ExploreColdStartSlotAt); err != nil {
 		t.Fatal(err)
 	}
-	ids, err := (&sqlExploreRankInputs{db: db}).ListColdUserIDs(context.Background())
+	ids, err := (&sqlExploreRankInputs{db: db}).ListColdUserIDs(context.Background(), 0, workerPageSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,9 +898,20 @@ type fakeExploreUsers struct {
 	coldIDs []int
 }
 
-func (users *fakeExploreUsers) ListUserIDs(context.Context) ([]int, error) { return users.ids, nil }
-func (users *fakeExploreUsers) ListColdUserIDs(context.Context) ([]int, error) {
-	return users.coldIDs, nil
+func (users *fakeExploreUsers) ListUserIDs(_ context.Context, after, limit int) ([]int, error) {
+	return fakeExploreUserPage(users.ids, after, limit), nil
+}
+func (users *fakeExploreUsers) ListColdUserIDs(_ context.Context, after, limit int) ([]int, error) {
+	return fakeExploreUserPage(users.coldIDs, after, limit), nil
+}
+func fakeExploreUserPage(ids []int, after, limit int) []int {
+	var out []int
+	for _, id := range ids {
+		if id > after && len(out) < limit {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 type fakeExploreRankInputs struct{ profileErr error }

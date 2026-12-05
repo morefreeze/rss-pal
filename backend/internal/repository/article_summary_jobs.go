@@ -18,6 +18,10 @@ import (
 
 var ErrSummaryInProgress = errors.New("summary_in_progress")
 
+// Three admitted attempts, including the initial attempt. Manual requests start
+// a fresh retry budget; success resets it. Crashes also consume an attempt.
+const MaxAutomaticAIAttempts = 3
+
 type SummaryJob struct {
 	State          string     `json:"state"`
 	LastError      string     `json:"last_error,omitempty"`
@@ -42,10 +46,11 @@ func (r *ArticleRepository) ClaimSummary(ctx context.Context, id int, manual boo
 	err := r.summaryDB.QueryRowContext(ctx, `INSERT INTO article_summary_jobs(article_id,state,lease_token,lease_expires_at)
  VALUES($1,'running',$2,clock_timestamp()+interval '10 minutes')
  ON CONFLICT(article_id) DO UPDATE SET state='running',lease_token=EXCLUDED.lease_token,
- lease_expires_at=EXCLUDED.lease_expires_at,attempts=article_summary_jobs.attempts+1,last_error='',retry_at=NULL,updated_at=clock_timestamp()
+ lease_expires_at=EXCLUDED.lease_expires_at,attempts=CASE WHEN $3 THEN 1 ELSE article_summary_jobs.attempts+1 END,last_error='',retry_at=NULL,updated_at=clock_timestamp()
  WHERE (article_summary_jobs.state!='running' OR article_summary_jobs.lease_expires_at<=clock_timestamp())
  AND ($3 OR article_summary_jobs.retry_at IS NULL OR article_summary_jobs.retry_at<=clock_timestamp())
- RETURNING lease_token`, id, token, manual).Scan(&claimed)
+ AND ($3 OR article_summary_jobs.attempts < $4)
+ RETURNING lease_token`, id, token, manual, MaxAutomaticAIAttempts).Scan(&claimed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrSummaryInProgress
 	}
@@ -58,8 +63,8 @@ func (r *ArticleRepository) GetSummaryJob(ctx context.Context, id int) (*Summary
 	}
 	// A crashed regeneration may retain old summaries and never enter automatic
 	// backfill. Reconcile its expired lease when the reader checks job status.
-	if _, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error='总结任务已中断，请重试',lease_expires_at=NULL,retry_at=clock_timestamp(),updated_at=clock_timestamp()
- WHERE article_id=$1 AND state='running' AND lease_expires_at<=clock_timestamp()`, id); err != nil {
+	if _, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error='总结任务已中断，请重试',lease_expires_at=NULL,retry_at=CASE WHEN attempts < $2 THEN clock_timestamp() ELSE NULL END,updated_at=clock_timestamp()
+ WHERE article_id=$1 AND state='running' AND lease_expires_at<=clock_timestamp()`, id, MaxAutomaticAIAttempts); err != nil {
 		return nil, err
 	}
 	job := new(SummaryJob)
@@ -143,15 +148,17 @@ func (r *ArticleRepository) FailSummary(id int, token string, cause error) error
 	}
 	var retry *time.Time
 	var limit *taskbudget.LimitError
-	if errors.As(cause, &limit) {
+	limited := errors.As(cause, &limit)
+	if limited {
 		retry = limit.RetryAt
 		message = limit.Error()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error=$3,lease_expires_at=NULL,
- retry_at=GREATEST(clock_timestamp()+ interval '1 minute' * power(2,LEAST(GREATEST(attempts-1,0),8)),COALESCE($4::timestamptz,clock_timestamp())),updated_at=clock_timestamp()
- WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token, message, retry)
+ attempts=GREATEST(attempts-CASE WHEN $5 THEN 1 ELSE 0 END,0),
+ retry_at=CASE WHEN NOT $5 AND attempts >= $6 THEN NULL ELSE GREATEST(clock_timestamp()+ interval '1 minute' * power(2,LEAST(GREATEST(attempts-1,0),8)),COALESCE($4::timestamptz,clock_timestamp())) END,updated_at=clock_timestamp()
+ WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token, message, retry, limited, MaxAutomaticAIAttempts)
 	if err != nil {
 		return fmt.Errorf("record summary failure: %w", err)
 	}

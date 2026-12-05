@@ -5,7 +5,6 @@ import (
 	"github.com/bytedance/rss-pal/internal/taskbudget"
 	"log"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/bytedance/rss-pal/internal/ai"
@@ -100,25 +99,15 @@ func fireDailyForAllUsers(ctx context.Context, deps briefingDeps, day time.Time)
 		log.Printf("briefing: daily skipped, no summarizer (CLAUDE_API_KEY?)")
 		return
 	}
-	ids, err := deps.dailyRepo.UserIDsMissing(day)
-	if err != nil {
-		log.Printf("briefing.daily: UserIDsMissing(%s): %v", day.Format("2006-01-02"), err)
-		return
-	}
-	if len(ids) == 0 {
-		return
-	}
-	log.Printf("briefing.daily: %d users to generate for %s", len(ids), day.Format("2006-01-02"))
 	start, end := api.DailyWindow(day)
-	var wg sync.WaitGroup
-	for _, uid := range ids {
-		wg.Add(1)
-		go func(userID int) {
-			defer wg.Done()
-			generateDailyWithBackoff(ctx, deps, userID, day, start, end)
-		}(uid)
+	err := forEachUserPage(ctx, func(after, limit int) ([]int, error) {
+		return deps.dailyRepo.UserIDsMissingPage(day, after, limit)
+	}, func(ctx context.Context, userID int) {
+		generateDailyWithBackoff(ctx, deps, userID, day, start, end)
+	})
+	if err != nil {
+		log.Printf("briefing.daily: %v", err)
 	}
-	wg.Wait()
 }
 
 // generateDailyWithBackoff calls generateOneDaily, then on AI failure sleeps
@@ -163,7 +152,11 @@ func generateOneDaily(ctx context.Context, deps briefingDeps, userID int, day, s
 	}
 	cctx, cancel := context.WithTimeout(taskbudget.WithOwner(ctx, userID), 3*time.Minute)
 	defer cancel()
-	sumSem <- struct{}{}
+	select {
+	case <-cctx.Done():
+		return false, true
+	case sumSem <- struct{}{}:
+	}
 	picks, intro, err := deps.summarizer.GenerateDailyDigest(cctx, cands)
 	<-sumSem
 	if err != nil {
@@ -215,27 +208,21 @@ func fireWeeklyForAllUsers(ctx context.Context, deps briefingDeps, weekStart tim
 		log.Printf("briefing: weekly skipped, no summarizer")
 		return
 	}
-	ids, err := deps.weeklyRepo.UserIDsMissing(weekStart)
-	if err != nil {
-		log.Printf("briefing.weekly: UserIDsMissing(%s): %v", weekStart.Format("2006-01-02"), err)
-		return
-	}
-	if len(ids) == 0 {
-		return
-	}
-	log.Printf("briefing.weekly: %d users to generate for week of %s", len(ids), weekStart.Format("2006-01-02"))
 	end := weekStart.AddDate(0, 0, 7)
-	var wg sync.WaitGroup
-	for _, uid := range ids {
-		wg.Add(1)
-		go func(userID int) {
-			defer wg.Done()
-			sumSem <- struct{}{}
-			defer func() { <-sumSem }()
-			generateOneWeekly(ctx, deps, userID, weekStart, end)
-		}(uid)
+	err := forEachUserPage(ctx, func(after, limit int) ([]int, error) {
+		return deps.weeklyRepo.UserIDsMissingPage(weekStart, after, limit)
+	}, func(ctx context.Context, userID int) {
+		select {
+		case <-ctx.Done():
+			return
+		case sumSem <- struct{}{}:
+		}
+		defer func() { <-sumSem }()
+		generateOneWeekly(ctx, deps, userID, weekStart, end)
+	})
+	if err != nil {
+		log.Printf("briefing.weekly: %v", err)
 	}
-	wg.Wait()
 }
 
 func generateOneWeekly(ctx context.Context, deps briefingDeps, userID int, weekStart, end time.Time) {

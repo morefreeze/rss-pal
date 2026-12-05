@@ -94,6 +94,29 @@ func (r *DailyDigestRepository) UserIDsMissing(dayStart time.Time) ([]int, error
 	return out, rows.Err()
 }
 
+// UserIDsMissingPage bounds worker memory using an ID cursor.
+func (r *DailyDigestRepository) UserIDsMissingPage(dayStart time.Time, after, limit int) ([]int, error) {
+	rows, err := r.db.Query(`
+		SELECT u.id FROM users u
+		LEFT JOIN daily_digests d ON d.user_id = u.id AND d.day_start = $1
+		WHERE d.id IS NULL AND u.id > $2
+		ORDER BY u.id LIMIT $3
+	`, dayStart, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // ListDaysInRange returns the day_start values this user has digests for
 // where from ≤ day_start ≤ to. Ordered ascending. Used by the briefing
 // index endpoint to paint the calendar.

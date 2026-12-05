@@ -262,7 +262,11 @@ func (f *Fetcher) fetchTarget(ctx context.Context, route feedRoute, feedURL, eta
 		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	feed, err := f.parser.Parse(resp.Body)
+	body, err := readFetchBody(resp)
+	if err != nil {
+		return nil, err
+	}
+	feed, err := f.parser.Parse(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse feed: %w", err)
 	}
@@ -297,11 +301,10 @@ func (f *Fetcher) Preview(ctx context.Context, rawURL string) (*PreviewResult, e
 		return nil, fmt.Errorf("server returned %d", resp.StatusCode)
 	}
 
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(resp.Body); err != nil {
+	body, err := readFetchBody(resp)
+	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
-	body := buf.Bytes()
 	ct := resp.Header.Get("Content-Type")
 
 	// Try RSS/Atom parse if content-type suggests XML, or as first attempt for unknown types
@@ -445,7 +448,11 @@ func (f *Fetcher) FetchHTML(ctx context.Context, feedURL string) (*gofeed.Feed, 
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
+	body, err := readFetchBody(resp)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

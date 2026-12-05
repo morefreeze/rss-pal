@@ -513,29 +513,36 @@ func buildContentWithTranscript(existing string, r *transcript.Result) string {
 }
 
 func fetchAllFeeds(ctx context.Context, feedRepo *repository.FeedRepository, articleRepo *repository.ArticleRepository, fetcher *rss.Fetcher, contentFetcher *rss.ContentFetcher, summarizer *ai.Summarizer) {
-	feeds, err := feedRepo.GetAllActive()
-	if err != nil {
-		log.Printf("Failed to get feeds: %v", err)
-		return
-	}
-
-	due := make([]model.Feed, 0, len(feeds))
-	for _, feed := range feeds {
-		if shouldFetch(&feed) {
-			due = append(due, feed)
+	after := 0
+	for ctx.Err() == nil {
+		feeds, err := feedRepo.GetActivePage(after, workerPageSize)
+		if err != nil {
+			log.Printf("Failed to get feeds: %v", err)
+			return
 		}
+
+		if len(feeds) == 0 {
+			return
+		}
+		after = feeds[len(feeds)-1].ID
+		due := make([]model.Feed, 0, len(feeds))
+		for _, feed := range feeds {
+			if shouldFetch(&feed) {
+				due = append(due, feed)
+			}
+		}
+		policy := workerPolicies["subscription_fetch"]
+		globalLimit, ownerLimit := policy.GlobalConcurrent, policy.Concurrent
+		if globalLimit <= 0 {
+			globalLimit = maxConcurrentFeeds
+		}
+		if ownerLimit <= 0 {
+			ownerLimit = 2
+		}
+		dispatchSubscriptionFeeds(ctx, due, globalLimit, ownerLimit, policy.PublicOverflow, func(ctx context.Context, feed model.Feed) {
+			processFeed(ctx, feedRepo, articleRepo, fetcher, contentFetcher, summarizer, feed)
+		})
 	}
-	policy := workerPolicies["subscription_fetch"]
-	globalLimit, ownerLimit := policy.GlobalConcurrent, policy.Concurrent
-	if globalLimit <= 0 {
-		globalLimit = maxConcurrentFeeds
-	}
-	if ownerLimit <= 0 {
-		ownerLimit = 2
-	}
-	dispatchSubscriptionFeeds(ctx, due, globalLimit, ownerLimit, policy.PublicOverflow, func(ctx context.Context, feed model.Feed) {
-		processFeed(ctx, feedRepo, articleRepo, fetcher, contentFetcher, summarizer, feed)
-	})
 }
 
 func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, articleRepo *repository.ArticleRepository, fetcher *rss.Fetcher, contentFetcher *rss.ContentFetcher, summarizer *ai.Summarizer, feed model.Feed) {

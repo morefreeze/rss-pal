@@ -342,6 +342,24 @@ func (r *UserRepository) ListAll() ([]model.User, error) {
 	return out, nil
 }
 
+// ListPage is the cursor-based worker user scan.
+func (r *UserRepository) ListPage(after, limit int) ([]model.User, error) {
+	rows, err := r.db.Query(`SELECT id, username, COALESCE(is_admin, false) FROM users WHERE id > $1 ORDER BY id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.User
+	for rows.Next() {
+		var u model.User
+		if err := rows.Scan(&u.ID, &u.Username, &u.IsAdmin); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func generateCode(length int) (string, error) {
 	const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	b := make([]byte, length)

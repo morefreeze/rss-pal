@@ -233,6 +233,18 @@ func (r *FeedRepository) GetAllActive() ([]model.Feed, error) {
 	return r.scanFeeds(rows)
 }
 
+// GetActivePage bounds subscription scans without skipping feeds after updates.
+func (r *FeedRepository) GetActivePage(after, limit int) ([]model.Feed, error) {
+	query := `SELECT id, url, title, last_fetched_at, fetch_interval_minutes, etag, last_modified, is_active, owner_id, feed_type, status, priority_weight, created_at, expand_links, provider_source_id, last_attempt_at, next_attempt_at, fetch_error, fetch_failures FROM feeds WHERE status = 'active' AND feed_type IN ('rss', 'html', 'youtube', 'podcast') AND id > $1 ORDER BY id LIMIT $2`
+	rows, err := r.db.Query(query, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	return r.scanFeeds(rows)
+}
+
 // UpdateStatus changes a feed's lifecycle state. Mirrors to is_active for
 // backward compat with existing queries: status='active' ↔ is_active=true,
 // paused/archived ↔ is_active=false. The is_active column will be dropped

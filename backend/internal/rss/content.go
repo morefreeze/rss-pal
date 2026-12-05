@@ -356,7 +356,11 @@ func fetchArticleDocumentWithClient(ctx context.Context, pageURL string, client 
 	if resp.StatusCode != http.StatusOK {
 		return nil, resp.StatusCode, nil
 	}
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
+	body, err := readFetchBody(resp)
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if doc != nil && resp.Request != nil {
 		doc.Url = resp.Request.URL
 	}

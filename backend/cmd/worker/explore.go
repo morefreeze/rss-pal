@@ -384,8 +384,8 @@ func startExploreWorker(ctx context.Context, cycle *exploreCycle) {
 }
 
 type exploreUserLister interface {
-	ListUserIDs(context.Context) ([]int, error)
-	ListColdUserIDs(context.Context) ([]int, error)
+	ListUserIDs(context.Context, int, int) ([]int, error)
+	ListColdUserIDs(context.Context, int, int) ([]int, error)
 }
 
 type exploreRankInputLoader interface {
@@ -408,24 +408,40 @@ type exploreSnapshotCoordinator struct {
 }
 
 func (runner *exploreSnapshotCoordinator) GenerateAll(ctx context.Context, slotAt, now time.Time) exploreSnapshotGenerationResult {
-	userIDs, err := runner.users.ListUserIDs(ctx)
-	if err != nil {
-		runner.logger.Printf("explore snapshot slot=%s list_users_error=true", slotAt.Format(time.RFC3339))
-		return exploreSnapshotGenerationResult{TransientErrors: 1}
-	}
-	return runner.generateUsers(ctx, userIDs, slotAt, now, exploreSnapshotStaleAfter)
+	return runner.generatePages(ctx, runner.users.ListUserIDs, slotAt, now, exploreSnapshotStaleAfter)
 }
 
 func (runner *exploreSnapshotCoordinator) GenerateColdMissing(ctx context.Context, now time.Time) exploreSnapshotGenerationResult {
-	userIDs, err := runner.users.ListColdUserIDs(ctx)
-	if err != nil {
-		runner.logger.Printf("explore cold_snapshot list_users_error=true")
-		return exploreSnapshotGenerationResult{TransientErrors: 1}
+	return runner.generatePages(ctx, runner.users.ListColdUserIDs, repository.ExploreColdStartSlotAt, now, exploreColdSnapshotStaleAfter)
+}
+
+func (runner *exploreSnapshotCoordinator) generatePages(ctx context.Context, load func(context.Context, int, int) ([]int, error), slotAt, now time.Time, staleAfter time.Duration) exploreSnapshotGenerationResult {
+	result := exploreSnapshotGenerationResult{}
+	after := 0
+	for ctx.Err() == nil {
+		ids, err := load(ctx, after, workerPageSize)
+		if err != nil {
+			result.TransientErrors++
+			runner.logger.Printf("explore snapshot list_users_error=true")
+			return result
+		}
+		if len(ids) == 0 {
+			if after == 0 {
+				result.NoWork++
+			}
+			return result
+		}
+		page := runner.generateUsers(ctx, ids, slotAt, now, staleAfter)
+		result.Done += page.Done
+		result.FailedPersisted += page.FailedPersisted
+		result.Pending += page.Pending
+		result.FailWriteErrors += page.FailWriteErrors
+		result.TransientErrors += page.TransientErrors
+		result.NoWork += page.NoWork
+		after = ids[len(ids)-1]
 	}
-	if len(userIDs) == 0 {
-		return exploreSnapshotGenerationResult{NoWork: 1}
-	}
-	return runner.generateUsers(ctx, userIDs, repository.ExploreColdStartSlotAt, now, exploreColdSnapshotStaleAfter)
+	result.TransientErrors++
+	return result
 }
 
 func (runner *exploreSnapshotCoordinator) generateUsers(ctx context.Context, userIDs []int, slotAt, now time.Time, staleAfter time.Duration) exploreSnapshotGenerationResult {
