@@ -37,7 +37,7 @@ type briefingDeps struct {
 	summarizer  *ai.Summarizer
 }
 
-// scheduleBriefingCron fires fireDailyForAllUsers every day at 05:00 Asia/Shanghai,
+// scheduleBriefingCron schedules paginated daily attempts every day at 05:00 Asia/Shanghai,
 // and fireWeeklyForAllUsers additionally on Mondays. Mirrors scheduleDailyInterestCron.
 // Dev hook: BRIEFING_RUN_NOW=1 fires both jobs immediately on startup.
 func scheduleBriefingCron(deps briefingDeps) context.CancelFunc {
@@ -67,18 +67,15 @@ func scheduleBriefingCron(deps briefingDeps) context.CancelFunc {
 // job if `now` is Monday Asia/Shanghai. UserIDsMissing makes per-day work
 // idempotent — already-generated users are skipped.
 func fireBriefings(ctx context.Context, deps briefingDeps, now time.Time) {
-	today := api.TodayLabel(now)
-	for k := 1; k <= 3; k++ {
-		fireDailyForAllUsers(ctx, deps, today.AddDate(0, 0, -k))
-	}
+	var weeks []time.Time
 	if isMondayShanghai(now) {
-		weekStart := api.MondayLabel(now).AddDate(0, 0, -7)
-		fireWeeklyForAllUsers(ctx, deps, weekStart)
+		weeks = append(weeks, api.MondayLabel(now).AddDate(0, 0, -7))
 	}
+	runScheduledBriefings(ctx, deps, now, weeks)
 }
 
 // dailyBackoffSchedule is the exponential retry pattern after a failed AI
-// call: wait 1m, 2m, 4m, 8m, 16m, 32m between attempts (6 total attempts
+// call: wait 1m, 2m, 4m, 8m, 16m, 32m between attempts (7 total attempts
 // ≈ 63 min). After all attempts are spent we write a SQL-Top-5 fallback row
 // with no intro so the UI still surfaces articles for that day.
 var dailyBackoffSchedule = []time.Duration{
@@ -90,51 +87,30 @@ var dailyBackoffSchedule = []time.Duration{
 	32 * time.Minute,
 }
 
-// fireDailyForAllUsers picks up the users missing a daily for `day` and runs
-// the AI-with-backoff loop per user. Empty candidate pools result in no row.
-// On terminal AI failure (all backoffs exhausted), a fallback row of SQL Top 5
-// articles with empty intro is written so the day is no longer flagged "pending".
-func fireDailyForAllUsers(ctx context.Context, deps briefingDeps, day time.Time) {
+// fireDailyAttemptForAllUsers makes one bounded pass over missing digests.
+// The caller schedules any retry after other users, dates and weeklies run.
+func fireDailyAttemptForAllUsers(ctx context.Context, deps briefingDeps, day time.Time, attempt int, final bool) bool {
 	if deps.summarizer == nil {
 		log.Printf("briefing: daily skipped, no summarizer (CLAUDE_API_KEY?)")
-		return
+		return false
 	}
 	start, end := api.DailyWindow(day)
-	err := forEachUserPage(ctx, func(after, limit int) ([]int, error) {
+	retry, err := runDailyAttempt(ctx, attempt, final, func(after, limit int) ([]int, error) {
 		return deps.dailyRepo.UserIDsMissingPage(day, after, limit)
+	}, func(ctx context.Context, userID, attempt int) (bool, bool) {
+		return generateOneDaily(ctx, deps, userID, day, start, end, attempt)
 	}, func(ctx context.Context, userID int) {
-		generateDailyWithBackoff(ctx, deps, userID, day, start, end)
+		writeFallbackDaily(ctx, deps, userID, day, start, end)
 	})
 	if err != nil {
 		log.Printf("briefing.daily: %v", err)
 	}
-}
-
-// generateDailyWithBackoff calls generateOneDaily, then on AI failure sleeps
-// the configured backoff and tries again. On total failure writes a fallback row.
-func generateDailyWithBackoff(ctx context.Context, deps briefingDeps, userID int, day, start, end time.Time) {
-	for attempt := 0; attempt <= len(dailyBackoffSchedule); attempt++ {
-		ok, fatal := generateOneDaily(ctx, deps, userID, day, start, end, attempt+1)
-		if ok || fatal {
-			return
-		}
-		if attempt == len(dailyBackoffSchedule) {
-			break
-		}
-		wait := dailyBackoffSchedule[attempt]
-		log.Printf("briefing.daily user=%d day=%s: attempt %d failed, retrying in %s", userID, day.Format("2006-01-02"), attempt+1, wait)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-	}
-	writeFallbackDaily(ctx, deps, userID, day, start, end)
+	return retry
 }
 
 // generateOneDaily runs a single AI attempt. Returns (ok, fatal):
 //   - ok=true: row written, done.
-//   - fatal=true: terminal condition (no candidates / DB error / nil summarizer) — don't retry.
+//   - fatal=true: no candidates / DB error — do not request a retry round.
 //   - ok=false, fatal=false: AI parse / call failure — caller may retry.
 func generateOneDaily(ctx context.Context, deps briefingDeps, userID int, day, start, end time.Time, attempt int) (ok, fatal bool) {
 	arts, err := deps.articleRepo.GetTopArticlesInRange(userID, start, end, 20)
@@ -263,11 +239,18 @@ func generateOneWeekly(ctx context.Context, deps briefingDeps, userID int, weekS
 // and weeklies for the last 2 completed weeks. Called once at worker startup.
 func runBriefingCatchUp(ctx context.Context, deps briefingDeps) {
 	now := time.Now()
+	runScheduledBriefings(ctx, deps, now, api.RecentCompletedWeekStarts(now, api.WeeklyCatchUpWeekCount))
+}
+
+func runScheduledBriefings(ctx context.Context, deps briefingDeps, now time.Time, weeks []time.Time) {
 	today := api.TodayLabel(now)
+	var days []time.Time
 	for k := 1; k <= 3; k++ {
-		fireDailyForAllUsers(ctx, deps, today.AddDate(0, 0, -k))
+		days = append(days, today.AddDate(0, 0, -k))
 	}
-	for _, weekStart := range api.RecentCompletedWeekStarts(now, api.WeeklyCatchUpWeekCount) {
-		fireWeeklyForAllUsers(ctx, deps, weekStart)
-	}
+	runBriefingRounds(ctx, days, weeks, dailyBackoffSchedule, func(day time.Time, attempt int, final bool) bool {
+		return fireDailyAttemptForAllUsers(ctx, deps, day, attempt, final)
+	}, func(week time.Time) {
+		fireWeeklyForAllUsers(ctx, deps, week)
+	})
 }
