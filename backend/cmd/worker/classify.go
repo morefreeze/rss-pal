@@ -45,54 +45,77 @@ func runClassifyCycle(ctx context.Context, articleRepo *repository.ArticleReposi
 	log.Printf("classify: %d articles to classify; vocab=%v", len(candidates), vocab[:min(len(vocab), 5)])
 
 	for i := range candidates {
+		if ctx.Err() != nil {
+			return
+		}
 		art := &candidates[i]
 		ownerCtx, ownerErr := articleRepo.TaskContext(ctx, art.ID)
 		if ownerErr != nil {
 			continue
 		}
 		cCtx, cancel := context.WithTimeout(ownerCtx, classifyTimeout)
+		token, err := articleRepo.ClaimClassification(cCtx, art.ID)
+		if err != nil {
+			cancel()
+			continue
+		}
 		cls, err := summarizer.ClassifyArticle(cCtx, art.Title, art.Content, vocab)
 		cancel()
 		if err != nil {
+			if saveErr := articleRepo.FailClassification(art.ID, token, err); saveErr != nil {
+				log.Printf("classify: record failure for %d: %v", art.ID, saveErr)
+			}
 			log.Printf("classify: article %d failed: %v", art.ID, err)
 			continue
 		}
 
-		// Always cache (even empty) so we don't retry forever.
-		if err := articleRepo.SetClassification(art.ID, cls.Topic, cls.Tags, cls.Category); err != nil {
+		// Empty categories consume the same bounded retry budget as errors.
+		updated, err := articleRepo.CompleteClassification(art.ID, token, cls.Topic, cls.Tags, cls.Category)
+		if err != nil {
 			log.Printf("classify: SetClassification(%d): %v", art.ID, err)
 			continue
 		}
-
-		users, err := prefRepo.GetUsersWithStrongSignal(art.ID)
-		if err != nil {
-			log.Printf("classify: GetUsersWithStrongSignal(%d): %v", art.ID, err)
+		if !updated {
 			continue
 		}
-		for _, u := range users {
-			tw := api.SignalToTopicWeight(u.Strength)
-			gw := api.SignalToTagWeight(u.Strength)
-			if cls.Topic != "" {
-				_ = prefRepo.UpsertTopic(u.UserID, cls.Topic, tw)
+
+		after, userCount := 0, 0
+		for ctx.Err() == nil {
+			users, err := prefRepo.GetUsersWithStrongSignalPage(art.ID, after, workerPageSize)
+			if err != nil {
+				log.Printf("classify: GetUsersWithStrongSignal(%d): %v", art.ID, err)
+				break
 			}
-			if cls.Category != "" {
-				_ = prefRepo.UpsertCategory(u.UserID, cls.Category, tw)
+			if len(users) == 0 {
+				break
 			}
-			for _, t := range cls.Tags {
-				_ = prefRepo.UpsertTag(u.UserID, t, gw)
-			}
-			if autoTagger != nil {
-				decisions, err := autoTagger.BindGeneratedTags(art.ID, u.UserID, cls.Tags, tagVocab)
-				if err != nil {
-					log.Printf("classify: auto-tag article %d user %d: %v", art.ID, u.UserID, err)
-				} else if len(decisions) > 0 {
-					log.Printf("classify: auto-tag article %d user %d tags=%v",
-						art.ID, u.UserID, decisions[:min(len(decisions), autoTagLogSampleMaxTags)])
+			after = users[len(users)-1].UserID
+			userCount += len(users)
+			for _, u := range users {
+				tw := api.SignalToTopicWeight(u.Strength)
+				gw := api.SignalToTagWeight(u.Strength)
+				if cls.Topic != "" {
+					_ = prefRepo.UpsertTopic(u.UserID, cls.Topic, tw)
+				}
+				if cls.Category != "" {
+					_ = prefRepo.UpsertCategory(u.UserID, cls.Category, tw)
+				}
+				for _, t := range cls.Tags {
+					_ = prefRepo.UpsertTag(u.UserID, t, gw)
+				}
+				if autoTagger != nil {
+					decisions, err := autoTagger.BindGeneratedTags(art.ID, u.UserID, cls.Tags, tagVocab)
+					if err != nil {
+						log.Printf("classify: auto-tag article %d user %d: %v", art.ID, u.UserID, err)
+					} else if len(decisions) > 0 {
+						log.Printf("classify: auto-tag article %d user %d tags=%v",
+							art.ID, u.UserID, decisions[:min(len(decisions), autoTagLogSampleMaxTags)])
+					}
 				}
 			}
 		}
 		log.Printf("classify: article %d → topic=%q category=%q tags=%v users=%d",
-			art.ID, cls.Topic, cls.Category, cls.Tags, len(users))
+			art.ID, cls.Topic, cls.Category, cls.Tags, userCount)
 	}
 }
 

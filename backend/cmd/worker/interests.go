@@ -78,54 +78,64 @@ func runDailyInterestJob(ctx context.Context, deps interestCronDeps) {
 }
 
 func generateDailyInterests(ctx context.Context, deps interestCronDeps) {
-	users, err := deps.userRepo.ListAll()
-	if err != nil {
-		log.Printf("daily interest cron: ListAll users: %v", err)
-		return
-	}
-	for _, u := range users {
-		topics, _ := deps.prefRepo.GetTopics(u.ID)
-		tags, _ := deps.prefRepo.GetTags(u.ID)
-		if len(topics) == 0 && len(tags) == 0 {
-			continue
-		}
-		titles, _ := deps.prefRepo.GetRecentReadTitles(u.ID, 20)
-		candidates, err := deps.articleRepo.GetInterestCandidates(u.ID, 40, 10)
+	after := 0
+	for ctx.Err() == nil {
+		users, err := deps.userRepo.ListPage(after, workerPageSize)
 		if err != nil {
-			log.Printf("daily interest cron: user %d GetInterestCandidates: %v", u.ID, err)
-			candidates = nil
-		}
-
-		prompt := ai.BuildInterestPrompt(topics, tags, titles, candidates)
-		id, err := deps.userInterestsRepo.InsertPending(u.ID, "auto", deps.defaultModel)
-		if err != nil {
-			log.Printf("daily interest cron: user %d InsertPending: %v", u.ID, err)
-			continue
-		}
-		raw, err := deps.summarizer.GenerateUserInterestJSON(taskbudget.WithOwner(ctx, u.ID), prompt)
-		if err != nil {
-			log.Printf("daily interest cron: user %d generate: %v", u.ID, err)
-			_ = deps.userInterestsRepo.MarkFailed(id, err.Error())
-			continue
-		}
-		idSet := make(map[int]bool, len(candidates))
-		for _, c := range candidates {
-			idSet[c.Article.ID] = true
-		}
-		markdown, recs, dropped := ai.ParseInterestJSON(raw, idSet)
-		if len(dropped) > 0 {
-			log.Printf("daily interest cron: user %d dropped %d entries: %v", u.ID, len(dropped), dropped)
-		}
-		if err := deps.userInterestsRepo.MarkDoneWithRecs(id, markdown, recs); err != nil {
-			log.Printf("daily interest cron: user %d MarkDoneWithRecs: %v", u.ID, err)
-			continue
-		}
-		log.Printf("daily interest cron: user %d ok (topics=%d tags=%d, %dB md, %d recs)",
-			u.ID, len(topics), len(tags), len(markdown), len(recs))
-		select {
-		case <-ctx.Done():
+			log.Printf("daily interest cron: ListPage users: %v", err)
 			return
-		case <-time.After(200 * time.Millisecond):
+		}
+		if len(users) == 0 {
+			return
+		}
+		after = users[len(users)-1].ID
+		for _, u := range users {
+			if ctx.Err() != nil {
+				return
+			}
+			topics, _ := deps.prefRepo.GetTopics(u.ID)
+			tags, _ := deps.prefRepo.GetTags(u.ID)
+			if len(topics) == 0 && len(tags) == 0 {
+				continue
+			}
+			titles, _ := deps.prefRepo.GetRecentReadTitles(u.ID, 20)
+			candidates, err := deps.articleRepo.GetInterestCandidates(u.ID, 40, 10)
+			if err != nil {
+				log.Printf("daily interest cron: user %d GetInterestCandidates: %v", u.ID, err)
+				candidates = nil
+			}
+
+			prompt := ai.BuildInterestPrompt(topics, tags, titles, candidates)
+			id, err := deps.userInterestsRepo.InsertPending(u.ID, "auto", deps.defaultModel)
+			if err != nil {
+				log.Printf("daily interest cron: user %d InsertPending: %v", u.ID, err)
+				continue
+			}
+			raw, err := deps.summarizer.GenerateUserInterestJSON(taskbudget.WithOwner(ctx, u.ID), prompt)
+			if err != nil {
+				log.Printf("daily interest cron: user %d generate: %v", u.ID, err)
+				_ = deps.userInterestsRepo.MarkFailed(id, err.Error())
+				continue
+			}
+			idSet := make(map[int]bool, len(candidates))
+			for _, c := range candidates {
+				idSet[c.Article.ID] = true
+			}
+			markdown, recs, dropped := ai.ParseInterestJSON(raw, idSet)
+			if len(dropped) > 0 {
+				log.Printf("daily interest cron: user %d dropped %d entries: %v", u.ID, len(dropped), dropped)
+			}
+			if err := deps.userInterestsRepo.MarkDoneWithRecs(id, markdown, recs); err != nil {
+				log.Printf("daily interest cron: user %d MarkDoneWithRecs: %v", u.ID, err)
+				continue
+			}
+			log.Printf("daily interest cron: user %d ok (topics=%d tags=%d, %dB md, %d recs)",
+				u.ID, len(topics), len(tags), len(markdown), len(recs))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
 		}
 	}
 }

@@ -186,19 +186,19 @@ func (queue *sqlExploreQueue) FinishRun(runID int, cause error) error {
 
 type sqlExploreRankInputs struct{ db *sql.DB }
 
-func (inputs *sqlExploreRankInputs) ListUserIDs(ctx context.Context) ([]int, error) {
-	rows, err := inputs.db.QueryContext(ctx, `SELECT id FROM users ORDER BY id`)
+func (inputs *sqlExploreRankInputs) ListUserIDs(ctx context.Context, after, limit int) ([]int, error) {
+	rows, err := inputs.db.QueryContext(ctx, `SELECT id FROM users WHERE id > $1 ORDER BY id LIMIT $2`, after, limit)
 	return scanExploreUserIDs(rows, err)
 }
 
-func (inputs *sqlExploreRankInputs) ListColdUserIDs(ctx context.Context) ([]int, error) {
+func (inputs *sqlExploreRankInputs) ListColdUserIDs(ctx context.Context, after, limit int) ([]int, error) {
 	rows, err := inputs.db.QueryContext(ctx, `
 		SELECT users.id FROM users
-		WHERE NOT EXISTS (
+		WHERE users.id > $1 AND NOT EXISTS (
 			SELECT 1 FROM explore_batches batch
 			WHERE batch.user_id=users.id AND batch.status='done'
 		)
-		ORDER BY users.id`)
+		ORDER BY users.id LIMIT $2`, after, limit)
 	return scanExploreUserIDs(rows, err)
 }
 

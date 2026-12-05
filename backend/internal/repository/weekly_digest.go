@@ -94,6 +94,29 @@ func (r *WeeklyDigestRepository) UserIDsMissing(weekStart time.Time) ([]int, err
 	return out, rows.Err()
 }
 
+// UserIDsMissingPage bounds worker memory using an ID cursor.
+func (r *WeeklyDigestRepository) UserIDsMissingPage(weekStart time.Time, after, limit int) ([]int, error) {
+	rows, err := r.db.Query(`
+		SELECT u.id FROM users u
+		LEFT JOIN weekly_digests d ON d.user_id = u.id AND d.week_start = $1
+		WHERE d.id IS NULL AND u.id > $2
+		ORDER BY u.id LIMIT $3
+	`, weekStart, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // ListWeeksInRange returns the week_start values this user has digests for
 // where from ≤ week_start ≤ to. Ordered ascending.
 func (r *WeeklyDigestRepository) ListWeeksInRange(userID int, from, to time.Time) ([]time.Time, error) {

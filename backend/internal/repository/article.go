@@ -950,22 +950,29 @@ func (r *ArticleRepository) GetArticlesForTopicExtraction(limit int) ([]model.Ar
 
 func (r *ArticleRepository) GetArticlesWithoutSummary(limit int) ([]model.Article, error) {
 	query := `
-		SELECT id, feed_id, title, url, content, published_at, summary_brief, summary_detailed, fetched_at, word_count, reading_minutes, media_url, media_type, media_duration_seconds, links_extendable, parent_article_id, processing_state, COALESCE(processing_error, '') as processing_error, prerank_score, editor_note, kind
-		FROM articles
-		WHERE EXISTS (SELECT 1 FROM feeds f WHERE f.id=articles.feed_id AND f.status='active' AND f.is_active)
+		WITH owner_activity AS (SELECT f.owner_id, MAX(j.updated_at) AS last_served FROM article_summary_jobs j JOIN articles a ON a.id=j.article_id JOIN feeds f ON f.id=a.feed_id GROUP BY f.owner_id), eligible AS (
+ SELECT articles.id AS article_id, articles.fetched_at AS rank_fetched, ROW_NUMBER() OVER (PARTITION BY f.owner_id ORDER BY articles.fetched_at DESC, articles.id DESC) AS owner_turn, activity.last_served
+ FROM articles JOIN feeds f ON f.id=articles.feed_id
+ LEFT JOIN owner_activity activity ON activity.owner_id IS NOT DISTINCT FROM f.owner_id
+ WHERE EXISTS (SELECT 1 FROM feeds f WHERE f.id=articles.feed_id AND f.status='active' AND f.is_active)
  AND (summary_brief IS NULL OR summary_brief = '')
 		AND LENGTH(content) > 100
- AND NOT EXISTS (SELECT 1 FROM article_summary_jobs j WHERE j.article_id=articles.id AND ((j.state='running' AND j.lease_expires_at>clock_timestamp()) OR (j.state='failed' AND j.retry_at>clock_timestamp())))
+ AND NOT EXISTS (SELECT 1 FROM article_summary_jobs j WHERE j.article_id=articles.id AND (j.attempts >= $2 OR (j.state='running' AND j.lease_expires_at>clock_timestamp()) OR (j.state='failed' AND j.retry_at>clock_timestamp())))
 		AND NOT (
 		    media_type IS NOT NULL
 		    AND (media_type LIKE 'video/%' OR media_type LIKE 'audio/%')
 		    AND transcript_fetched_at IS NULL
 		    AND (transcript_retry_started_at IS NULL OR transcript_retry_started_at + interval '72 hours' > statement_timestamp())
 		)
-		ORDER BY fetched_at DESC
-		LIMIT $1
+ ), picked AS (
+ SELECT article_id, owner_turn, last_served FROM eligible
+ ORDER BY owner_turn, last_served NULLS FIRST, rank_fetched DESC, article_id DESC LIMIT $1
+ )
+ SELECT id, feed_id, title, url, content, published_at, summary_brief, summary_detailed, fetched_at, word_count, reading_minutes, media_url, media_type, media_duration_seconds, links_extendable, parent_article_id, processing_state, COALESCE(processing_error, '') as processing_error, prerank_score, editor_note, kind
+ FROM articles JOIN picked ON picked.article_id=articles.id
+ ORDER BY picked.owner_turn, picked.last_served NULLS FIRST, articles.fetched_at DESC, articles.id DESC
 	`
-	rows, err := r.db.Query(query, limit)
+	rows, err := r.db.Query(query, limit, MaxAutomaticAIAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -1476,22 +1483,26 @@ func (r *ArticleRepository) scanFlatGroup(query string, args []interface{}, tota
 	return group, rows.Err()
 }
 
-// FindArticlesNeedingClassification returns up to `limit` articles without a
-// cached category. Previously gated on "user signals within 7 days" to save
-// tokens, but the 分组 view needs full coverage so that gate was dropped —
-// the per-pass LIMIT and most-recent-first ordering still throttle cost.
-// Articles missing only `topic` (but already classified for category) fall
-// through here and get a second pass from the same prompt, which is fine.
+// FindArticlesNeedingClassification returns a bounded, owner-fair batch of
+// uncategorized articles. Owner recency persists across batches (including
+// failed attempts); row_number prevents a large import filling a whole batch.
 func (r *ArticleRepository) FindArticlesNeedingClassification(limit int) ([]model.Article, error) {
 	query := `
-		SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
-		FROM articles a
-		WHERE a.category IS NULL
-		  AND a.content IS NOT NULL AND a.content <> ''
-		ORDER BY a.fetched_at DESC
-		LIMIT $1
+		WITH owner_activity AS (SELECT f.owner_id, MAX(a.classification_attempted_at) AS last_served FROM articles a JOIN feeds f ON f.id=a.feed_id GROUP BY f.owner_id), eligible AS (
+ SELECT a.id AS article_id, a.fetched_at AS rank_fetched, ROW_NUMBER() OVER (PARTITION BY f.owner_id ORDER BY a.fetched_at DESC, a.id DESC) AS owner_turn, activity.last_served
+ FROM articles a JOIN feeds f ON f.id=a.feed_id
+ LEFT JOIN owner_activity activity ON activity.owner_id IS NOT DISTINCT FROM f.owner_id
+ WHERE a.category IS NULL
+		  AND a.content IS NOT NULL AND a.content <> '' AND a.classification_attempts < $2 AND (a.classification_attempted_at IS NULL OR a.classification_attempted_at < statement_timestamp()-interval '5 minutes')
+ ), picked AS (
+ SELECT article_id, owner_turn, last_served FROM eligible
+ ORDER BY owner_turn, last_served NULLS FIRST, rank_fetched DESC, article_id DESC LIMIT $1
+ )
+ SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
+ FROM articles a JOIN picked ON picked.article_id=a.id
+ ORDER BY picked.owner_turn, picked.last_served NULLS FIRST, a.fetched_at DESC, a.id DESC
 	`
-	rows, err := r.db.Query(query, limit)
+	rows, err := r.db.Query(query, limit, MaxAutomaticAIAttempts)
 	if err != nil {
 		return nil, err
 	}

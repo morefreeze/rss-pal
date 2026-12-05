@@ -355,6 +355,46 @@ func (r *PreferenceRepository) GetUsersWithStrongSignal(articleID int) ([]UserSi
 	return out, nil
 }
 
+// GetUsersWithStrongSignalPage bounds worker attribution fan-out.
+func (r *PreferenceRepository) GetUsersWithStrongSignalPage(articleID, after, limit int) ([]UserSignalStrength, error) {
+	rows, err := r.db.Query(`
+		SELECT user_id,
+		       MAX(CASE signal_type
+		           WHEN 'save' THEN 2.0
+		           WHEN 'like' THEN 1.0
+		           WHEN 'completed_listen' THEN 2.0
+		           WHEN 'read_duration' THEN
+		             CASE WHEN signal_value >= 60 THEN 0.5 ELSE 0 END
+		           ELSE 0
+		       END) AS strength
+		FROM user_preferences
+		WHERE article_id = $1 AND user_id > $2
+		GROUP BY user_id
+		HAVING MAX(CASE signal_type
+		           WHEN 'save' THEN 2.0
+		           WHEN 'like' THEN 1.0
+		           WHEN 'completed_listen' THEN 2.0
+		           WHEN 'read_duration' THEN
+		             CASE WHEN signal_value >= 60 THEN 0.5 ELSE 0 END
+		           ELSE 0
+		       END) > 0
+		ORDER BY user_id LIMIT $3
+	`, articleID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UserSignalStrength
+	for rows.Next() {
+		var u UserSignalStrength
+		if err := rows.Scan(&u.UserID, &u.Strength); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // GetUserSignalHosts returns hosts of articles the user liked/saved, disliked,
 // or completed-read in the last 30 days.
 func (r *PreferenceRepository) GetUserSignalHosts(userID int) (*model.HostSignalSet, error) {
