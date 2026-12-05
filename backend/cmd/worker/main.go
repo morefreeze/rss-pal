@@ -208,6 +208,26 @@ func main() {
 	backupRunner := backup.NewRunner(db, cfg.Backup.Dir)
 	stopBackup := backupRunner.ScheduleDaily(context.Background())
 	defer stopBackup()
+
+	eventRepo := repository.NewEventRepository(db)
+	eventCleanupCtx, cancelEventCleanup := context.WithCancel(context.Background())
+	defer cancelEventCleanup()
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			if deleted, err := eventRepo.DeleteExpired(eventCleanupCtx, time.Now().UTC(), 1000); err != nil {
+				log.Printf("article_events cleanup error: %v", err)
+			} else if deleted > 0 {
+				log.Printf("article_events cleanup deleted %d expired rows", deleted)
+			}
+			select {
+			case <-eventCleanupCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	autoTagger := service.NewAutoTagService(userTagRepo, articleUserTagRepo)
 
 	// Async PDF OCR loop: runs every 60s, drains up to maxPDFOCRPerCycle
