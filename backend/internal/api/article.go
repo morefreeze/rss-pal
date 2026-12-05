@@ -146,7 +146,12 @@ func (h *ArticleHandler) GetGrouped(c *gin.Context) {
 
 func (h *ArticleHandler) GetAll(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	limit = repository.NormalizeArticleListLimit(limit)
 	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+
+	if offset < 0 {
+		offset = 0
+	}
 
 	var feedID *int
 	if fid := c.Query("feed_id"); fid != "" {

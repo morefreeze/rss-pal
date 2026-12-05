@@ -69,7 +69,7 @@ func main() {
 	monitorConfig.ExploreBatchLimit = cfg.Explore.FetchBatchLimit
 	monitorRecorder := opsmonitor.NewRecorder(adminDB)
 	defer monitorRecorder.Close()
-	httpServer := &http.Server{Addr: ":" + cfg.Server.Port}
+	httpServer := newHTTPServer(cfg.Server)
 	quiesced := make(chan struct{})
 	stopTermination := monitorRecorder.InstallTerminationHandler(func(ctx context.Context) { _ = httpServer.Shutdown(ctx); close(quiesced) })
 	defer stopTermination()
@@ -503,7 +503,7 @@ func main() {
 	}
 
 	log.Printf("Server starting on port %s", cfg.Server.Port)
-	httpServer.Handler = router
+	httpServer.Handler = preserveStreaming(router)
 	if err := httpServer.ListenAndServe(); err != nil {
 		if errors.Is(err, http.ErrServerClosed) {
 			<-quiesced

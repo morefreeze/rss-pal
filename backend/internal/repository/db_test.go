@@ -157,3 +157,40 @@ func TestNewDB_NoBypassByDefault(t *testing.T) {
 		t.Fatalf("NewDB unexpectedly has app.bypass_rls=true session default")
 	}
 }
+
+func TestDatabaseConstructorsUseRoleSpecificPools(t *testing.T) {
+	cfg := testRepoCfg(t)
+	if cfg == nil {
+		t.Skip("TEST_DB_URL unset")
+	}
+	cfg.AdminUser, cfg.AdminPassword = cfg.User, cfg.Password
+	for _, tc := range []struct {
+		name string
+		open func(*config.DatabaseConfig) (*sql.DB, error)
+		want int
+	}{
+		{"api", repository.NewDB, 40},
+		{"worker", repository.NewBypassDB, 20},
+		{"admin", repository.NewAdminDB, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := tc.open(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if db.Stats().MaxOpenConnections != tc.want {
+				t.Fatalf("pool maximum=%d want %d", db.Stats().MaxOpenConnections, tc.want)
+			}
+		})
+	}
+	cfg.Pool = config.PoolConfig{MaxOpenConns: 3, MaxIdleConns: 1}
+	db, err := repository.NewDB(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if db.Stats().MaxOpenConnections != 3 {
+		t.Fatal("explicit pool configuration ignored")
+	}
+}

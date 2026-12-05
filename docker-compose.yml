@@ -56,10 +56,34 @@ x-monitoring-environment: &monitoring-environment
   OPS_MONITOR_UNIT_PRICES: ${OPS_MONITOR_UNIT_PRICES:-}
   OPS_MONITOR_CAPTCHA_EXPIRES_AT: ${OPS_MONITOR_CAPTCHA_EXPIRES_AT:-}
 
+x-service-logging: &service-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-db-pool-environment: &db-pool-environment
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-40}
+  DB_MAX_IDLE_CONNS: ${DB_MAX_IDLE_CONNS:-10}
+  DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-30m}
+  DB_CONN_MAX_IDLE_TIME: ${DB_CONN_MAX_IDLE_TIME:-5m}
+  WORKER_DB_MAX_OPEN_CONNS: ${WORKER_DB_MAX_OPEN_CONNS:-20}
+  WORKER_DB_MAX_IDLE_CONNS: ${WORKER_DB_MAX_IDLE_CONNS:-5}
+  WORKER_DB_CONN_MAX_LIFETIME: ${WORKER_DB_CONN_MAX_LIFETIME:-30m}
+  WORKER_DB_CONN_MAX_IDLE_TIME: ${WORKER_DB_CONN_MAX_IDLE_TIME:-5m}
+  ADMIN_DB_MAX_OPEN_CONNS: ${ADMIN_DB_MAX_OPEN_CONNS:-10}
+  ADMIN_DB_MAX_IDLE_CONNS: ${ADMIN_DB_MAX_IDLE_CONNS:-2}
+  ADMIN_DB_CONN_MAX_LIFETIME: ${ADMIN_DB_CONN_MAX_LIFETIME:-30m}
+  ADMIN_DB_CONN_MAX_IDLE_TIME: ${ADMIN_DB_CONN_MAX_IDLE_TIME:-5m}
+
 services:
   postgres:
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    logging: *service-logging
     restart: unless-stopped
     image: postgres:15-alpine
+    # API + worker + admin defaults: 40 + 20 + 10 = 70 connections.
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}"]
     environment:
       POSTGRES_USER: postgres
       # postgres role password on fresh init. After Phase 3 RLS rollout, the
@@ -82,6 +106,8 @@ services:
   # Runs once after PostgreSQL is ready so existing database volumes receive
   # the current subscription Explore schema before either service accesses it.
   status-migrate:
+    mem_limit: ${STATUS_MIGRATE_MEM_LIMIT:-256m}
+    logging: *service-logging
     image: postgres:15-alpine
     environment:
       PGHOST: postgres
@@ -93,9 +119,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -f /migrations/037_service_heartbeats.sql && psql -v ON_ERROR_STOP=1 -f /migrations/038_subscription_explore.sql && psql -v ON_ERROR_STOP=1 -f /migrations/039_article_shares.sql && psql -v ON_ERROR_STOP=1 -f /migrations/040_explore_provider_materialized_at.sql && psql -v ON_ERROR_STOP=1 -f /migrations/041_article_share_short_codes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/042_auth_rate_limits.sql && psql -v ON_ERROR_STOP=1 -f /migrations/043_task_budgets.sql && psql -v ON_ERROR_STOP=1 -f /migrations/044_user_subscriptions.sql && psql -v ON_ERROR_STOP=1 -f /migrations/045_operations_monitoring.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_public_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/047_ai_token_usage.sql && psql -v ON_ERROR_STOP=1 -f /migrations/048_platform_ai_config.sql && psql -v ON_ERROR_STOP=1 -f /migrations/049_englife_integration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/050_reddit_top_seeds.sql && psql -v ON_ERROR_STOP=1 -f /migrations/051_explore_content_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/052_reddit_browser_transport.sql && psql -v ON_ERROR_STOP=1 -f /migrations/054_explore_article_states.sql && psql -v ON_ERROR_STOP=1 -f /migrations/055_article_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/056_englife_video_duration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/057_shortcut_connections.sql && psql -v ON_ERROR_STOP=1 -f /migrations/058_feed_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/059_article_capture_drafts.sql && psql -v ON_ERROR_STOP=1 -f /migrations/060_article_summary_jobs.sql && psql -v ON_ERROR_STOP=1 -f /migrations/061_shortcut_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/062_folo_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/063_explore_article_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/064_account_identities.sql && psql -v ON_ERROR_STOP=1 -f /migrations/065_github_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/066_user_nickname.sql && psql -v ON_ERROR_STOP=1 -f /migrations/067_local_user_ai.sql && psql -v ON_ERROR_STOP=1 -f /migrations/068_read_undo.sql && psql -v ON_ERROR_STOP=1 -f /migrations/069_qq_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/070_qq_profile.sql && psql -v ON_ERROR_STOP=1 -f /migrations/071_account_onboarding.sql && psql -v ON_ERROR_STOP=1 -f /migrations/072_summary_generation.sql && psql -v ON_ERROR_STOP=1 -f /migrations/073_reading_history.sql && psql -v ON_ERROR_STOP=1 -f /migrations/074_site_traffic.sql && psql -v ON_ERROR_STOP=1 -f /migrations/075_link_fetch_completed_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/076_background_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/077_mobile_push.sql && psql -v ON_ERROR_STOP=1 -f /migrations/078_mobile_push_windows.sql && psql -v ON_ERROR_STOP=1 -f /migrations/079_subscription_item_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/080_explore_article_extraction_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/081_funnel_events.sql && psql -v ON_ERROR_STOP=1 -f /migrations/082_mobile_push_preferences.sql"]
+    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -f /migrations/037_service_heartbeats.sql && psql -v ON_ERROR_STOP=1 -f /migrations/038_subscription_explore.sql && psql -v ON_ERROR_STOP=1 -f /migrations/039_article_shares.sql && psql -v ON_ERROR_STOP=1 -f /migrations/040_explore_provider_materialized_at.sql && psql -v ON_ERROR_STOP=1 -f /migrations/041_article_share_short_codes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/042_auth_rate_limits.sql && psql -v ON_ERROR_STOP=1 -f /migrations/043_task_budgets.sql && psql -v ON_ERROR_STOP=1 -f /migrations/044_user_subscriptions.sql && psql -v ON_ERROR_STOP=1 -f /migrations/045_operations_monitoring.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_stability_indexes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_public_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/047_ai_token_usage.sql && psql -v ON_ERROR_STOP=1 -f /migrations/048_platform_ai_config.sql && psql -v ON_ERROR_STOP=1 -f /migrations/049_englife_integration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/050_reddit_top_seeds.sql && psql -v ON_ERROR_STOP=1 -f /migrations/051_explore_content_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/052_reddit_browser_transport.sql && psql -v ON_ERROR_STOP=1 -f /migrations/054_explore_article_states.sql && psql -v ON_ERROR_STOP=1 -f /migrations/055_article_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/056_englife_video_duration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/057_shortcut_connections.sql && psql -v ON_ERROR_STOP=1 -f /migrations/058_feed_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/059_article_capture_drafts.sql && psql -v ON_ERROR_STOP=1 -f /migrations/060_article_summary_jobs.sql && psql -v ON_ERROR_STOP=1 -f /migrations/061_shortcut_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/062_folo_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/063_explore_article_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/064_account_identities.sql && psql -v ON_ERROR_STOP=1 -f /migrations/065_github_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/066_user_nickname.sql && psql -v ON_ERROR_STOP=1 -f /migrations/067_local_user_ai.sql && psql -v ON_ERROR_STOP=1 -f /migrations/068_read_undo.sql && psql -v ON_ERROR_STOP=1 -f /migrations/069_qq_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/070_qq_profile.sql && psql -v ON_ERROR_STOP=1 -f /migrations/071_account_onboarding.sql && psql -v ON_ERROR_STOP=1 -f /migrations/072_summary_generation.sql && psql -v ON_ERROR_STOP=1 -f /migrations/073_reading_history.sql && psql -v ON_ERROR_STOP=1 -f /migrations/074_site_traffic.sql && psql -v ON_ERROR_STOP=1 -f /migrations/075_link_fetch_completed_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/076_background_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/077_mobile_push.sql && psql -v ON_ERROR_STOP=1 -f /migrations/078_mobile_push_windows.sql && psql -v ON_ERROR_STOP=1 -f /migrations/079_subscription_item_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/080_explore_article_extraction_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/081_funnel_events.sql && psql -v ON_ERROR_STOP=1 -f /migrations/082_mobile_push_preferences.sql"]
 
   api:
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    mem_limit: ${API_MEM_LIMIT:-768m}
+    logging: *service-logging
     restart: unless-stopped
     build:
       context: ./backend
@@ -104,7 +138,7 @@ services:
         ALPINE_MIRROR: ${ALPINE_MIRROR:-mirrors.cloud.tencent.com}
       network: host
     environment:
-      <<: [*task-budget-environment, *monitoring-environment]
+      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment]
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
@@ -168,6 +202,10 @@ services:
       JINA_API_KEY: ${JINA_API_KEY}
       ZAI_READER_API_KEY: ${ZAI_READER_API_KEY:-}
       ZAI_READER_MCP_URL: ${ZAI_READER_MCP_URL:-}
+      HTTP_READ_HEADER_TIMEOUT: ${HTTP_READ_HEADER_TIMEOUT:-5s}
+      HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-60s}
+      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-2m}
+      HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-90s}
       SERVER_PORT: 8080
       RSSHUB_BASE_URL: http://rsshub:1200
       YOUTUBE_POT_PROVIDER_URL: http://youtube-pot:4416
@@ -189,7 +227,17 @@ services:
       # rebuild can discover prior snapshots for restore.
       - ./backups:/backups
 
+  # Worker probe uses the existing DB heartbeat exposed by the API; API
+  # downtime also marks this check unhealthy (it does not restart containers).
   worker:
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://api:8080/api/internal/health/worker"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    mem_limit: ${WORKER_MEM_LIMIT:-1g}
+    logging: *service-logging
     restart: unless-stopped
     build:
       context: ./backend
@@ -199,7 +247,7 @@ services:
       network: host
     environment:
       SHARE_SECRET: ${SHARE_SECRET:?SHARE_SECRET required in .env}
-      <<: [*task-budget-environment, *monitoring-environment]
+      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment]
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
@@ -234,6 +282,14 @@ services:
       - ./backups:/backups
 
   rsshub:
+    mem_limit: ${RSSHUB_MEM_LIMIT:-1g}
+    logging: *service-logging
+    healthcheck:
+      test: ["CMD", "node", "-e", "require(\"http\").get(\"http://127.0.0.1:1200/\", r => { r.resume(); process.exit(r.statusCode === 200 ? 0 : 1) }).on(\"error\", () => process.exit(1)).setTimeout(5000, () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     # chromium-bundled tag ships Playwright + headless Chromium so routes
     # that need browser-mode (e.g. Bilibili user/video which now requires
     # signing) actually work end-to-end.
@@ -249,10 +305,20 @@ services:
       BILIBILI_COOKIE_DEFAULT: ${BILIBILI_COOKIE:-}
 
   youtube-pot:
+    mem_limit: ${YOUTUBE_POT_MEM_LIMIT:-512m}
+    logging: *service-logging
     image: brainicism/bgutil-ytdlp-pot-provider:1.3.1
     restart: unless-stopped
 
   frontend:
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    mem_limit: ${FRONTEND_MEM_LIMIT:-128m}
+    logging: *service-logging
     restart: unless-stopped
     build:
       context: .
@@ -267,6 +333,8 @@ services:
       - api
 
   status-monitor:
+    mem_limit: ${STATUS_MONITOR_MEM_LIMIT:-128m}
+    logging: *service-logging
     build:
       context: ./status-monitor
       dockerfile: Dockerfile

@@ -27,16 +27,30 @@ type BackupConfig struct {
 }
 
 type ServerConfig struct {
-	Port string
+	Port              string
+	ReadHeaderTimeout time.Duration
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
+}
+
+type PoolConfig struct {
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+	ConnMaxIdleTime time.Duration
 }
 
 type DatabaseConfig struct {
-	Host     string
-	Port     string
-	User     string
-	Password string
-	DBName   string
-	SSLMode  string
+	Pool       PoolConfig
+	WorkerPool PoolConfig
+	AdminPool  PoolConfig
+	Host       string
+	Port       string
+	User       string
+	Password   string
+	DBName     string
+	SSLMode    string
 
 	// AdminUser/AdminPassword are used by the backup/restore admin handler
 	// and the BackupRunner. They must be a Postgres role with privilege to
@@ -138,9 +152,16 @@ func Load() *Config {
 	return &Config{
 		EnglifeSessionKey: getEnv("ENGLIFE_SESSION_KEY", ""),
 		Server: ServerConfig{
-			Port: getEnv("SERVER_PORT", "8080"),
+			Port:              getEnv("SERVER_PORT", "8080"),
+			ReadHeaderTimeout: positiveDuration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
+			ReadTimeout:       positiveDuration("HTTP_READ_TIMEOUT", 60*time.Second),
+			WriteTimeout:      positiveDuration("HTTP_WRITE_TIMEOUT", 2*time.Minute),
+			IdleTimeout:       positiveDuration("HTTP_IDLE_TIMEOUT", 90*time.Second),
 		},
 		Database: DatabaseConfig{
+			Pool:          loadPool("DB", DefaultAPIPool()),
+			WorkerPool:    loadPool("WORKER_DB", DefaultWorkerPool()),
+			AdminPool:     loadPool("ADMIN_DB", DefaultAdminPool()),
 			Host:          getEnv("DB_HOST", "localhost"),
 			Port:          getEnv("DB_PORT", "5432"),
 			User:          getEnv("DB_USER", "postgres"),

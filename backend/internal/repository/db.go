@@ -1,10 +1,12 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/bytedance/rss-pal/internal/config"
 	_ "github.com/lib/pq"
@@ -14,16 +16,7 @@ import (
 // this constructor so the per-request RLSTxMiddleware can pin app.user_id via
 // SET LOCAL.
 func NewDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
-	db, err := sql.Open("postgres", dsnFromCfg(cfg))
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
-	}
-
-	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("failed to ping database: %w", err)
-	}
-
-	return db, nil
+	return openPool(dsnFromCfg(cfg), cfg.Pool.WithDefaults(config.DefaultAPIPool()))
 }
 
 // NewBypassDB opens a *sql.DB whose connections all have app.bypass_rls=true
@@ -32,17 +25,7 @@ func NewDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
 // HTTP API handlers must use NewDB so the per-request RLSTxMiddleware can
 // pin app.user_id via SET LOCAL.
 func NewBypassDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
-	dsn := DSNWithBypass(dsnFromCfg(cfg))
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
-	}
-
-	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("failed to ping database: %w", err)
-	}
-
-	return db, nil
+	return openPool(DSNWithBypass(dsnFromCfg(cfg)), cfg.WorkerPool.WithDefaults(config.DefaultWorkerPool()))
 }
 
 // NewAdminDB opens a *sql.DB using cfg.AdminUser / cfg.AdminPassword and
@@ -50,19 +33,33 @@ func NewBypassDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
 // which must read and write across user boundaries regardless of which role
 // the rest of the app connects as.
 func NewAdminDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
-	dsn := DSNWithBypass(dsnFromCfgAs(cfg, cfg.AdminUser, cfg.AdminPassword))
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open admin database: %w", err)
-	}
-	if err := db.Ping(); err != nil {
-		return nil, fmt.Errorf("failed to ping admin database: %w", err)
-	}
-	return db, nil
+	return openPool(DSNWithBypass(dsnFromCfgAs(cfg, cfg.AdminUser, cfg.AdminPassword)), cfg.AdminPool.WithDefaults(config.DefaultAdminPool()))
 }
 
 func dsnFromCfg(cfg *config.DatabaseConfig) string {
 	return dsnFromCfgAs(cfg, cfg.User, cfg.Password)
+}
+
+func configurePool(db *sql.DB, p config.PoolConfig) {
+	db.SetMaxOpenConns(p.MaxOpenConns)
+	db.SetMaxIdleConns(p.MaxIdleConns)
+	db.SetConnMaxLifetime(p.ConnMaxLifetime)
+	db.SetConnMaxIdleTime(p.ConnMaxIdleTime)
+}
+
+func openPool(dsn string, p config.PoolConfig) (*sql.DB, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	configurePool(db, p)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping database: %w", err)
+	}
+	return db, nil
 }
 
 func dsnFromCfgAs(cfg *config.DatabaseConfig, user, password string) string {

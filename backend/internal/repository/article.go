@@ -356,7 +356,24 @@ func articleSortExpressions(alias string, sort SortMode) []string {
 	}
 }
 
+const MaxArticleListLimit = 100
+
+func NormalizeArticleListLimit(limit int) int {
+	if limit <= 0 {
+		return 20
+	}
+	if limit > MaxArticleListLimit {
+		return MaxArticleListLimit
+	}
+	return limit
+}
+
 func (r *ArticleRepository) GetAll(limit, offset int, feedID *int, unreadOnly bool, savedOnly bool, userID int, tagID *int, untagged bool, sort SortMode, dir SortDir) ([]model.Article, error) {
+	limit = NormalizeArticleListLimit(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	// Keep the shared scanner shape without reading TOASTed body/summary columns.
 	filter := ArticleFilter{
 		UserID:     userID,
 		FeedID:     feedID,
@@ -367,7 +384,7 @@ func (r *ArticleRepository) GetAll(limit, offset int, feedID *int, unreadOnly bo
 	}
 	joins, whereFrags, args, nextArg := buildArticleFilterSQL(filter, "articles", 1)
 
-	query := `SELECT articles.id, articles.feed_id, articles.title, articles.url, articles.content, articles.published_at, articles.summary_brief, articles.summary_detailed, articles.fetched_at, articles.word_count, articles.reading_minutes, articles.media_url, articles.media_type, articles.media_duration_seconds, feeds.title as feed_title, COALESCE(rp.is_completed, false) as is_read, articles.links_extendable, articles.parent_article_id, articles.processing_state, COALESCE(articles.processing_error, '') as processing_error, articles.prerank_score, articles.editor_note, articles.kind
+	query := `SELECT articles.id, articles.feed_id, articles.title, articles.url, NULL::text AS content, articles.published_at, articles.summary_brief, NULL::text AS summary_detailed, articles.fetched_at, articles.word_count, articles.reading_minutes, articles.media_url, articles.media_type, articles.media_duration_seconds, feeds.title as feed_title, COALESCE(rp.is_completed, false) as is_read, articles.links_extendable, articles.parent_article_id, articles.processing_state, COALESCE(articles.processing_error, '') as processing_error, articles.prerank_score, articles.editor_note, articles.kind
 FROM articles
 JOIN feeds ON articles.feed_id = feeds.id` + joins
 
