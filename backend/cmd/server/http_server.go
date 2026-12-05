@@ -22,6 +22,8 @@ func newHTTPServer(cfg config.ServerConfig) *http.Server {
 // Clear it on long-lived summary/media responses before Gin wraps the writer.
 // These handlers retain their request cancellation and upstream timeouts;
 // nginx supplies the downstream idle timeout for streaming connections.
+// Backup downloads install a finite transfer deadline in DownloadBackup after
+// authentication, rather than receiving an unauthenticated path exemption.
 func preserveStreaming(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path

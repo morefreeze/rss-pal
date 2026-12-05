@@ -52,3 +52,26 @@ func TestHTTPTimeoutConfiguration(t *testing.T) {
 		t.Fatal("invalid timeout accepted")
 	}
 }
+
+func TestHandshakeAndBackupTimeoutConfiguration(t *testing.T) {
+	t.Setenv("DB_CONNECT_TIMEOUT_SECONDS", "")
+	t.Setenv("BACKUP_DOWNLOAD_TIMEOUT", "")
+	if cfg := Load(); cfg.Database.ConnectTimeoutSeconds != 10 || cfg.Backup.DownloadTimeout != 30*time.Minute {
+		t.Fatal("incorrect timeout defaults")
+	}
+	t.Setenv("DB_CONNECT_TIMEOUT_SECONDS", "2")
+	t.Setenv("BACKUP_DOWNLOAD_TIMEOUT", "45m")
+	if cfg := Load(); cfg.Database.ConnectTimeoutSeconds != 2 || cfg.Backup.DownloadTimeout != 45*time.Minute {
+		t.Fatal("timeout overrides ignored")
+	}
+	for _, invalid := range []string{"-1", "0", "301", "invalid"} {
+		t.Setenv("DB_CONNECT_TIMEOUT_SECONDS", invalid)
+		if Load().Database.ConnectTimeoutSeconds != 10 {
+			t.Fatalf("invalid timeout accepted: %q", invalid)
+		}
+	}
+	t.Setenv("BACKUP_DOWNLOAD_TIMEOUT", "0s")
+	if Load().Backup.DownloadTimeout != 30*time.Minute {
+		t.Fatal("unbounded backup timeout accepted")
+	}
+}

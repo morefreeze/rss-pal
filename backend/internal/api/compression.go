@@ -12,6 +12,8 @@ func ResponseCompression() gin.HandlerFunc {
 		gingzip.DefaultCompression,
 		gingzip.WithExcludedExtensions([]string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mp3", ".woff", ".woff2"}),
 		gingzip.WithExcludedPathsRegexs([]string{
+			// Preserve ResponseController access and avoid double-compressing archives.
+			"^/api/admin/backups/download/[^/]+$",
 			// Streaming and JSON summaries share this path (?stream=1).
 			"/api/articles/.*/summary$",
 			"/api/articles/.*/summary/stream",

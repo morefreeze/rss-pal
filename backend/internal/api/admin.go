@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bytedance/rss-pal/internal/backup"
 	"github.com/bytedance/rss-pal/internal/config"
@@ -156,6 +157,17 @@ func (h *AdminHandler) RestoreBackup(c *gin.Context) {
 // slashes and no `..`.
 func (h *AdminHandler) DownloadBackup(c *gin.Context) {
 	if !h.requireAdmin(c) {
+		return
+	}
+	// Backups can exceed the ordinary HTTP write budget, especially when a
+	// legacy pair is compressed on the fly. Extend only after authorization,
+	// with a finite transfer budget rather than disabling the deadline.
+	timeout := h.cfg.Backup.DownloadTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Minute
+	}
+	if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "backup transfer unavailable"})
 		return
 	}
 	name := c.Param("name")

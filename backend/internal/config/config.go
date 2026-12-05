@@ -23,7 +23,8 @@ type Config struct {
 }
 
 type BackupConfig struct {
-	Dir string // host-mounted; survives container removal
+	Dir             string // host-mounted; survives container removal
+	DownloadTimeout time.Duration
 }
 
 type ServerConfig struct {
@@ -42,15 +43,16 @@ type PoolConfig struct {
 }
 
 type DatabaseConfig struct {
-	Pool       PoolConfig
-	WorkerPool PoolConfig
-	AdminPool  PoolConfig
-	Host       string
-	Port       string
-	User       string
-	Password   string
-	DBName     string
-	SSLMode    string
+	ConnectTimeoutSeconds int // lib/pq bounds both TCP dial and startup handshake
+	Pool                  PoolConfig
+	WorkerPool            PoolConfig
+	AdminPool             PoolConfig
+	Host                  string
+	Port                  string
+	User                  string
+	Password              string
+	DBName                string
+	SSLMode               string
 
 	// AdminUser/AdminPassword are used by the backup/restore admin handler
 	// and the BackupRunner. They must be a Postgres role with privilege to
@@ -159,17 +161,18 @@ func Load() *Config {
 			IdleTimeout:       positiveDuration("HTTP_IDLE_TIMEOUT", 90*time.Second),
 		},
 		Database: DatabaseConfig{
-			Pool:          loadPool("DB", DefaultAPIPool()),
-			WorkerPool:    loadPool("WORKER_DB", DefaultWorkerPool()),
-			AdminPool:     loadPool("ADMIN_DB", DefaultAdminPool()),
-			Host:          getEnv("DB_HOST", "localhost"),
-			Port:          getEnv("DB_PORT", "5432"),
-			User:          getEnv("DB_USER", "postgres"),
-			Password:      getEnv("DB_PASSWORD", "postgres"),
-			DBName:        getEnv("DB_NAME", "rsspal"),
-			SSLMode:       getEnv("DB_SSLMODE", "disable"),
-			AdminUser:     getEnv("DB_ADMIN_USER", getEnv("DB_USER", "postgres")),
-			AdminPassword: getEnv("DB_ADMIN_PASSWORD", getEnv("DB_PASSWORD", "postgres")),
+			ConnectTimeoutSeconds: getEnvIntBounded("DB_CONNECT_TIMEOUT_SECONDS", 10, 1, 300),
+			Pool:                  loadPool("DB", DefaultAPIPool()),
+			WorkerPool:            loadPool("WORKER_DB", DefaultWorkerPool()),
+			AdminPool:             loadPool("ADMIN_DB", DefaultAdminPool()),
+			Host:                  getEnv("DB_HOST", "localhost"),
+			Port:                  getEnv("DB_PORT", "5432"),
+			User:                  getEnv("DB_USER", "postgres"),
+			Password:              getEnv("DB_PASSWORD", "postgres"),
+			DBName:                getEnv("DB_NAME", "rsspal"),
+			SSLMode:               getEnv("DB_SSLMODE", "disable"),
+			AdminUser:             getEnv("DB_ADMIN_USER", getEnv("DB_USER", "postgres")),
+			AdminPassword:         getEnv("DB_ADMIN_PASSWORD", getEnv("DB_PASSWORD", "postgres")),
 		},
 		Claude: ClaudeConfig{
 			APIKey:  getEnv("CLAUDE_API_KEY", ""),
@@ -234,7 +237,8 @@ func Load() *Config {
 			BaseURL: getEnv("RSSHUB_BASE_URL", "http://rsshub:1200"),
 		},
 		Backup: BackupConfig{
-			Dir: getEnv("BACKUP_DIR", "/backups"),
+			Dir:             getEnv("BACKUP_DIR", "/backups"),
+			DownloadTimeout: positiveDuration("BACKUP_DOWNLOAD_TIMEOUT", 30*time.Minute),
 		},
 		Explore: ExploreConfig{
 			FetchBatchLimit:  getEnvIntBounded("EXPLORE_FETCH_BATCH_LIMIT", 500, 1, 500),
