@@ -286,7 +286,8 @@ describe('ArticlePage immediate loading', () => {
       created_at: '2026-12-07T06:20:00Z', expires_at: null,
     })
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
-    fireEvent.click(screen.getByRole('button', { name: '分享', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '分享', exact: true }))
     await waitFor(() => expect((screen.getByRole('button', { name: '创建新链接' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: '创建新链接' }))
     await waitFor(() => expect(apiMocks.createArticleShare).toHaveBeenCalledWith(42, null, 421))
