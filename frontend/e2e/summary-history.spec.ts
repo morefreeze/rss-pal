@@ -22,7 +22,7 @@ for (const theme of ['quiet', 'night']) {
     const older = rail.getByRole('button', { name: '默认模板 V1 · 12-07 14:20', exact: true })
     await expect(latest).toHaveAttribute('aria-pressed', 'true')
     await expect(latest).toHaveCSS('border-radius', '999px')
-    await expect(reader.getByText(articles[0].summary_brief, { exact: true })).toBeVisible()
+    await expect(reader.getByText('历史摘要 8', { exact: true })).toBeVisible()
     expect(await rail.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     const tops = await rail.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top))
@@ -42,7 +42,7 @@ for (const theme of ['quiet', 'night']) {
     await page.getByRole('button', { name: '展开详细总结' }).click()
     await expect(page.getByText('历史详细总结 7', { exact: true })).toBeVisible()
     await latest.click()
-    await expect(reader.getByText(articles[0].summary_brief, { exact: true })).toBeVisible()
+    await expect(reader.getByText('历史摘要 8', { exact: true })).toBeVisible()
     await testInfo.attach('summary-history', { body: await page.screenshot(), contentType: 'image/png' })
   })
 }
