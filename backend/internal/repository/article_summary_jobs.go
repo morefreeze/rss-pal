@@ -94,9 +94,15 @@ func (r *ArticleRepository) completeSummary(id int, token, content, brief, detai
 	var provenance any
 	var sourceTitle any
 	var templateID any
+	var generatedAt any
+	var entryPoint string
 	var templateBrief, templateDetailed string
 	if len(generation) > 0 && generation[0] != nil {
 		g := generation[0]
+		entryPoint = g.EntryPoint
+		if !g.GeneratedAt.IsZero() {
+			generatedAt = g.GeneratedAt
+		}
 		sum := sha256.Sum256([]byte(content))
 		if g.ContentHash != hex.EncodeToString(sum[:]) {
 			return false, errors.New("summary provenance input mismatch")
@@ -118,21 +124,31 @@ func (r *ArticleRepository) completeSummary(id int, token, content, brief, detai
 	if prior != nil {
 		priorBrief, priorDetailed = prior[0], prior[1]
 	}
+	// The lease lock admits only one completion, so version allocation and the
+	// history snapshot commit atomically with the article and job state.
 	var saved bool
 	err := r.db.QueryRow(`WITH lease AS MATERIALIZED (
  SELECT article_id FROM article_summary_jobs WHERE article_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>clock_timestamp() FOR UPDATE
  ), template_guard AS MATERIALIZED (
- SELECT id FROM summary_templates WHERE id=$11 AND brief_prompt=$12 AND detailed_prompt=$13 FOR SHARE
+ SELECT id,name FROM summary_templates WHERE id=$11 AND brief_prompt=$12 AND detailed_prompt=$13 FOR SHARE
  ), saved AS (
  UPDATE articles SET summary_brief=$4,summary_detailed=$5,summary_generation=$9::jsonb,
  processing_state=CASE WHEN processing_state='processing' THEN 'ready' ELSE processing_state END
  WHERE id=$1 AND content IS NOT DISTINCT FROM $3 AND ($10::text IS NULL OR title=$10) AND EXISTS(SELECT 1 FROM lease)
  AND ($11::integer IS NULL OR EXISTS(SELECT 1 FROM template_guard))
- AND (NOT $6 OR (COALESCE(summary_brief,'')=$7 AND COALESCE(summary_detailed,'')=$8)) RETURNING id
+ AND (NOT $6 OR (COALESCE(summary_brief,'')=$7 AND COALESCE(summary_detailed,'')=$8)) RETURNING id,feed_id
+ ), history AS (
+ INSERT INTO article_summary_history(article_id,user_id,template_id,template_key,template_name,version,summary_brief,summary_detailed,entry_point,created_at)
+ SELECT s.id,f.owner_id,$11,COALESCE('template:' || $11::text,'default'),
+ CASE WHEN $11::integer IS NULL THEN '默认模板' ELSE COALESCE((SELECT name FROM template_guard),'自定义模板') END,
+ COALESCE((SELECT MAX(h.version) FROM article_summary_history h WHERE h.article_id=s.id AND h.template_key=COALESCE('template:' || $11::text,'default')),0)+1,
+ $4,$5,$14,COALESCE($15::timestamptz,clock_timestamp())
+ FROM saved s LEFT JOIN feeds f ON f.id=s.feed_id
+ WHERE COALESCE($4,'')<>'' OR COALESCE($5,'')<>'' RETURNING article_id
  ), finished AS (
  UPDATE article_summary_jobs SET state='done',lease_expires_at=NULL,retry_at=NULL,last_error='',attempts=0,updated_at=clock_timestamp()
  WHERE article_id IN(SELECT id FROM saved) AND lease_token=$2 RETURNING article_id)
- SELECT EXISTS(SELECT 1 FROM finished)`, id, token, content, brief, detailed, prior != nil, priorBrief, priorDetailed, provenance, sourceTitle, templateID, templateBrief, templateDetailed).Scan(&saved)
+ SELECT EXISTS(SELECT 1 FROM finished)`, id, token, content, brief, detailed, prior != nil, priorBrief, priorDetailed, provenance, sourceTitle, templateID, templateBrief, templateDetailed, entryPoint, generatedAt).Scan(&saved)
 	return saved, err
 }
 
