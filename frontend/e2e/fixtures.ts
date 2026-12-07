@@ -165,6 +165,11 @@ export const test = base.extend<{ app: AppFixture }>({
           return reply({ hidden: true, hidden_at: timestamp })
         }
       }
+      const resetMatch = path.match(/^\/api\/progress\/([123])\/reset$/)
+      if (resetMatch && method === 'POST') {
+        progress.delete(Number(resetMatch[1]))
+        return reply({})
+      }
       const progressMatch = path.match(/^\/api\/progress\/([123])$/)
       if (progressMatch) {
         const id = Number(progressMatch[1])

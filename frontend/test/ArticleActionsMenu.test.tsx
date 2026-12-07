@@ -15,6 +15,12 @@ function setup(anchor = new DOMRect(25, 300, 40, 44)) {
 }
 
 describe('article detail actions menu', () => {
+  it('uses the themed surface fallback for its portalled panel', () => {
+    const { trigger } = setup()
+    fireEvent.click(trigger)
+    expect(screen.getByRole('menu').style.background).toBe('var(--bg-elevated, var(--surface))')
+  })
+
   it('keeps the menu on screen when the action bar wraps its trigger to the left', () => {
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 844)

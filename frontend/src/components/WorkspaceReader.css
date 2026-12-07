@@ -37,12 +37,12 @@
 .article-reader .article-reader-actions { display: flex; align-items: flex-start; flex-wrap: nowrap; gap: 6px; padding-top: 4px; position: relative; }
 .article-reader .article-reader-actions button { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 44px; padding: 0; border-radius: 8px; }
 .article-reader .article-reader-actions .ui-icon { margin: 0; }
-.article-reader .article-share-shortcuts { gap: 6px; }
 .article-reader .article-copy-public-link { position: static; }
 .article-reader .article-copy-public-link :is([role="status"], [role="alert"], input) { position: absolute; top: 100%; left: 0; max-width: 100%; background: var(--bg); padding: 6px; border: 1px solid var(--border); z-index: 1; }
 .article-reader .article-copy-public-link input { top: calc(100% + 40px); }
 .article-secondary-action { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 8px 12px; text-align: left; border: 0; border-radius: 4px; background: transparent; color: var(--fg); font-size: 14px; }
-.article-secondary-action:hover { background: var(--surface-hover); }
+.article-secondary-action:hover { background: var(--surface-hover); opacity: 1; }
+.article-secondary-action--danger { color: var(--danger-fg); }
 .article-reader .article-tag-controls { gap: 6px; }
 .article-reader .article-tag-controls > .article-note { flex: 1 0 100%; min-width: 0; margin-block: 4px; }
 .article-reader .article-note-add { margin: 0; border-color: transparent; }

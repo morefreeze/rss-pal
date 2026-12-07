@@ -102,7 +102,7 @@ export default function ArticleActionsMenu({ onDelete, actions = [] }: Props) {
             width: actions.length ? 180 : 140,
             overflowY: 'auto',
             overscrollBehavior: 'contain',
-            background: 'var(--bg-elevated, white)',
+            background: 'var(--bg-elevated, var(--surface))',
             border: '1px solid var(--border, #e5e5e5)',
             borderRadius: 6,
             boxShadow: '0 6px 20px rgba(0,0,0,0.12)',
@@ -111,7 +111,12 @@ export default function ArticleActionsMenu({ onDelete, actions = [] }: Props) {
           }}
         >
           {actions.map(action => <button key={action.label} type="button" role="menuitem"
-            className="article-secondary-action" onClick={() => { setOpen(false); action.onClick() }}>
+            className="article-secondary-action" onClick={() => {
+              setOpen(false)
+              // A dialog opened from this item must restore focus to a mounted control.
+              triggerRef.current?.focus({ preventScroll: true })
+              action.onClick()
+            }}>
             <UiIcon name={action.icon} /> {action.label}
           </button>)}
           <button
@@ -121,21 +126,7 @@ export default function ArticleActionsMenu({ onDelete, actions = [] }: Props) {
               setOpen(false)
               onDelete()
             }}
-            style={{
-              display: 'block',
-              width: '100%',
-              minHeight: 44,
-              textAlign: 'left',
-              padding: '8px 12px',
-              border: 'none',
-              background: 'transparent',
-              color: '#dc2626',
-              fontSize: 14,
-              cursor: 'pointer',
-              borderRadius: 4,
-            }}
-            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(220,38,38,0.08)')}
-            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+            className="article-secondary-action article-secondary-action--danger"
           >
             <UiIcon name="trash" /> 删除
           </button>

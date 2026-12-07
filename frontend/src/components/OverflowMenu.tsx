@@ -53,7 +53,7 @@ export default function OverflowMenu({ children, title = '更多' }: Props) {
             position: 'absolute',
             top: 'calc(100% + 6px)',
             right: 0,
-            background: 'var(--bg-elevated, var(--surface, white))',
+            background: 'var(--bg-elevated, var(--surface))',
             border: '1px solid var(--border, #e5e5e5)',
             borderRadius: 8,
             boxShadow: '0 6px 20px rgba(0,0,0,0.12)',
