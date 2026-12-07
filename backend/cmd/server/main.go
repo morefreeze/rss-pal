@@ -417,6 +417,7 @@ func main() {
 		apiGroup.POST("/articles/mark-read-range", articleHandler.MarkReadRange)
 		apiGroup.POST("/articles/undo-read", articleHandler.UndoMarkRead)
 		apiGroup.GET("/articles/:id", articleHandler.GetByID)
+		apiGroup.GET("/articles/:id/summaries", articleHandler.GetSummaries)
 		apiGroup.GET("/articles/:id/feed-suggestion", clipFeedHandler.Get)
 		apiGroup.GET("/articles/:id/capture-drafts", articleHandler.CaptureDrafts)
 		apiGroup.DELETE("/articles/:id/capture-drafts", articleHandler.DeleteCaptureDrafts)

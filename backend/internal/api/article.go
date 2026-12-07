@@ -270,6 +270,11 @@ func (h *ArticleHandler) GetByID(c *gin.Context) {
 		c.JSON(500, gin.H{"error": jobErr.Error()})
 		return
 	}
+	history, err := h.articleRepo.WithCtx(c).GetSummaryHistory(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "load summary history"})
+		return
+	}
 	userID := getUserID(c)
 
 	progress, _ := h.progressRepo.WithCtx(c).GetByArticleAndUser(id, userID)
@@ -279,6 +284,7 @@ func (h *ArticleHandler) GetByID(c *gin.Context) {
 	response := gin.H{
 		"article":          article,
 		"summary_job":      job,
+		"summary_history":  history,
 		"progress":         progress,
 		"signals":          signals,
 		"from_bookmarklet": feedType == "clip",
@@ -316,6 +322,25 @@ func (h *ArticleHandler) GetByID(c *gin.Context) {
 		return
 	}
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+}
+
+func (h *ArticleHandler) GetSummaries(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return
+	}
+	repo := h.articleRepo.WithCtx(c)
+	if _, _, err := repo.GetByIDWithFeedType(id, getUserID(c)); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "article not found"})
+		return
+	}
+	items, err := repo.GetSummaryHistory(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "load summary history"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
 // Hide POST /api/articles/:id/hide — soft-delete an article for the current user.

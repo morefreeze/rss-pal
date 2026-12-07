@@ -82,6 +82,7 @@ func newHTTPLeakFixture(t *testing.T) (*httpLeakFixture, func()) {
 	apiGroup.GET("/feeds/:id", feedHandler.GetByID)
 	apiGroup.DELETE("/feeds/:id", feedHandler.Delete)
 	apiGroup.GET("/articles/:id", articleHandler.GetByID)
+	apiGroup.GET("/articles/:id/summaries", articleHandler.GetSummaries)
 	apiGroup.POST("/articles/:id/hide", articleHandler.Hide)
 	f.router = r
 

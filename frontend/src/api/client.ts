@@ -479,7 +479,21 @@ export interface SummaryJob {
   lease_expires_at?: string
 }
 
+export interface ArticleSummaryHistoryItem {
+  id: number
+  article_id: number
+  template_id: number | null
+  template_key: string
+  template_name: string
+  version: number
+  summary_brief: string
+  summary_detailed: string
+  entry_point: string
+  created_at: string
+}
+
 export interface ArticleDetailResponse {
+  summary_history?: ArticleSummaryHistoryItem[]
   summary_job?: SummaryJob
   article: Article
   progress?: any
@@ -798,6 +812,9 @@ export const markAllRead = (filters?: {
 export const getArticle = (id: number) =>
   api.get<ArticleDetailResponse>(`/articles/${id}`).then(res => res.data)
 
+export const getArticleSummaryHistory = (articleId: number) =>
+  api.get<{ items: ArticleSummaryHistoryItem[] }>(`/articles/${articleId}/summaries`).then(res => res.data)
+
 export const getRecommended = (limit?: number) =>
   api.get<Article[]>('/articles/recommended', { params: { limit } }).then(res => res.data)
 
@@ -976,8 +993,11 @@ export const setDefaultTemplate = (templateId: number) =>
 export const listArticleShares = (articleId: number) =>
   api.get<ArticleShareListItem[]>(`/articles/${articleId}/shares`).then(r => r.data)
 
-export const createArticleShare = (articleId: number, expiresAt: string | null) =>
-  api.post<ArticleShareListItem>(`/articles/${articleId}/shares`, { expires_at: expiresAt }).then(r => r.data)
+export const createArticleShare = (articleId: number, expiresAt: string | null, summaryHistoryId?: number) =>
+  api.post<ArticleShareListItem>(`/articles/${articleId}/shares`, {
+    expires_at: expiresAt,
+    ...(summaryHistoryId === undefined ? {} : { summary_history_id: summaryHistoryId }),
+  }).then(r => r.data)
 
 export const revokeArticleShare = (articleId: number, shareId: string) =>
   api.delete<ArticleShareListItem>(`/articles/${articleId}/shares/${shareId}`).then(r => r.data)

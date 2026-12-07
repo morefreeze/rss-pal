@@ -502,7 +502,7 @@ func (h *ShareHandler) Create(c *gin.Context) {
 	}
 
 	now := h.now()
-	expiresAt, ok := parseShareExpiry(c, now)
+	expiresAt, summaryHistoryID, ok := parseShareCreateRequest(c, now)
 	if !ok {
 		return
 	}
@@ -518,6 +518,19 @@ func (h *ShareHandler) Create(c *gin.Context) {
 	}
 
 	snapshot := repository.SnapshotFromArticle(article, now)
+	if summaryHistoryID != nil {
+		history, err := h.articles.WithCtx(c).GetSummaryHistoryByID(articleID, *summaryHistoryID)
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "summary history not found"})
+			return
+		}
+		if err != nil {
+			shareInternalError(c, "read summary history", err)
+			return
+		}
+		snapshot.SummaryBrief = history.SummaryBrief
+		snapshot.SummaryDetailed = history.SummaryDetailed
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		publicID, err := h.newPublicID()
 		if err != nil {
@@ -636,42 +649,48 @@ func parseShareArticleID(c *gin.Context) (int, bool) {
 	return id, true
 }
 
-func parseShareExpiry(c *gin.Context, now time.Time) (*time.Time, bool) {
+func parseShareCreateRequest(c *gin.Context, now time.Time) (*time.Time, *int, bool) {
 	var request struct {
-		ExpiresAt json.RawMessage `json:"expires_at"`
+		ExpiresAt        json.RawMessage `json:"expires_at"`
+		SummaryHistoryID *int            `json:"summary_history_id"`
 	}
 	decoder := json.NewDecoder(c.Request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
-		return nil, false
+		return nil, nil, false
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
-		return nil, false
+		return nil, nil, false
+	}
+
+	if request.SummaryHistoryID != nil && *request.SummaryHistoryID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "summary_history_id must be a positive integer"})
+		return nil, nil, false
 	}
 
 	raw := bytes.TrimSpace(request.ExpiresAt)
 	if len(raw) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "expires_at is required"})
-		return nil, false
+		return nil, nil, false
 	}
 	if bytes.Equal(raw, []byte("null")) {
-		return nil, true
+		return nil, request.SummaryHistoryID, true
 	}
 
 	var value string
 	if err := json.Unmarshal(raw, &value); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "expires_at must be null or a future RFC3339 timestamp"})
-		return nil, false
+		return nil, nil, false
 	}
 	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil || !parsed.After(now) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "expires_at must be null or a future RFC3339 timestamp"})
-		return nil, false
+		return nil, nil, false
 	}
 	parsed = parsed.UTC()
-	return &parsed, true
+	return &parsed, request.SummaryHistoryID, true
 }
 
 func validSharePublicID(id string) bool {
