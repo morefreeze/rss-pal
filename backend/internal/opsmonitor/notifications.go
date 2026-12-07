@@ -18,6 +18,7 @@ import (
 	"net/smtp"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -162,7 +163,10 @@ func (s *SMTPChannel) Send(ctx context.Context, n Notice) error {
 	if err := w.Close(); err != nil {
 		return errors.New("SMTP delivery failed")
 	}
-	return c.Quit()
+	if err := c.Quit(); err != nil {
+		return errors.New("SMTP QUIT failed")
+	}
+	return nil
 }
 
 // Configuration errors disable only the affected channel, never service startup.
@@ -214,10 +218,11 @@ type deliveryState struct {
 	recoveryLast time.Time
 }
 type Dispatcher struct {
-	mu       sync.Mutex
-	Channels map[string]AlertChannel
-	Cooldown time.Duration
-	states   map[string]map[string]deliveryState
+	mu              sync.Mutex
+	Channels        map[string]AlertChannel
+	Cooldown        time.Duration
+	DeliveryTimeout time.Duration
+	states          map[string]map[string]deliveryState
 }
 
 func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Alert, now time.Time) []error {
@@ -234,53 +239,85 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 	for _, a := range alerts {
 		current[a.Code] = a
 	}
-	var errs []error
+	// Each channel owns its state map and runs independently. Every notice gets
+	// a fresh timeout, so neither collection nor a previous send consumes it.
+	results := make(chan []error, len(d.Channels))
 	for name, ch := range d.Channels {
 		key := process + ":" + name
 		if d.states[key] == nil {
 			d.states[key] = map[string]deliveryState{}
 		}
-		states := d.states[key]
-		for code, a := range current {
-			st := states[code]
-			if !st.last.IsZero() && now.Sub(st.last) < cooldown {
+		go func(name string, ch AlertChannel, states map[string]deliveryState) {
+			var errs []error
+			defer func() { results <- errs }()
+			codes := make([]string, 0, len(current))
+			for code := range current {
+				codes = append(codes, code)
+			}
+			sort.Strings(codes)
+			for _, code := range codes {
+				a := current[code]
+				st := states[code]
+				if !st.last.IsZero() && now.Sub(st.last) < cooldown {
+					st.alert = a
+					states[code] = st
+					continue
+				}
+				if ctx.Err() != nil {
+					errs = append(errs, ctx.Err())
+					return
+				}
+				err := d.send(ctx, ch, Notice{process, a, false, now})
+				if err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				} else {
+					st.delivered = true
+					st.last = now
+				}
 				st.alert = a
 				states[code] = st
-				continue
 			}
-			err := ch.Send(ctx, Notice{process, a, false, now})
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", name, err))
-			} else {
-				st.delivered = true
-			}
-			st.alert = a
-			st.last = now
-			states[code] = st
-		}
-		for code, st := range states {
-			if _, ok := current[code]; ok {
-				continue
-			}
-			// Never send a recovery for an alert the receiver did not get.
-			if !st.delivered {
-				states[code] = st
-				continue
-			}
-			if st.recoveryLast.IsZero() || now.Sub(st.recoveryLast) >= cooldown {
-				a := st.alert
-				a.Message = "已恢复：" + a.Message
-				st.recoveryLast = now
-				if err := ch.Send(ctx, Notice{process, a, true, now}); err != nil {
-					errs = append(errs, fmt.Errorf("%s: %w", name, err))
-					st.last = now
+			for code, st := range states {
+				if _, ok := current[code]; ok {
+					continue
+				}
+				// Never send a recovery for an alert the receiver did not get.
+				if !st.delivered {
 					states[code] = st
-				} else {
-					st.delivered = false
-					states[code] = st
+					continue
+				}
+				if st.recoveryLast.IsZero() || now.Sub(st.recoveryLast) >= cooldown {
+					a := st.alert
+					a.Message = "已恢复：" + a.Message
+					if ctx.Err() != nil {
+						errs = append(errs, ctx.Err())
+						return
+					}
+					if err := d.send(ctx, ch, Notice{process, a, true, now}); err != nil {
+						errs = append(errs, fmt.Errorf("%s: %w", name, err))
+						states[code] = st
+					} else {
+						st.recoveryLast = now
+						st.delivered = false
+						states[code] = st
+					}
 				}
 			}
-		}
+		}(name, ch, d.states[key])
+	}
+	var errs []error
+	for range d.Channels {
+		errs = append(errs, (<-results)...)
 	}
 	return errs
+}
+
+func (d *Dispatcher) send(ctx context.Context, ch AlertChannel, n Notice) error {
+	timeout := d.DeliveryTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return ch.Send(sendCtx, n)
 }

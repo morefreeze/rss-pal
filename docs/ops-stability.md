@@ -30,8 +30,12 @@ Default alerts: recent AI failure ratio >=20% with at least five completed tasks
 terminal failures >=1; pool InUse/MaxOpen >=90%; disk free <=10%; cgroup usage
 >=90%. Missing disk/AI observations and failed monitoring snapshots also alert.
 Existing captcha, quota, cost and exploration alerts use the same delivery loop.
-Collection failures retain previous incident state to avoid false recoveries.
-No new database migration is required.
+Collection failures retain previous incident state to avoid false recoveries,
+including unavailable disk/cgroup observations on both API and worker. A valid
+healthy observation is required to recover a prior disk or memory incident.
+Migration `083_ops_alert_indexes.sql` adds concurrent time-window and terminal
+partial indexes. Recent outcomes use time-filtered queries; all-age terminal
+backlog queries read only terminal candidates, not all successful history.
 
 ## Delivery configuration
 
@@ -56,9 +60,14 @@ verified. Feishu signs the empty message with HMAC-SHA256 using
 `timestamp + "\n" + secret` as key; both HTTP and bot response codes are checked.
 SMTP messages use UTF-8 MIME and base64 content, with bounded network deadlines.
 
-Cooldown is per process, channel and alert code; failed sends are throttled too.
+Cooldown is per process, channel and alert code, and starts only on successful
+delivery. Failed/unattempted notifications retry on the next sampling cycle
+without consuming the successful-delivery cooldown. Channels send concurrently;
+each notice has an independent 15-second deadline (Feishu also caps HTTP at 10s),
+separate from the collection context and from preceding sends in that channel.
 Recoveries are sent only for incidents successfully delivered to that channel.
-Cooldown also covers repeated recovery attempts and flapping incidents. State is
+Successful recoveries and flapping incidents respect cooldown; failed recoveries
+retry on the next cycle. State is
 in memory: process restarts reset it; multiple API replicas would each notify.
 This matches the current single API / single worker deployment. Shared AI and
 business alerts are sent only by the API; the worker sends its local resource

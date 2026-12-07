@@ -83,11 +83,11 @@ func TestDispatcherCooldownRecoveryAndChannelIsolation(t *testing.T) {
 		go func() { defer wg.Done(); d.Dispatch(context.Background(), "api", alerts, now.Add(time.Minute)) }()
 	}
 	wg.Wait()
-	if len(good.notices) != 1 || len(bad.notices) != 1 {
+	if len(good.notices) != 1 || len(bad.notices) != 11 {
 		t.Fatal("cooldown or race")
 	}
 	d.Dispatch(context.Background(), "api", nil, now.Add(2*time.Minute))
-	if len(good.notices) != 2 || !good.notices[1].Recovered || len(bad.notices) != 1 {
+	if len(good.notices) != 2 || !good.notices[1].Recovered || len(bad.notices) != 11 {
 		t.Fatal("recovery delivery")
 	}
 	d.Dispatch(context.Background(), "api", alerts, now.Add(3*time.Minute))
@@ -96,8 +96,88 @@ func TestDispatcherCooldownRecoveryAndChannelIsolation(t *testing.T) {
 		t.Fatal("flapping bypassed cooldown")
 	}
 	d.Dispatch(context.Background(), "api", alerts, now.Add(time.Hour))
-	if len(good.notices) != 3 || len(bad.notices) != 2 {
+	if len(good.notices) != 3 || len(bad.notices) != 13 {
 		t.Fatal("no repeat after cooldown")
+	}
+}
+
+func TestSlowSMTPDoesNotExhaustFeishuOrLaterNoticeBudgets(t *testing.T) {
+	// Real TCP SMTP accepts but never sends its greeting; each attempt must
+	// time out independently. Feishu is a healthy local HTTP endpoint.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan struct{}, 8)
+	smtpDone := make(chan struct{})
+	go func() {
+		defer close(smtpDone)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- struct{}{}
+			conn.SetDeadline(time.Now().Add(3 * time.Second))
+			_, _ = io.Copy(io.Discard, conn)
+			conn.Close()
+		}
+	}()
+	defer func() { listener.Close(); <-smtpDone }()
+	webhooks := make(chan struct{}, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		webhooks <- struct{}{}
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer server.Close()
+	host, port, _ := net.SplitHostPort(listener.Addr().String())
+	d := Dispatcher{Channels: map[string]AlertChannel{
+		"smtp":   &SMTPChannel{Host: host, Port: port, Mode: "starttls"},
+		"feishu": &FeishuChannel{URL: server.URL},
+	}, Cooldown: 30 * time.Minute, DeliveryTimeout: 250 * time.Millisecond}
+	alerts := []Alert{{Code: "disk_free"}, {Code: "memory_usage"}}
+	now := time.Now()
+	done := make(chan []error, 1)
+	go func() { done <- d.Dispatch(context.Background(), "api", alerts, now) }()
+	for range 2 {
+		select {
+		case <-webhooks:
+		case <-done:
+			t.Fatal("slow channel finished before healthy delivery")
+		case <-time.After(2 * time.Second):
+			t.Fatal("healthy channel starved")
+		}
+	}
+	if errs := <-done; len(errs) != 2 {
+		t.Fatalf("SMTP failures: %v", errs)
+	}
+	if len(accepted) != 2 {
+		t.Fatalf("later SMTP notice inherited exhausted budget: %d attempts", len(accepted))
+	}
+	if errs := d.Dispatch(context.Background(), "api", alerts, now.Add(time.Minute)); len(errs) != 2 {
+		t.Fatalf("failed channel not retried: %v", errs)
+	}
+	if len(accepted) != 4 || len(webhooks) != 0 {
+		t.Fatal("healthy cooldown or failed retry incorrect", len(accepted), len(webhooks))
+	}
+}
+
+func TestCanceledDispatchDoesNotConsumeCooldown(t *testing.T) {
+	ch := &recordingChannel{}
+	d := Dispatcher{Channels: map[string]AlertChannel{"test": ch}, Cooldown: time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	now := time.Now()
+	alerts := []Alert{{Code: "disk_free"}, {Code: "memory_usage"}}
+	d.Dispatch(ctx, "api", alerts, now)
+	if len(ch.notices) != 0 {
+		t.Fatal("canceled dispatch attempted delivery")
+	}
+	d.Dispatch(context.Background(), "api", alerts, now.Add(time.Minute))
+	if len(ch.notices) != 2 {
+		t.Fatal("unattempted notices were suppressed")
 	}
 }
 

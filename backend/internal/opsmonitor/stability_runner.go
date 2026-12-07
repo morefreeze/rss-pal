@@ -34,6 +34,20 @@ func (s *Service) stability(ctx context.Context) Stability {
 
 func (s *Service) WithAppDB(db *sql.DB) *Service { s.appDB = db; return s }
 
+// Missing measurements cannot prove recovery. Apply this to both API and
+// worker samples, carrying incidents until a valid observation replaces them.
+func retainUnknownIncidents(m Stability, alerts, previous []Alert) []Alert {
+	for _, a := range previous {
+		unknown := (a.Code == "disk_free" && m.DiskFreeRatio == nil) ||
+			(a.Code == "memory_usage" && (m.CgroupBytes == nil || m.CgroupLimit == nil || *m.CgroupLimit == 0)) ||
+			(m.AIStatus == "unavailable" && (strings.HasPrefix(a.Code, "ai_failure_") || strings.HasPrefix(a.Code, "ai_terminal_")))
+		if unknown {
+			alerts = append(alerts, a)
+		}
+	}
+	return alerts
+}
+
 // One loop per process: API owns shared task/operational alerts; worker owns
 // only its local pool, disk and memory. Snapshot GET requests never send mail.
 // JSON logs retain samples using the deployment's rotating container logs.
@@ -73,23 +87,27 @@ func StartStabilityMonitor(process string, db *sql.DB, service *Service) func() 
 				} else {
 					m = r.Stability
 					alerts = r.Alerts
-					if m.AIStatus == "unavailable" {
-						for _, a := range previous {
-							if strings.HasPrefix(a.Code, "ai_failure_") || strings.HasPrefix(a.Code, "ai_terminal_") {
-								alerts = append(alerts, a)
-							}
-						}
-					}
-					previous = alerts
 				}
 			}
+			alerts = retainUnknownIncidents(m, alerts, previous)
+			// Normalize the retained set: repeated missing samples must not grow
+			// duplicate incidents unboundedly.
+			byCode := map[string]Alert{}
+			for _, a := range alerts {
+				byCode[a.Code] = a
+			}
+			alerts = make([]Alert, 0, len(byCode))
+			for _, a := range byCode {
+				alerts = append(alerts, a)
+			}
+			previous = alerts
 			if body, err := json.Marshal(m); err == nil {
 				log.Printf("ops_stability %s", body)
 			}
-			for _, err := range d.Dispatch(sampleCtx, process, alerts, time.Now()) {
+			stop()
+			for _, err := range d.Dispatch(ctx, process, alerts, time.Now()) {
 				log.Printf("ops alert delivery: %v", err)
 			}
-			stop()
 			select {
 			case <-ctx.Done():
 				return

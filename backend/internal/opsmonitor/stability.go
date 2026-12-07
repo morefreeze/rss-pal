@@ -76,15 +76,27 @@ func readCgroup(read func(string) ([]byte, error)) (*uint64, *uint64) {
 // These are latest task outcomes in the last hour, not an attempt-event ledger.
 // Exclude unexpired leases and the classification five-minute execution grace.
 // Terminal counts are current backlog across all ages, including expired leases.
+// Recent outcomes and all-age terminal candidates use separate indexable
+// predicates. Keep these queries aligned with 083_ops_alert_indexes.sql.
+var aiHealthQueries = []struct{ task, recent, terminal string }{
+	{"summary", `SELECT count(*) FILTER(WHERE state IN ('done','failed') OR (state='running' AND lease_expires_at <= $2)),
+ count(*) FILTER(WHERE state='failed' OR (state='running' AND lease_expires_at <= $2))
+ FROM article_summary_jobs WHERE updated_at >= $1 AND updated_at <= $2 AND (state='done' OR attempts > 0)`,
+		`SELECT count(*) FROM article_summary_jobs WHERE attempts >= 3 AND state IN ('failed','running') AND (state='failed' OR lease_expires_at <= $1)`},
+	{"classification", `SELECT count(*) FILTER(WHERE category IS NOT NULL OR classification_attempted_at <= $2::timestamptz - interval '5 minutes'),
+ count(*) FILTER(WHERE category IS NULL AND classification_attempted_at <= $2::timestamptz - interval '5 minutes')
+ FROM articles WHERE classification_attempted_at >= $1 AND classification_attempted_at <= $2 AND classification_attempts > 0`,
+		`SELECT count(*) FROM articles WHERE classification_attempts >= 3 AND category IS NULL AND classification_attempted_at <= $1::timestamptz - interval '5 minutes'`},
+}
+
 func collectAI(ctx context.Context, db *sql.DB, now time.Time) ([]AIHealth, error) {
-	queries := []struct{ task, query string }{
-		{"summary", `SELECT count(*) FILTER(WHERE updated_at >= $1 AND updated_at <= $2 AND (state IN ('done','failed') OR (state='running' AND lease_expires_at <= $2))), count(*) FILTER(WHERE updated_at >= $1 AND updated_at <= $2 AND (state='failed' OR (state='running' AND lease_expires_at <= $2))), count(*) FILTER(WHERE attempts >= 3 AND (state='failed' OR (state='running' AND lease_expires_at <= $2))) FROM article_summary_jobs WHERE state='done' OR attempts > 0`},
-		{"classification", `SELECT count(*) FILTER(WHERE classification_attempted_at >= $1 AND classification_attempted_at <= $2 AND classification_attempts > 0 AND (category IS NOT NULL OR classification_attempted_at <= $2 - interval '5 minutes')), count(*) FILTER(WHERE classification_attempted_at >= $1 AND classification_attempted_at <= $2 - interval '5 minutes' AND classification_attempts > 0 AND category IS NULL), count(*) FILTER(WHERE classification_attempts >= 3 AND category IS NULL AND classification_attempted_at <= $2 - interval '5 minutes') FROM articles`},
-	}
 	result := []AIHealth{}
-	for _, q := range queries {
+	for _, q := range aiHealthQueries {
 		m := AIHealth{Task: q.task}
-		if err := db.QueryRowContext(ctx, q.query, now.Add(-time.Hour), now).Scan(&m.Completed, &m.Failed, &m.TerminalFailed); err != nil {
+		if err := db.QueryRowContext(ctx, q.recent, now.Add(-time.Hour), now).Scan(&m.Completed, &m.Failed); err != nil {
+			return nil, err
+		}
+		if err := db.QueryRowContext(ctx, q.terminal, now).Scan(&m.TerminalFailed); err != nil {
 			return nil, err
 		}
 		if m.Completed > 0 {
