@@ -20,6 +20,7 @@ import (
 )
 
 type Fetcher struct {
+	shared           *sharedFetchCache
 	parser           *gofeed.Parser
 	client           *http.Client // trusted client used by workers and derived RSSHub routes
 	publicClient     *http.Client
@@ -32,6 +33,7 @@ const directFeedTimeout = 20 * time.Second
 
 func NewFetcher(rsshubBase string) *Fetcher {
 	return &Fetcher{
+		shared:           &sharedFetchCache{},
 		parser:           gofeed.NewParser(),
 		client:           newTrustedClient(),
 		directFeedClient: httpx.NewDirectBufferedGETClient(directFeedTimeout),

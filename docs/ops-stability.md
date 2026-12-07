@@ -1,0 +1,101 @@
+# Stability metrics, alerts and edge limits
+
+The API and worker sample once per minute and emit `ops_stability` JSON to their
+existing rotating container logs. The authenticated admin monitoring API and
+page show the API sample. Worker resource samples remain in worker logs. The
+public `status-monitor` continues its six availability probes; private resource
+and AI statistics are deliberately kept in the admin API and container logs.
+
+## Metric definitions
+
+- AI: the last hour's **latest persisted task outcomes**, not every provider
+  attempt. Summary uses `article_summary_jobs`; classification uses article
+  attempt timestamps and category. Live summary leases and the classification
+  five-minute execution grace are excluded. Terminal backlog includes all ages
+  with at least three attempts and no successful outcome. Successful retries
+  replace earlier failures. These gauges cannot reconstruct historical attempts;
+  persisted failed job state can include admission deferrals after prior attempts.
+- DB: each process's `sql.DBStats` Open/InUse/Idle/MaxOpen and cumulative
+  WaitCount/WaitDuration (seconds). API includes both its application and admin
+  pools. Counters reset when the process restarts.
+- Disk: `statfs` available blocks / total blocks on `OPS_MONITOR_DISK_PATH`
+  (defaults to `BACKUP_DIR`, or `.`; Compose explicitly uses `/backups`). This
+  monitors the bind-mounted backup/data filesystem, not an unrelated PostgreSQL
+  volume or every host mount. A missing path is unavailable, never healthy zero.
+- Memory: Go heap allocation and runtime reserved bytes, plus cgroup v2 or v1
+  usage/limit when a finite container limit is discoverable. Go runtime memory
+  is not process RSS. Unavailable/unlimited cgroups are reported as null.
+
+Default alerts: recent AI failure ratio >=20% with at least five completed tasks;
+terminal failures >=1; pool InUse/MaxOpen >=90%; disk free <=10%; cgroup usage
+>=90%. Missing disk/AI observations and failed monitoring snapshots also alert.
+Existing captcha, quota, cost and exploration alerts use the same delivery loop.
+Collection failures retain previous incident state to avoid false recoveries,
+including unavailable disk/cgroup observations on both API and worker. A valid
+healthy observation is required to recover a prior disk or memory incident.
+Migration `083_ops_alert_indexes.sql` adds concurrent time-window and terminal
+partial indexes. Recent outcomes use time-filtered queries; all-age terminal
+backlog queries read only terminal candidates, not all successful history.
+
+## Delivery configuration
+
+Configure these in `.env`; Compose passes them to API and worker:
+
+| Variable | Default / meaning |
+| --- | --- |
+| `OPS_MONITOR_DISK_PATH` | `/backups` in Compose; must exist in both containers |
+| `OPS_ALERT_COOLDOWN` | `30m`, minimum `1m` |
+| `OPS_ALERT_FEISHU_WEBHOOK_URL` | empty disables Feishu; HTTPS required |
+| `OPS_ALERT_FEISHU_SECRET` | optional custom-bot signing secret |
+| `OPS_ALERT_SMTP_HOST` | empty disables SMTP |
+| `OPS_ALERT_SMTP_PORT` | `587`; typically `465` for implicit TLS |
+| `OPS_ALERT_SMTP_USER` / `OPS_ALERT_SMTP_PASS` | optional SMTP authentication |
+| `OPS_ALERT_SMTP_FROM` | sender mailbox |
+| `OPS_ALERT_SMTP_TO` | comma-separated recipient mailboxes |
+| `OPS_ALERT_SMTP_TLS_MODE` | `starttls` or `tls`; no plaintext fallback |
+
+Unconfigured channels are no-op. An invalid channel is logged and disabled
+without affecting service startup or the other channel. TLS certificates are
+verified. Feishu signs the empty message with HMAC-SHA256 using
+`timestamp + "\n" + secret` as key; both HTTP and bot response codes are checked.
+SMTP messages use UTF-8 MIME and base64 content, with bounded network deadlines.
+
+Cooldown is per process, channel and alert code, and starts only on successful
+delivery. Failed/unattempted notifications retry on the next sampling cycle
+without consuming the successful-delivery cooldown. Channels send concurrently;
+each notice has an independent 15-second deadline (Feishu also caps HTTP at 10s),
+separate from the collection context and from preceding sends in that channel.
+Recoveries are sent only for incidents successfully delivered to that channel.
+Successful recoveries and flapping incidents respect cooldown; failed recoveries
+retry on the next cycle. State is
+in memory: process restarts reset it; multiple API replicas would each notify.
+This matches the current single API / single worker deployment. Shared AI and
+business alerts are sent only by the API; the worker sends its local resource
+alerts. This is not an independent off-host outage notifier: a stopped process
+cannot send its own failure notification.
+
+## Nginx tiers
+
+Both shipped frontend and Tencent edge configs define HTTP-context zones and
+inherit limits at server level, including exact and `^~` locations:
+
+- Browsing: 30 requests/s/IP, burst 120; 60 simultaneous requests/IP.
+- Search, preview/content fetch, summary/manual generation and capture:
+  2 requests/s/IP, burst 10; 8 simultaneous expensive requests/IP.
+- Authentication: 10 requests/minute/IP, burst 10, plus the browsing ceiling.
+- Excess returns JSON 429 and `Retry-After: 60`. ACME/bootstrap and redirect
+  configs define the same ceilings; Nginx rewrite-phase `return` redirects/404s
+  complete before its rate-limit phase and do not incur backend work.
+
+The external edge keys on the TCP peer and overwrites `X-Real-IP`. The container
+trusts only loopback and the private `172.16.0.0/12` Docker network for that
+header. Align this trusted range with deployment networking; never extend it to
+untrusted ingress. Tencent's frontend port must remain bound to loopback as in
+the established deployment. Public clients' X-Forwarded-For is not used as a
+rate-limit key. Both main and short-share hosts use the same per-IP buckets.
+
+Run `python3 scripts/tests/nginx_rate_limits_test.py` for syntax validation of
+all three shipped configs and a real Nginx burst/IP-isolation check. It generates
+temporary TLS fixtures and uses a local stub upstream, then removes its Docker
+container/network. Go delivery tests use local HTTP/SMTP stubs only; production
+credentials and real notification delivery are not exercised.

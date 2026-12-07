@@ -11,12 +11,16 @@ import (
 )
 
 type Service struct {
-	db       *sql.DB
-	cfg      Config
-	policies taskbudget.Policies
+	db        *sql.DB
+	cfg       Config
+	policies  taskbudget.Policies
+	appDB     *sql.DB
+	resources func(string, string, map[string]*sql.DB) Stability
 }
 
-func NewService(db *sql.DB, c Config, p taskbudget.Policies) *Service { return &Service{db, c, p} }
+func NewService(db *sql.DB, c Config, p taskbudget.Policies) *Service {
+	return &Service{db: db, cfg: c, policies: p}
+}
 func ValidWindow(hours int) bool {
 	switch hours {
 	case 1, 3, 6, 24, 168:
@@ -154,6 +158,8 @@ func (s *Service) Snapshot(parent context.Context, hours int, before int64, limi
 	if limits >= s.cfg.LimitThreshold {
 		r.Alerts = append(r.Alerts, Alert{"limit_denied", "warning", "最近15分钟限流达到阈值", float64(limits), float64(s.cfg.LimitThreshold)})
 	}
+	r.Stability = s.stability(ctx)
+	r.Alerts = append(r.Alerts, stabilityAlerts(r.Stability)...)
 	return r, nil
 }
 func (s *Service) queues(ctx context.Context, r *Response) error {
@@ -177,7 +183,7 @@ func (s *Service) queues(ctx context.Context, r *Response) error {
 		return err
 	}
 
-	q := Queue{Name: "summary", Status: "partial", SnapshotAt: r.GeneratedAt, Note: "可执行摘要：活跃订阅、无摘要、正文超过100字符、音视频转录已处理或重试期限已到。无持久化执行/失败状态，数量不可用；等待时间按 fetched_at。"}
+	q := Queue{Name: "summary", Status: "partial", SnapshotAt: r.GeneratedAt, Note: "摘要候选按活跃订阅、正文和转录条件估算，未扣除退避或重试耗尽任务，不代表实际可执行队列；等待时间按 fetched_at，失败与耗尽统计见核心稳定性。"}
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*),COALESCE(greatest(0,extract(epoch from ($1::timestamptz-min(a.fetched_at)))),0) FROM articles a JOIN feeds f ON f.id=a.feed_id WHERE f.status='active' AND f.is_active AND (a.summary_brief IS NULL OR a.summary_brief='') AND length(a.content)>100 AND NOT(a.media_type IS NOT NULL AND (a.media_type LIKE 'video/%' OR a.media_type LIKE 'audio/%') AND a.transcript_fetched_at IS NULL AND (a.transcript_retry_started_at IS NULL OR a.transcript_retry_started_at + interval '72 hours' > statement_timestamp()))`, r.GeneratedAt).Scan(&q.Waiting, &q.OldestWaitSeconds); err != nil {
 		return err
 	}
