@@ -993,8 +993,11 @@ export const setDefaultTemplate = (templateId: number) =>
 export const listArticleShares = (articleId: number) =>
   api.get<ArticleShareListItem[]>(`/articles/${articleId}/shares`).then(r => r.data)
 
-export const createArticleShare = (articleId: number, expiresAt: string | null) =>
-  api.post<ArticleShareListItem>(`/articles/${articleId}/shares`, { expires_at: expiresAt }).then(r => r.data)
+export const createArticleShare = (articleId: number, expiresAt: string | null, summaryHistoryId?: number) =>
+  api.post<ArticleShareListItem>(`/articles/${articleId}/shares`, {
+    expires_at: expiresAt,
+    ...(summaryHistoryId === undefined ? {} : { summary_history_id: summaryHistoryId }),
+  }).then(r => r.data)
 
 export const revokeArticleShare = (articleId: number, shareId: string) =>
   api.delete<ArticleShareListItem>(`/articles/${articleId}/shares/${shareId}`).then(r => r.data)

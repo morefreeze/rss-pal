@@ -270,14 +270,12 @@ function ArticlePageContent() {
   const [summaryJob, setSummaryJob] = useState<ArticleDetailResponse['summary_job']>(initialDetail?.summary_job)
   const [summaryHistory, setSummaryHistory] = useState<ArticleSummaryHistoryItem[]>(initialDetail?.summary_history ?? [])
   const [summarySelection, setSummarySelection] = useState<{ articleId: number; id: number } | null>(null)
-  // The latest version continues to use the article fields; historical selection
-  // is local to this reader and never changes the article or its cached detail.
-  const selectedHistory = summarySelection?.articleId === articleID
+  // Keep rendering and sharing bound to the same immutable history snapshot.
+  const selectedHistory = (summarySelection?.articleId === articleID
     ? summaryHistory.find(item => item.id === summarySelection.id && item.article_id === articleID)
-    : undefined
-  const olderSummary = selectedHistory && selectedHistory.id !== summaryHistory[0]?.id ? selectedHistory : undefined
-  const displayedSummary = olderSummary ?? article
-  const selectedSummaryId = selectedHistory?.id ?? summaryHistory[0]?.id
+    : undefined) ?? summaryHistory.find(item => item.article_id === articleID)
+  const displayedSummary = selectedHistory ?? article
+  const selectedSummaryId = selectedHistory?.id
   const [summaryError, setSummaryError] = useState('')
   const [summaryDisclosure, setSummaryDisclosure] = useState<{ articleId: number; open: boolean } | null>(null)
   const summaryMustOpen = !!searchQuery || (article?.id === articleID && (streamPhase !== 'idle' || summaryJob?.state === 'running' || !!summaryError || summaryJob?.state === 'failed'))
@@ -1744,6 +1742,7 @@ function ArticlePageContent() {
       <ShareDialog
         articleId={article.id}
         articleTitle={article.title}
+        summaryHistoryId={selectedSummaryId}
         summaryBrief={displayedSummary?.summary_brief}
         summaryDetailed={displayedSummary?.summary_detailed}
         content={article.content}

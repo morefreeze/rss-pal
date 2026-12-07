@@ -14,6 +14,7 @@ type ExpiryOption = '7d' | '30d' | 'custom' | 'permanent'
 export type ShareDialogProps = {
   articleId: number
   articleTitle: string
+  summaryHistoryId?: number
   summaryBrief?: string
   summaryDetailed?: string
   content?: string
@@ -67,6 +68,7 @@ function expiryValue(option: ExpiryOption, customExpiry: string): string | null 
 export function ShareDialog({
   articleId,
   articleTitle,
+  summaryHistoryId,
   summaryBrief,
   summaryDetailed,
   content,
@@ -241,7 +243,9 @@ export function ShareDialog({
     setError('')
     setCreating(true)
     const generation = generationRef.current
-    const request = createArticleShare(articleId, expiresAt)
+    const request = summaryHistoryId === undefined
+      ? createArticleShare(articleId, expiresAt)
+      : createArticleShare(articleId, expiresAt, summaryHistoryId)
     createRequestRef.current = request
     try {
       const created = await request

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ArticlePage from '../src/pages/ArticlePage'
@@ -228,6 +228,9 @@ describe('ArticlePage immediate loading', () => {
     apiMocks.batchFetchCandidates.mockReset().mockResolvedValue({ inserted: 2 })
     apiMocks.cancelLinkFetch.mockReset().mockResolvedValue(undefined)
     apiMocks.getArticleCaptureDrafts.mockResolvedValue({drafts:[], fetched_link_urls:[]})
+    apiMocks.listArticleShares.mockReset().mockResolvedValue([])
+    apiMocks.createArticleShare.mockReset()
+    apiMocks.revokeArticleShare.mockReset()
     apiMocks.fetchContent.mockReset().mockResolvedValue({ content: '' })
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
@@ -251,10 +254,10 @@ describe('ArticlePage immediate loading', () => {
     </MemoryRouter>)
   }
 
-  it('switches history locally and shares the selected version, with latest using article fields', async () => {
+  it('switches history locally and shares the selected version, including the latest snapshot', async () => {
     renderHistoryPage()
     expect(screen.getByRole('button', { name: '默认模板 V2' }).getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByText('Cached brief')).toBeTruthy()
+    expect(screen.getByText('History brief 2')).toBeTruthy()
     const fetchCount = apiMocks.getArticle.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
     expect(screen.getByText('History brief 1')).toBeTruthy()
@@ -264,21 +267,37 @@ describe('ArticlePage immediate loading', () => {
     expect(apiMocks.getArticle).toHaveBeenCalledTimes(fetchCount)
     expect(peekArticleDetail(42)?.article.summary_brief).toBe('Cached brief')
 
-    apiMocks.listArticleShares.mockResolvedValueOnce([{
+    apiMocks.createArticleShare.mockResolvedValueOnce({
       id: 'history-share', url: 'https://example.com/share/history', status: 'active', legacy: false,
       created_at: '2026-12-07T06:20:00Z', expires_at: null,
-    }])
+    })
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
-    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '分享', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '分享', exact: true }))
+    await waitFor(() => expect((screen.getByRole('button', { name: '创建新链接' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: '创建新链接' }))
+    await waitFor(() => expect(apiMocks.createArticleShare).toHaveBeenCalledWith(42, null, 421))
     fireEvent.click(await screen.findByRole('button', { name: '复制分享文案' }))
-    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalled())
-    expect(vi.mocked(navigator.clipboard.writeText).mock.calls[0][0]).toContain('History brief 1')
-    expect(vi.mocked(navigator.clipboard.writeText).mock.calls[0][0]).not.toContain('Cached brief')
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls.at(-1)![0]).toContain('History brief 1')
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls.at(-1)![0]).not.toContain('Cached brief')
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }))
     fireEvent.click(screen.getByRole('button', { name: '默认模板 V2' }))
-    expect(screen.getByText('Cached brief')).toBeTruthy()
+    expect(screen.getByText('History brief 2')).toBeTruthy()
     expect(screen.queryByText('History brief 1')).toBeNull()
+  })
+
+  it('keeps the latest history snapshot visible after current summaries are cleared', () => {
+    const data = detailWithHistory()
+    data.article.summary_brief = ''
+    data.article.summary_detailed = ''
+    renderHistoryPage(data)
+    expect(screen.getByText('History brief 2')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    expect(screen.getByText('History brief 1')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '默认模板 V2' }))
+    expect(screen.getByText('History brief 2')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '展开详细总结' }))
+    expect(screen.getByText('History detailed 2')).toBeTruthy()
   })
 
   it.each([0, 1])('hides the history strip with %s entries', count => {
@@ -286,7 +305,7 @@ describe('ArticlePage immediate loading', () => {
     data.summary_history = data.summary_history!.slice(0, count)
     renderHistoryPage(data)
     expect(screen.queryByRole('group', { name: '总结历史版本' })).toBeNull()
-    expect(screen.getByText('Cached brief')).toBeTruthy()
+    expect(screen.getByText(count ? 'History brief 2' : 'Cached brief')).toBeTruthy()
   })
 
   it('resets historical selection when navigating between articles', async () => {
@@ -296,7 +315,7 @@ describe('ArticlePage immediate loading', () => {
     fireEvent.click(screen.getByText('Next test article'))
     await waitFor(() => expect(apiMocks.getArticle).toHaveBeenCalledWith(43))
     expect(screen.getByRole('button', { name: '默认模板 V2' }).getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByText('Cached brief')).toBeTruthy()
+    expect(screen.getByText('History brief 2')).toBeTruthy()
   })
 
   it('shows live streaming content, then refreshes history and selects the newest version', async () => {
@@ -316,7 +335,7 @@ describe('ArticlePage immediate loading', () => {
     const next = detailWithHistory()
     next.article.summary_brief = 'Saved new brief'
     next.summary_job = { state: 'done' }
-    next.summary_history!.unshift({ ...next.summary_history![0], id: 423, version: 3 })
+    next.summary_history!.unshift({ ...next.summary_history![0], id: 423, version: 3, summary_brief: 'Saved new brief' })
     apiMocks.getArticle.mockResolvedValueOnce(next)
     await act(async () => {
       callbacks.onBriefDone?.('Live new brief')
@@ -338,7 +357,7 @@ describe('ArticlePage immediate loading', () => {
       const done = detailWithHistory()
       done.summary_job = { state: 'done' }
       done.article.summary_brief = 'Background new brief'
-      done.summary_history!.unshift({ ...done.summary_history![0], id: 423, version: 3 })
+      done.summary_history!.unshift({ ...done.summary_history![0], id: 423, version: 3, summary_brief: 'Background new brief' })
       apiMocks.getArticle.mockResolvedValue(done)
       await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
       expect(screen.getByText('Background new brief')).toBeTruthy()
