@@ -56,13 +56,16 @@ func TestDefaultSummaryReasoningEffort(t *testing.T) {
 						t.Fatal(err)
 					}
 					want := ""
-					if model != "test-model" && !strings.HasPrefix(mode, "custom") {
+					if model != "test-model" {
 						want = "low"
 					}
 					got, _ := req["reasoning_effort"].(string)
 					if got != want {
 						t.Errorf("reasoning_effort=%q want %q", got, want)
 					}
+				}
+				if s.defaultSummaryReasoning {
+					t.Fatal("summary setting mutated shared client")
 				}
 				// Selecting summary reasoning must not leak to a later general AI call.
 				before := len(bodies())
@@ -79,6 +82,19 @@ func TestDefaultSummaryReasoningEffort(t *testing.T) {
 				json.Unmarshal(bodies()[before], &req)
 				if _, ok := req["reasoning_effort"]; ok {
 					t.Fatal("summary setting mutated shared client")
+				}
+				if !stream {
+					before = len(bodies())
+					if _, err := s.callJSON(ctx, "general classification", 1500); err != nil {
+						t.Fatal(err)
+					}
+					var jsonReq map[string]any
+					if err := json.Unmarshal(bodies()[before], &jsonReq); err != nil {
+						t.Fatal(err)
+					}
+					if _, ok := jsonReq["reasoning_effort"]; ok {
+						t.Fatal("summary setting leaked to callJSON")
+					}
 				}
 			})
 		}

@@ -2,13 +2,92 @@ package ai
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 )
+
+// Keep error classification through errors.Is/As while making the printable
+// error safe for summary logs and client frames, even if a provider echoes auth.
+type redactedStreamError struct {
+	err     error
+	message string
+}
+
+func (e *redactedStreamError) Error() string { return e.message }
+func (e *redactedStreamError) Unwrap() error { return e.err }
+
+func (s *Summarizer) redactStreamError(err error) error {
+	if err == nil {
+		return nil
+	}
+	message := err.Error()
+	// The selected article client owns the actual routed credentials. Redact
+	// here, before its error is handed back to the shared service/API client.
+	for _, secret := range []string{s.baseURL, s.apiKey} {
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "[redacted]")
+		}
+	}
+	if message == err.Error() {
+		return err
+	}
+	return &redactedStreamError{err: err, message: message}
+}
+
+// Text and vision share the same retry boundary: only length before any
+// non-empty content delta is safe to repeat, and only once. Each attempt returns
+// after closing its body (and admission lease), before the next admission.
+func (s *Summarizer) doCallStream(ctx context.Context, req chatStreamRequest, onDelta func(string), errorPrefix string) (result string, err error) {
+	defer func() { err = s.redactStreamError(err) }()
+	emitted := false
+	trackDelta := func(delta string) {
+		if delta != "" {
+			emitted = true
+		}
+		onDelta(delta)
+	}
+	result, err = s.doCallStreamOnce(ctx, req, trackDelta, errorPrefix)
+	var incomplete *completionError
+	if emitted || !errors.As(err, &incomplete) || incomplete.reason != "length" || req.MaxTokens >= 16000 {
+		return result, err
+	}
+	req.MaxTokens = min(req.MaxTokens*2, 16000)
+	return s.doCallStreamOnce(ctx, req, trackDelta, errorPrefix)
+}
+
+func (s *Summarizer) doCallStreamOnce(ctx context.Context, req chatStreamRequest, onDelta func(string), errorPrefix string) (string, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", s.baseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+s.apiKey)
+	httpReq.Header.Set("Accept", "text/event-stream")
+	resp, err := s.doAdmitted(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("%s %d: %s", errorPrefix, resp.StatusCode, string(respBody))
+	}
+	result, err := readCompletionStream(resp.Body, onDelta)
+	if err == nil {
+		s.recordSummaryRequest(body)
+	}
+	return result, err
+}
 
 // completionError is terminal for the ordinary transport retry loop. Only a
 // token-limit finish is eligible for one separate request with more headroom.
