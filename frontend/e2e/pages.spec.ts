@@ -167,12 +167,14 @@ test('article save and share controls work without leaving the reader', async ({
     { method: 'DELETE', path: '/api/preferences/save', body: { article_id: 1 } },
   ])
 
-  await activate(page.getByRole('button', { name: '分享', exact: true }))
+  await activate(page.getByRole('button', { name: '更多操作', exact: true }))
+  await activate(page.getByRole('menuitem', { name: '分享', exact: true }))
   const dialog = page.getByRole('dialog')
   await expectOnScreen(dialog)
   await expect(dialog.getByText('正在加载分享链接…', { exact: true })).toBeHidden()
   await activate(dialog.getByRole('button', { name: '关闭', exact: true }))
   await expect(dialog).toBeHidden()
+  await expect(page.getByRole('button', { name: '更多操作', exact: true })).toBeFocused()
   await expectArticle(page)
 })
 

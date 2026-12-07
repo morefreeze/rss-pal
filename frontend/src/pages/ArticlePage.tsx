@@ -1492,19 +1492,19 @@ function ArticlePageContent() {
           >
             <UiIcon name="bookmark" />
           </button>
-          <div className="article-share-shortcuts">
           <button
+            type="button"
             className="secondary"
-            onClick={() => setShareDialogOpen(true)}
-            aria-label="分享" title="分享"
-            style={{ fontSize: 13 }}
+            onClick={progress?.is_completed ? handleMarkUnread : handleMarkRead}
+            aria-label={progress?.is_completed ? '标记未读' : '标记已读'}
+            title={progress?.is_completed ? '标记未读' : '标记已读'}
+            aria-pressed={!!progress?.is_completed}
           >
-            <UiIcon name="share" />
+            <UiIcon name={progress?.is_completed ? 'unread' : 'read'} />
           </button>
           <CopyPublicLinkButton key={article.id} articleId={article.id} compact />
-          </div>
           <ArticleActionsMenu onDelete={handleDelete} actions={[
-            { label: progress?.is_completed ? '标记未读' : '标记已读', icon: progress?.is_completed ? 'unread' : 'read', onClick: progress?.is_completed ? handleMarkUnread : handleMarkRead },
+            { label: '分享', icon: 'share', onClick: () => setShareDialogOpen(true) },
             { label: '阅读模式', icon: 'book', onClick: () => reader.setMode('reading') },
           ]} />
         </div>

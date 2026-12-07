@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ArticlePage from '../src/pages/ArticlePage'
@@ -162,20 +162,34 @@ describe('ArticlePage immediate loading', () => {
     expect(screen.queryByRole('button', { name: '展开详细总结' })).toBeNull()
   })
 
-  it('keeps secondary actions discoverable in More and applies mark read', async () => {
+  it('exposes read toggling and keeps sharing in More', async () => {
     localStorage.setItem('user', JSON.stringify({ id: 7 }))
     localStorage.setItem('token', 'token')
     apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
     putArticleDetail(detail(42))
     render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
-    for (const name of ['喜欢', '不喜欢', '保存', '分享', '复制链接', '更多操作']) {
+    for (const name of ['喜欢', '不喜欢', '保存', '标记已读', '复制链接', '更多操作']) {
       expect(screen.getByRole('button', { name, exact: true }).getAttribute('title')).toBeTruthy()
     }
-    expect(screen.queryByRole('button', { name: '标记已读' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '标记已读' }))
+    apiMocks.updateProgress.mockResolvedValueOnce({ article_id: 42, scroll_position: 1, is_completed: true })
+    const markRead = screen.getByRole('button', { name: '标记已读' })
+    expect(markRead.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(markRead)
     await waitFor(() => expect(apiMocks.updateProgress).toHaveBeenCalledWith(42, 1, true))
+    const markUnread = await screen.findByRole('button', { name: '标记未读' })
+    expect(markUnread.getAttribute('aria-pressed')).toBe('true')
+    expect(markUnread.title).toBe('标记未读')
+    fireEvent.click(markUnread)
+    await waitFor(() => expect(apiMocks.resetProgress).toHaveBeenCalledWith(42))
+    expect((await screen.findByRole('button', { name: '标记已读' })).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByRole('button', { name: '分享', exact: true })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual(['分享', '阅读模式', '删除'])
+    fireEvent.click(screen.getByRole('menuitem', { name: '分享', exact: true }))
+    const dialog = await screen.findByRole('dialog')
     expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭', exact: true }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '更多操作' }))
   })
 
   it.each([null, '', '0001-01-01T00:00:00Z', '0001-01-01T00:00:00+08:00', 'invalid date'])('hides unknown publication dates (%s)', published => {
@@ -666,16 +680,16 @@ describe('ArticlePage immediate loading', () => {
     expect(screen.queryByRole('link', { name: '打开原网页手动抓取' })).toBeNull()
   })
 
-  it('copies a public share directly beside Share without opening the dialog', async () => {
+  it('copies a public share directly beside the read control without opening the dialog', async () => {
     apiMocks.getArticle.mockImplementation(() => new Promise(() => {}))
     putArticleDetail(detail(42))
     const url = 'https://r.morefreeze.top/Aa0000000000'
     apiMocks.createArticleShare.mockResolvedValueOnce({id:'a',url,status:'active',legacy:false,expires_at:null})
     Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:vi.fn().mockResolvedValue(undefined)}})
     render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
-    const share = screen.getByRole('button', {name:'分享'})
+    const markRead = screen.getByRole('button', {name:'标记已读'})
     const copy = screen.getByRole('button', {name:'复制链接'})
-    expect(share.nextElementSibling?.contains(copy)).toBe(true)
+    expect(markRead.nextElementSibling?.contains(copy)).toBe(true)
     fireEvent.click(copy)
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(url))
     expect(apiMocks.createArticleShare).toHaveBeenCalledWith(42, null)

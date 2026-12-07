@@ -43,7 +43,8 @@ test('share dialog keeps its icon group compact beside link management actions',
     created_at: '2026-12-03T00:00:00Z', expires_at: null,
   }] }))
   await page.goto('/articles/1')
-  await page.getByRole('button', { name: '分享', exact: true }).click()
+  await page.getByRole('button', { name: '更多操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '分享', exact: true }).click()
   const dialog = page.getByRole('dialog')
   const toolbar = dialog.locator('.social-share-buttons')
   await expect(toolbar).toBeVisible()
