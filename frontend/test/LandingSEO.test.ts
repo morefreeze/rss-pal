@@ -33,7 +33,7 @@ it('ships crawl directives and a valid sitemap including the official packs', ()
 })
 
 it('serves crawler files as exact static routes only on the main nginx host', () => {
-  const [main, short] = read('nginx.conf').split(/\nserver \{/)
+  const [main, short] = read('nginx.conf').split(/^server \{/m).slice(1)
   for (const [path, type] of [['robots.txt', 'text/plain'], ['sitemap.xml', 'application/xml']]) {
     const block = main.slice(main.indexOf(`location = /${path} {`)).split('\n    }')[0]
     expect(block).toContain('types { }')
