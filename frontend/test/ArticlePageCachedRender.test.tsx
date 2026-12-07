@@ -10,7 +10,7 @@ import {
 } from '../src/api/articleDetailCache'
 import { ReaderActionContext } from '../src/reader/ReaderActionContext'
 import { saveDraftLinks } from '../src/utils/linkSetSelection'
-import type { Article, ArticleDetailResponse, ArticleListItem } from '../src/api/client'
+import type { Article, ArticleDetailResponse, ArticleListItem, ArticleShareListItem } from '../src/api/client'
 
 const apiMocks = vi.hoisted(() => ({
   getArticleCaptureDrafts: vi.fn(async (): Promise<{drafts: Array<{url:string;title:string;addedAt:number}>; fetched_link_urls: string[]}> => ({drafts:[], fetched_link_urls:[]})),
@@ -31,7 +31,7 @@ const apiMocks = vi.hoisted(() => ({
   recordReadingHistory: vi.fn(async () => undefined),
   resetProgress: vi.fn(async () => undefined),
   saveArticle: vi.fn(async () => undefined),
-  listArticleShares: vi.fn(async () => []),
+  listArticleShares: vi.fn(async (): Promise<ArticleShareListItem[]> => []),
   createArticleShare: vi.fn(),
   revokeArticleShare: vi.fn(),
   unhideArticle: vi.fn(async () => undefined),
@@ -231,6 +231,119 @@ describe('ArticlePage immediate loading', () => {
     apiMocks.fetchContent.mockReset().mockResolvedValue({ content: '' })
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     vi.stubGlobal('ResizeObserver', TestResizeObserver)
+  })
+
+  function detailWithHistory(id = 42): ArticleDetailResponse {
+    return { ...detail(id), summary_history: [2, 1].map(version => ({
+      id: id * 10 + version, article_id: id, template_id: null,
+      template_key: 'default', template_name: '默认模板', version,
+      summary_brief: `History brief ${version}`, summary_detailed: `History detailed ${version}`,
+      entry_point: 'manual', created_at: `2026-12-0${version}T06:20:00Z`,
+    })) }
+  }
+
+  function renderHistoryPage(data = detailWithHistory()) {
+    putArticleDetail(data)
+    apiMocks.getArticle.mockReturnValue(new Promise(() => {}))
+    return render(<MemoryRouter initialEntries={['/articles/42']}>
+      <Link to="/articles/43">Next test article</Link>
+      <Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes>
+    </MemoryRouter>)
+  }
+
+  it('switches history locally and shares the selected version, with latest using article fields', async () => {
+    renderHistoryPage()
+    expect(screen.getByRole('button', { name: '默认模板 V2' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('Cached brief')).toBeTruthy()
+    const fetchCount = apiMocks.getArticle.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    expect(screen.getByText('History brief 1')).toBeTruthy()
+    expect(screen.queryByText('Cached brief')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开详细总结' }))
+    expect(screen.getByText('History detailed 1')).toBeTruthy()
+    expect(apiMocks.getArticle).toHaveBeenCalledTimes(fetchCount)
+    expect(peekArticleDetail(42)?.article.summary_brief).toBe('Cached brief')
+
+    apiMocks.listArticleShares.mockResolvedValueOnce([{
+      id: 'history-share', url: 'https://example.com/share/history', status: 'active', legacy: false,
+      created_at: '2026-12-07T06:20:00Z', expires_at: null,
+    }])
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '分享', exact: true }))
+    fireEvent.click(await screen.findByRole('button', { name: '复制分享文案' }))
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalled())
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls[0][0]).toContain('History brief 1')
+    expect(vi.mocked(navigator.clipboard.writeText).mock.calls[0][0]).not.toContain('Cached brief')
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: '默认模板 V2' }))
+    expect(screen.getByText('Cached brief')).toBeTruthy()
+    expect(screen.queryByText('History brief 1')).toBeNull()
+  })
+
+  it.each([0, 1])('hides the history strip with %s entries', count => {
+    const data = detailWithHistory()
+    data.summary_history = data.summary_history!.slice(0, count)
+    renderHistoryPage(data)
+    expect(screen.queryByRole('group', { name: '总结历史版本' })).toBeNull()
+    expect(screen.getByText('Cached brief')).toBeTruthy()
+  })
+
+  it('resets historical selection when navigating between articles', async () => {
+    renderHistoryPage()
+    putArticleDetail(detailWithHistory(43))
+    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    fireEvent.click(screen.getByText('Next test article'))
+    await waitFor(() => expect(apiMocks.getArticle).toHaveBeenCalledWith(43))
+    expect(screen.getByRole('button', { name: '默认模板 V2' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('Cached brief')).toBeTruthy()
+  })
+
+  it('shows live streaming content, then refreshes history and selects the newest version', async () => {
+    renderHistoryPage()
+    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    const stream = deferred<void>()
+    let callbacks!: Parameters<typeof import('../src/api/client').generateSummaryStream>[2]
+    apiMocks.generateSummaryStream.mockImplementationOnce((_id, _template, handlers) => {
+      callbacks = handlers
+      return stream.promise
+    })
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    expect(screen.queryByRole('group', { name: '总结历史版本' })).toBeNull()
+    act(() => callbacks.onBriefDelta?.('Live new brief'))
+    expect(screen.getByText(/Live new brief/)).toBeTruthy()
+    expect(screen.queryByText('History brief 1')).toBeNull()
+    const next = detailWithHistory()
+    next.article.summary_brief = 'Saved new brief'
+    next.summary_job = { state: 'done' }
+    next.summary_history!.unshift({ ...next.summary_history![0], id: 423, version: 3 })
+    apiMocks.getArticle.mockResolvedValueOnce(next)
+    await act(async () => {
+      callbacks.onBriefDone?.('Live new brief')
+      callbacks.onDone?.()
+      stream.resolve()
+    })
+    expect(await screen.findByText('Saved new brief')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '默认模板 V3' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '默认模板 V1' }).getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('resets to newest history after a background summary completes', async () => {
+    vi.useFakeTimers()
+    try {
+      const running = detailWithHistory()
+      running.summary_job = { state: 'running' }
+      renderHistoryPage(running)
+      fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+      const done = detailWithHistory()
+      done.summary_job = { state: 'done' }
+      done.article.summary_brief = 'Background new brief'
+      done.summary_history!.unshift({ ...done.summary_history![0], id: 423, version: 3 })
+      apiMocks.getArticle.mockResolvedValue(done)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(screen.getByText('Background new brief')).toBeTruthy()
+      expect(screen.getByRole('button', { name: '默认模板 V3' }).getAttribute('aria-pressed')).toBe('true')
+    } finally { vi.useRealTimers() }
   })
 
   it('shows only the waiting state while a background summary is running', () => {

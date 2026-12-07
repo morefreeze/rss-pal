@@ -13,7 +13,7 @@ import {
   getTemplates, generateSummaryStream, exportMarkdown, expandLinkSetChild,
   hideArticle, unhideArticle, batchFetchCandidates, cancelLinkFetch,
   Article, ReadingProgress, SummaryTemplate,
-  type ArticleDetailResponse, type ArticleListItem,
+  type ArticleDetailResponse, type ArticleListItem, type ArticleSummaryHistoryItem,
 } from '../api/client'
 import {
   fetchArticleDetail,
@@ -35,6 +35,7 @@ import {
 import ReadingMeta from '../components/ReadingMeta'
 import MarkdownArticle, { findStandaloneVideoAnchorID } from '../components/MarkdownArticle'
 import SummaryMarkdown from '../components/SummaryMarkdown'
+import SummaryHistory from '../components/SummaryHistory'
 import TweetCard from '../components/TweetCard'
 import ReadingLayout from '../components/ReadingLayout'
 import BackToTopButton from '../components/BackToTopButton'
@@ -267,6 +268,16 @@ function ArticlePageContent() {
   const currentArticleIDRef = useRef(articleID)
   currentArticleIDRef.current = articleID
   const [summaryJob, setSummaryJob] = useState<ArticleDetailResponse['summary_job']>(initialDetail?.summary_job)
+  const [summaryHistory, setSummaryHistory] = useState<ArticleSummaryHistoryItem[]>(initialDetail?.summary_history ?? [])
+  const [summarySelection, setSummarySelection] = useState<{ articleId: number; id: number } | null>(null)
+  // The latest version continues to use the article fields; historical selection
+  // is local to this reader and never changes the article or its cached detail.
+  const selectedHistory = summarySelection?.articleId === articleID
+    ? summaryHistory.find(item => item.id === summarySelection.id && item.article_id === articleID)
+    : undefined
+  const olderSummary = selectedHistory && selectedHistory.id !== summaryHistory[0]?.id ? selectedHistory : undefined
+  const displayedSummary = olderSummary ?? article
+  const selectedSummaryId = selectedHistory?.id ?? summaryHistory[0]?.id
   const [summaryError, setSummaryError] = useState('')
   const [summaryDisclosure, setSummaryDisclosure] = useState<{ articleId: number; open: boolean } | null>(null)
   const summaryMustOpen = !!searchQuery || (article?.id === articleID && (streamPhase !== 'idle' || summaryJob?.state === 'running' || !!summaryError || summaryJob?.state === 'failed'))
@@ -519,6 +530,7 @@ function ArticlePageContent() {
 
   const applyDetailResponse = useCallback((data: ArticleDetailResponse, applyLinks = true) => {
     setArticle(data.article)
+    setSummaryHistory(data.summary_history ?? [])
     setSummaryJob(data.summary_job)
     setProgress(data.progress ?? null)
     // Clamp historical rows written before progress was bounded to 0..1.
@@ -587,6 +599,7 @@ function ArticlePageContent() {
   // Otherwise the list's window offset can become a new article's progress.
   useLayoutEffect(() => {
     setSummaryDisclosure(null)
+    setSummarySelection(null)
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }, [id])
 
@@ -599,6 +612,7 @@ function ArticlePageContent() {
     setStreamingBrief('')
     setStreamingDetailed('')
     setSummaryJob(undefined)
+    setSummaryHistory([])
     setSummaryError('')
     void loadArticle()
 
@@ -712,6 +726,8 @@ function ArticlePageContent() {
           const linkRevision = linkFetchScope.revision
           const data = await fetchDetailForPage(article.id)
           if (cancelled) return
+          setSummaryHistory(data.summary_history ?? [])
+          setSummaryJob(data.summary_job)
           if (data.article.processing_state === 'ready' || data.article.processing_state === 'failed') {
             setArticle(data.article)
             if (linkFetchScope.revision === linkRevision) syncLinkFetches(data)
@@ -940,7 +956,7 @@ function ArticlePageContent() {
   // total scrollable height. This only drives the bulb marker; it does not
   // participate in reading-progress persistence or current-progress display.
   useEffect(() => {
-    const hasSummary = !!(article?.summary_brief || article?.summary_detailed)
+    const hasSummary = !!(displayedSummary?.summary_brief || displayedSummary?.summary_detailed)
     if (!hasSummary || streamPhase !== 'idle') {
       setAiMarkerPos(null)
       return
@@ -965,7 +981,7 @@ function ArticlePageContent() {
       clearTimeout(t2)
       window.removeEventListener('resize', recompute)
     }
-  }, [article?.id, article?.summary_brief, article?.summary_detailed, article?.content, streamPhase, summaryOpen])
+  }, [article?.id, displayedSummary?.summary_brief, displayedSummary?.summary_detailed, article?.content, streamPhase, summaryOpen, detailedOpen])
 
   useEffect(() => {
     const onVisibility = () => { if (document.hidden) flushProgress() }
@@ -1005,6 +1021,10 @@ function ArticlePageContent() {
           invalidateArticleDetail(requestedID)
           setArticle(a => a?.id === requestedID ? { ...a, summary_brief: finalBrief, summary_detailed: finalDetailed } : a)
           setSummaryJob({ state: 'done' })
+          setSummarySelection(null)
+          // Until the refreshed history arrives, the previous first row is no
+          // longer the latest summary and must not label the new stream result.
+          setSummaryHistory([])
         },
         onError: msg => {
           if (!isCurrent()) return
@@ -1022,6 +1042,8 @@ function ArticlePageContent() {
         void fetchDetailForPage(requestedID).then(data => {
           if (currentArticleIDRef.current !== requestedID || ctrl.signal.aborted || summaryGenerationRef.current !== generation) return
           setSummaryJob(data.summary_job)
+          setSummaryHistory(data.summary_history ?? [])
+          if (data.summary_job?.state === 'done') setSummarySelection(null)
           if (data.summary_job?.state === 'done') setSummaryError('')
           setArticle(a => a?.id === requestedID ? { ...a, summary_brief: data.article.summary_brief, summary_detailed: data.article.summary_detailed } : a)
         }).catch(() => {})
@@ -1043,6 +1065,8 @@ function ArticlePageContent() {
         const data = await fetchDetailForPage(articleID)
         if (canceled || currentArticleIDRef.current !== articleID || summaryGenerationRef.current !== generation) return
         setSummaryJob(data.summary_job)
+        setSummaryHistory(data.summary_history ?? [])
+        if (data.summary_job?.state === 'done') setSummarySelection(null)
         if (data.summary_job?.state === 'done') setSummaryError('')
         setArticle(a => a?.id === articleID ? { ...a, summary_brief: data.article.summary_brief, summary_detailed: data.article.summary_detailed } : a)
       } catch { /* retain running state and retry on the next poll */ } finally { inFlight = false }
@@ -1226,7 +1250,7 @@ function ArticlePageContent() {
   const handleShareXiaohongshu = () => {
     if (!article) return
     const feedTitle = article.source?.title || article.feed_title || ''
-    const text = `📖 ${article.title}\n\n${article.summary_brief || ''}\n\n🔗 ${article.url}\n#RSS阅读 #${feedTitle}`
+    const text = `📖 ${article.title}\n\n${displayedSummary?.summary_brief || ''}\n\n🔗 ${article.url}\n#RSS阅读 #${feedTitle}`
     navigator.clipboard.writeText(text).then(() => {
       toast.success('已复制到剪贴板，去小红书粘贴发布吧！')
     }).catch(() => {
@@ -1613,6 +1637,12 @@ function ArticlePageContent() {
           </div>
         </div>
 
+        {summaryHistory.length >= 2 && streamPhase === 'idle' && <SummaryHistory
+          items={summaryHistory}
+          selectedId={selectedSummaryId}
+          onSelect={historyId => setSummarySelection({ articleId: articleID, id: historyId })}
+        />}
+
         <div id={`article-summary-${articleID}`} hidden={!summaryOpen}>
         {summaryOpen && <>
         {streamPhase === 'idle' && summaryJob?.state === 'running' && <p role="status" className="text-muted text-sm">总结正在生成，完成后会自动更新。</p>}
@@ -1632,18 +1662,18 @@ function ArticlePageContent() {
               <div className="text-muted text-sm" style={{ padding: '8px 0' }}>正在生成总结...</div>
             )}
           </div>
-        ) : (article.summary_brief || article.summary_detailed) ? (
+        ) : (displayedSummary?.summary_brief || displayedSummary?.summary_detailed) ? (
           <div className="markdown-body">
-            {article.summary_brief && (
-              <SummaryMarkdown source={article.summary_brief} />
+            {displayedSummary.summary_brief && (
+              <SummaryMarkdown source={displayedSummary.summary_brief} />
             )}
-            {article.summary_brief?.trim() && article.summary_detailed && <button type="button" className="article-detailed-toggle" aria-expanded={detailedOpen} aria-controls={`article-detailed-${articleID}`} disabled={!!searchQuery} onClick={() => setDetailedDisclosure(detailedOpen ? null : articleID)}>
+            {displayedSummary.summary_brief?.trim() && displayedSummary.summary_detailed && <button type="button" className="article-detailed-toggle" aria-expanded={detailedOpen} aria-controls={`article-detailed-${articleID}`} disabled={!!searchQuery} onClick={() => setDetailedDisclosure(detailedOpen ? null : articleID)}>
               {detailedOpen ? '收起详细总结' : '展开详细总结'}<UiIcon name={detailedOpen ? 'chevronUp' : 'chevronDown'} size={14} />
             </button>}
-            {article.summary_detailed && (!article.summary_brief?.trim() || detailedOpen) && (
+            {displayedSummary.summary_detailed && (!displayedSummary.summary_brief?.trim() || detailedOpen) && (
               <div id={`article-detailed-${articleID}`}>
-                {article.summary_brief?.trim() && <hr />}
-                <SummaryMarkdown source={article.summary_detailed} />
+                {displayedSummary.summary_brief?.trim() && <hr />}
+                <SummaryMarkdown source={displayedSummary.summary_detailed} />
               </div>
             )}
           </div>
@@ -1714,8 +1744,8 @@ function ArticlePageContent() {
       <ShareDialog
         articleId={article.id}
         articleTitle={article.title}
-        summaryBrief={article.summary_brief}
-        summaryDetailed={article.summary_detailed}
+        summaryBrief={displayedSummary?.summary_brief}
+        summaryDetailed={displayedSummary?.summary_detailed}
         content={article.content}
         open={shareDialogOpen}
         onClose={() => setShareDialogOpen(false)}
