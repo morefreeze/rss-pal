@@ -97,6 +97,7 @@ type Alert struct {
 	Threshold float64 `json:"threshold"`
 }
 type Response struct {
+	Stability                Stability         `json:"stability"`
 	ExploreHealth            ExploreHealth     `json:"explore_health"`
 	QuotaExhaustions         []QuotaExhaustion `json:"quota_exhaustions"`
 	ExploreEstimate          ExploreEstimate   `json:"explore_estimate"`

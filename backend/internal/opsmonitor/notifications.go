@@ -1,0 +1,286 @@
+package opsmonitor
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/mail"
+	"net/smtp"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Notice struct {
+	Process   string
+	Alert     Alert
+	Recovered bool
+	At        time.Time
+}
+
+func (n Notice) text() string {
+	state := "ALERT"
+	if n.Recovered {
+		state = "RECOVERED"
+	}
+	return fmt.Sprintf("RSS Pal [%s] %s %s\n%s\nvalue=%.4g threshold=%.4g\n%s", n.Process, state, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, n.At.UTC().Format(time.RFC3339))
+}
+
+type AlertChannel interface {
+	Send(context.Context, Notice) error
+}
+
+type FeishuChannel struct {
+	URL, Secret string
+	Client      *http.Client
+}
+
+func feishuSignature(timestamp, secret string) string {
+	mac := hmac.New(sha256.New, []byte(timestamp+"\n"+secret))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+func (f *FeishuChannel) Send(ctx context.Context, n Notice) error {
+	payload := map[string]any{"msg_type": "text", "content": map[string]string{"text": n.text()}}
+	if f.Secret != "" {
+		ts := strconv.FormatInt(n.At.Unix(), 10)
+		payload["timestamp"], payload["sign"] = ts, feishuSignature(ts, f.Secret)
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.URL, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("invalid Feishu endpoint")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := f.Client
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return errors.New("Feishu request failed")
+	} // URL contains credentials.
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("Feishu HTTP %d", res.StatusCode)
+	}
+	var reply struct {
+		Code       *int `json:"code"`
+		StatusCode *int `json:"StatusCode"`
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&reply) != nil {
+		return errors.New("invalid Feishu response")
+	}
+	if (reply.Code == nil && reply.StatusCode == nil) || (reply.Code != nil && *reply.Code != 0) || (reply.StatusCode != nil && *reply.StatusCode != 0) {
+		return errors.New("Feishu rejected notification")
+	}
+	return nil
+}
+
+type SMTPChannel struct {
+	Host, Port, User, Pass, From string
+	To                           []string
+	Mode                         string
+	tlsConfig                    *tls.Config // tests supply a local CA; production always verifies certificates.
+}
+
+func (s *SMTPChannel) message(n Notice) []byte {
+	return []byte("From: " + s.From + "\r\nTo: " + strings.Join(s.To, ", ") + "\r\nDate: " + n.At.Format(time.RFC1123Z) + "\r\nSubject: " + mime.QEncoding.Encode("utf-8", strings.SplitN(n.text(), "\n", 2)[0]) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + wrapBase64([]byte(n.text())) + "\r\n")
+}
+func wrapBase64(b []byte) string {
+	s := base64.StdEncoding.EncodeToString(b)
+	var out []string
+	for len(s) > 76 {
+		out = append(out, s[:76])
+		s = s[76:]
+	}
+	return strings.Join(append(out, s), "\r\n")
+}
+func (s *SMTPChannel) Send(ctx context.Context, n Notice) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(s.Host, s.Port))
+	if err != nil {
+		return errors.New("SMTP connection failed")
+	}
+	defer conn.Close()
+	rawConn := conn
+	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetDeadline(deadline)
+	tc := s.tlsConfig
+	if tc == nil {
+		tc = &tls.Config{ServerName: s.Host, MinVersion: tls.VersionTLS12}
+	}
+	if s.Mode == "tls" {
+		conn = tls.Client(conn, tc)
+	}
+	c, err := smtp.NewClient(conn, s.Host)
+	if err != nil {
+		return errors.New("SMTP greeting failed")
+	}
+	defer c.Close()
+	if s.Mode != "tls" {
+		if err := c.StartTLS(tc); err != nil {
+			return errors.New("SMTP STARTTLS failed")
+		}
+	}
+	if s.User != "" {
+		if err := c.Auth(smtp.PlainAuth("", s.User, s.Pass, s.Host)); err != nil {
+			return errors.New("SMTP authentication failed")
+		}
+	}
+	if err := c.Mail(s.From); err != nil {
+		return errors.New("SMTP sender rejected")
+	}
+	for _, to := range s.To {
+		if err := c.Rcpt(to); err != nil {
+			return errors.New("SMTP recipient rejected")
+		}
+	}
+	w, err := c.Data()
+	if err != nil {
+		return errors.New("SMTP DATA failed")
+	}
+	if _, err := w.Write(s.message(n)); err != nil {
+		_ = w.Close()
+		return errors.New("SMTP write failed")
+	}
+	if err := w.Close(); err != nil {
+		return errors.New("SMTP delivery failed")
+	}
+	return c.Quit()
+}
+
+// Configuration errors disable only the affected channel, never service startup.
+func alertChannels() (map[string]AlertChannel, []string) {
+	channels := map[string]AlertChannel{}
+	issues := []string{}
+	if endpoint := os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL"); endpoint != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			issues = append(issues, "invalid Feishu webhook configuration")
+		} else {
+			channels["feishu"] = &FeishuChannel{URL: endpoint, Secret: os.Getenv("OPS_ALERT_FEISHU_SECRET")}
+		}
+	}
+	if host := os.Getenv("OPS_ALERT_SMTP_HOST"); host != "" {
+		s := &SMTPChannel{Host: host, Port: envDefault("OPS_ALERT_SMTP_PORT", "587"), User: os.Getenv("OPS_ALERT_SMTP_USER"), Pass: os.Getenv("OPS_ALERT_SMTP_PASS"), From: os.Getenv("OPS_ALERT_SMTP_FROM"), Mode: envDefault("OPS_ALERT_SMTP_TLS_MODE", "starttls")}
+		valid := s.Mode == "tls" || s.Mode == "starttls"
+		port, err := strconv.Atoi(s.Port)
+		valid = valid && err == nil && port > 0 && port <= 65535
+		from, err := mail.ParseAddress(s.From)
+		valid = valid && err == nil && !strings.ContainsAny(s.From, "\r\n")
+		if err == nil {
+			s.From = from.Address
+		}
+		to, err := mail.ParseAddressList(os.Getenv("OPS_ALERT_SMTP_TO"))
+		valid = valid && err == nil && len(to) > 0
+		for _, addr := range to {
+			s.To = append(s.To, addr.Address)
+		}
+		if valid {
+			channels["smtp"] = s
+		} else {
+			issues = append(issues, "invalid SMTP alert configuration")
+		}
+	}
+	return channels, issues
+}
+func envDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+type deliveryState struct {
+	alert        Alert
+	last         time.Time
+	delivered    bool
+	recoveryLast time.Time
+}
+type Dispatcher struct {
+	mu       sync.Mutex
+	Channels map[string]AlertChannel
+	Cooldown time.Duration
+	states   map[string]map[string]deliveryState
+}
+
+func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Alert, now time.Time) []error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.states == nil {
+		d.states = map[string]map[string]deliveryState{}
+	}
+	cooldown := d.Cooldown
+	if cooldown <= 0 {
+		cooldown = 30 * time.Minute
+	}
+	current := map[string]Alert{}
+	for _, a := range alerts {
+		current[a.Code] = a
+	}
+	var errs []error
+	for name, ch := range d.Channels {
+		key := process + ":" + name
+		if d.states[key] == nil {
+			d.states[key] = map[string]deliveryState{}
+		}
+		states := d.states[key]
+		for code, a := range current {
+			st := states[code]
+			if !st.last.IsZero() && now.Sub(st.last) < cooldown {
+				st.alert = a
+				states[code] = st
+				continue
+			}
+			err := ch.Send(ctx, Notice{process, a, false, now})
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", name, err))
+			} else {
+				st.delivered = true
+			}
+			st.alert = a
+			st.last = now
+			states[code] = st
+		}
+		for code, st := range states {
+			if _, ok := current[code]; ok {
+				continue
+			}
+			// Never send a recovery for an alert the receiver did not get.
+			if !st.delivered {
+				states[code] = st
+				continue
+			}
+			if st.recoveryLast.IsZero() || now.Sub(st.recoveryLast) >= cooldown {
+				a := st.alert
+				a.Message = "已恢复：" + a.Message
+				st.recoveryLast = now
+				if err := ch.Send(ctx, Notice{process, a, true, now}); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", name, err))
+					st.last = now
+					states[code] = st
+				} else {
+					st.delivered = false
+					states[code] = st
+				}
+			}
+		}
+	}
+	return errs
+}

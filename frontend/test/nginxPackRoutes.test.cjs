@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process')
 
 const config = readFileSync(resolve('nginx.conf'), 'utf8')
 test('pack routes use main-host prefix proxies with revalidation and outage fallback', () => {
-  const [main, short] = config.split(/\nserver \{/)
+  const [main, short] = config.split(/^server \{/m).slice(1)
   for (const directive of ['location = /packs {', 'location ^~ /packs/ {']) {
     const block = main.slice(main.indexOf(directive)).split('\n    }')[0]
     assert.ok(block.includes('proxy_intercept_errors on;'))
