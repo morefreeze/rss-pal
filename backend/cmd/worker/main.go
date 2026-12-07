@@ -318,7 +318,9 @@ func asyncSummarize(summarizer *ai.Summarizer, articleRepo *repository.ArticleRe
 		}
 		failure := errors.New("总结未完成，请重试")
 		defer func() { _ = articleRepo.FailSummary(articleID, token, failure) }()
-		result, err := summarizer.Summarize(sCtx, title, content)
+		result, err := summarizeBackground(sCtx, summarizer, articleRepo, articleID, title, content, false, func() (*ai.SummaryResult, error) {
+			return summarizer.Summarize(sCtx, title, content)
+		})
 		if err != nil {
 			failure = err
 			log.Printf("Failed to summarize article %d: %v", articleID, err)
@@ -379,26 +381,31 @@ func backfillSummaries(ctx context.Context, cfg *config.Config, articleRepo *rep
 			var err error
 
 			visionCfg := cfg.AI.Vision
-			if ai.ShouldUseVisionAuto(article.Content, visionCfg) {
-				urls := ai.ExtractImageURLs(article.Content)
-				urls = filterCandidateImageURLs(urls, visionCfg.MaxImages)
-				if len(urls) > 0 {
-					ifCfg := imagefetch.Config{
-						Dir:                   visionCfg.CacheDir,
-						LocalArticleImagesDir: filepath.Join(cfg.Backup.Dir, "article_images"),
-						MaxLongSide:           visionCfg.MaxLongSide,
-						TTL:                   visionCfg.CacheTTL,
-					}
-					paths, gotURLs, _ := imagefetch.FetchAndStore(sCtx, article.ID, urls, ifCfg)
-					if len(paths) > 0 {
-						log.Printf("Vision-summarizing article %d with %d images", article.ID, len(paths))
-						result, err = summarizer.SummarizeWithImages(sCtx, article.Title, article.Content, paths, gotURLs)
+			result, err = summarizeBackground(sCtx, summarizer, articleRepo, article.ID, article.Title, article.Content, ai.ShouldUseVisionAuto(article.Content, visionCfg), func() (*ai.SummaryResult, error) {
+				var result *ai.SummaryResult
+				var err error
+				if ai.ShouldUseVisionAuto(article.Content, visionCfg) {
+					urls := ai.ExtractImageURLs(article.Content)
+					urls = filterCandidateImageURLs(urls, visionCfg.MaxImages)
+					if len(urls) > 0 {
+						ifCfg := imagefetch.Config{
+							Dir:                   visionCfg.CacheDir,
+							LocalArticleImagesDir: filepath.Join(cfg.Backup.Dir, "article_images"),
+							MaxLongSide:           visionCfg.MaxLongSide,
+							TTL:                   visionCfg.CacheTTL,
+						}
+						paths, gotURLs, _ := imagefetch.FetchAndStore(sCtx, article.ID, urls, ifCfg)
+						if len(paths) > 0 {
+							log.Printf("Vision-summarizing article %d with %d images", article.ID, len(paths))
+							result, err = summarizer.SummarizeWithImages(sCtx, article.Title, article.Content, paths, gotURLs)
+						}
 					}
 				}
-			}
-			if result == nil && err == nil {
-				result, err = summarizer.Summarize(sCtx, article.Title, article.Content)
-			}
+				if result == nil && err == nil {
+					result, err = summarizer.Summarize(sCtx, article.Title, article.Content)
+				}
+				return result, err
+			})
 			if err != nil {
 				failure = err
 				log.Printf("Failed to backfill summary for article %d: %v", article.ID, err)
@@ -591,7 +598,11 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 		return
 	}
 
-	result, err := fetcher.Fetch(ctx, feed.URL, feed.ETag, feed.LastModified)
+	fetch := fetcher.Fetch
+	if feedRepo.CanShareFetch(ctx, feed) {
+		fetch = fetcher.FetchShared
+	}
+	result, err := fetch(ctx, feed.URL, feed.ETag, feed.LastModified)
 	if err != nil {
 		log.Printf("Failed to fetch feed %s: %v", feed.URL, err)
 		_ = feedRepo.RecordFetchFailure(feed.ID, "订阅请求失败："+err.Error())
