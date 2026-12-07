@@ -213,3 +213,23 @@ it('漏斗未部署时保持其他监控可用', async () => {
   render(<AdminMonitoringPage user={{ is_admin: true }} />)
   await screen.findByText('漏斗统计暂不可用')
 })
+
+it('展示核心稳定性并明确无样本和不可用指标', async () => {
+  api.getAdminMonitoring.mockResolvedValue({ ...snapshot, stability: {
+    process: 'api', at: snapshot.generated_at, ai_status: 'available',
+    ai: [{ task: 'summary', completed: 5, failed: 1, terminal_failed: 2, failure_ratio: .2 },
+      { task: 'classification', completed: 0, failed: 0, terminal_failed: 0, failure_ratio: 0 }],
+    pools: { api: { open: 10, in_use: 7, idle: 3, max_open: 40, wait_count: 123, wait_duration_seconds: 1.25 } },
+    disk_path: '/backups', disk_free_ratio: null, heap_alloc_bytes: 1048576,
+    runtime_sys_bytes: 2097152, cgroup_bytes: 90, cgroup_limit_bytes: 100,
+  } })
+  render(<AdminMonitoringPage user={{ is_admin: true }} />)
+  const section = (await screen.findByText('核心稳定性')).closest('section')!
+  expect(within(section).getByText(/可用空间：不可用/)).toBeTruthy()
+  expect(within(section).getByText(/容器内存 90.0%/)).toBeTruthy()
+  expect(within(section).getByText('10 / 7 / 3')).toBeTruthy()
+  expect(within(section).getByText('123')).toBeTruthy()
+  expect(within(section).getByText('1.25')).toBeTruthy()
+  expect(within(section).getByText('20.0%')).toBeTruthy()
+  expect(within(section).getByText('无样本')).toBeTruthy()
+})

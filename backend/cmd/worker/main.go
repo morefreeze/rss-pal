@@ -100,6 +100,8 @@ func main() {
 		log.Fatal(err)
 	}
 	monitorRecorder := opsmonitor.NewRecorder(db)
+	stopStability := opsmonitor.StartStabilityMonitor("worker", db, nil)
+	defer stopStability()
 	defer monitorRecorder.Close()
 	stopTermination := monitorRecorder.InstallTerminationHandler(nil)
 	defer stopTermination()

@@ -2,6 +2,7 @@ package opsmonitor
 
 import (
 	"context"
+	"database/sql"
 	"github.com/bytedance/rss-pal/internal/repository"
 	"github.com/bytedance/rss-pal/internal/repository/testdb"
 	"github.com/bytedance/rss-pal/internal/taskbudget"
@@ -14,7 +15,7 @@ func TestSnapshotWindowsAndNoDoubleCount(t *testing.T) {
 	db, done := testdb.New(t)
 	defer done()
 	cfg := DefaultConfig()
-	s := NewService(db, cfg, taskbudget.Policies{"ai": {GlobalDaily: 10}})
+	s := newTestService(db, cfg, taskbudget.Policies{"ai": {GlobalDaily: 10}})
 	r, e := s.Snapshot(context.Background(), 24, 0, 50)
 	if e != nil {
 		t.Fatal(e)
@@ -80,7 +81,7 @@ func TestQueuesAndSummaryEligibility(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	r, e := NewService(db, DefaultConfig(), nil).Snapshot(context.Background(), 24, 0, 50)
+	r, e := newTestService(db, DefaultConfig(), nil).Snapshot(context.Background(), 24, 0, 50)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -103,7 +104,7 @@ func TestConfiguredCostAndUTCDate(t *testing.T) {
 	c.UnitPrices["ai"] = 0.5
 	b := 2.
 	c.DailyCostBudget = &b
-	r, e := NewService(db, c, taskbudget.Policies{"ai": {GlobalDaily: 10}}).Snapshot(context.Background(), 168, 0, 50)
+	r, e := newTestService(db, c, taskbudget.Policies{"ai": {GlobalDaily: 10}}).Snapshot(context.Background(), 168, 0, 50)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -145,7 +146,7 @@ func TestAlertBoundaryAndPartialPrices(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	cfg.UnitPrices["ai"] = 1
-	r, e := NewService(db, cfg, nil).Snapshot(context.Background(), 1, 0, 50)
+	r, e := newTestService(db, cfg, nil).Snapshot(context.Background(), 1, 0, 50)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -158,7 +159,7 @@ func TestAlertBoundaryAndPartialPrices(t *testing.T) {
 	if _, e = db.Exec(`UPDATE operations_events SET count=11 WHERE reason='success'`); e != nil {
 		t.Fatal(e)
 	}
-	r, e = NewService(db, cfg, nil).Snapshot(context.Background(), 1, 0, 50)
+	r, e = newTestService(db, cfg, nil).Snapshot(context.Background(), 1, 0, 50)
 	if e != nil || len(r.Alerts) != 2 {
 		t.Fatalf("over threshold alerts %+v err %v", r.Alerts, e)
 	}
@@ -185,7 +186,7 @@ func TestSnapshotSeparatesExploreSourceStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := NewService(db, DefaultConfig(), nil)
+	s := newTestService(db, DefaultConfig(), nil)
 	snapshot, err := s.Snapshot(context.Background(), 24, 0, 50)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +207,7 @@ func TestTaskAdmissionAggregatesAndPreservesLimitCount(t *testing.T) {
 	}
 	recorder.Record(Event{Kind: "limit", Reason: "global_concurrency", TaskType: "background_fetch"})
 	recorder.flush()
-	snapshot, err := NewService(db, DefaultConfig(), nil).Snapshot(t.Context(), 1, 0, 50)
+	snapshot, err := newTestService(db, DefaultConfig(), nil).Snapshot(t.Context(), 1, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,4 +218,14 @@ func TestTaskAdmissionAggregatesAndPreservesLimitCount(t *testing.T) {
 	if snapshot.LimitTotal != 1 || len(snapshot.RecentEvents) != 1 {
 		t.Fatalf("admission duplicates existing limit event: %d / %+v", snapshot.LimitTotal, snapshot.RecentEvents)
 	}
+}
+
+// Business alert tests must not depend on the developer machine disk watermark.
+func newTestService(db *sql.DB, cfg Config, policies taskbudget.Policies) *Service {
+	s := NewService(db, cfg, policies)
+	s.resources = func(process, path string, pools map[string]*sql.DB) Stability {
+		free := .5
+		return Stability{Process: process, At: time.Now(), DiskPath: path, DiskFreeRatio: &free, Pools: map[string]PoolHealth{}}
+	}
+	return s
 }
