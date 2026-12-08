@@ -121,7 +121,7 @@ func main() {
 	summarizer.SetArticleResolver(articleAI.Resolve)
 	summarizerService := service.NewSummarizerService(summarizer)
 
-	backupRunner := backup.NewRunner(adminDB, cfg.Backup.Dir)
+	backupRunner := backup.NewRunner(cfg.Database, cfg.Backup)
 
 	contentFetcher := rss.NewContentFetcher()
 	englifeService, err := englife.NewService(englife.NewSQLStore(adminDB), cfg.EnglifeSessionKey)

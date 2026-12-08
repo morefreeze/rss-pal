@@ -1,6 +1,4 @@
-// Package backup snapshots subscription-side state to JSON files on disk and
-// applies a tiered retention policy. Articles are intentionally excluded —
-// they are re-fetched by the worker from the feed URLs.
+// Package backup streams full database dumps and reads legacy JSON archives.
 package backup
 
 import (
@@ -33,8 +31,8 @@ const SnapshotVersion = 1
 //	rss-pal-backup-<ts>.json     — legacy metadata, optionally paired with
 //	                               .saved.json.gz sibling
 //
-// Both are listable / restorable. New backups are always written as .tar.gz;
-// legacy pairs survive until migrated by cmd/backup_migrate.
+// Both are listable / restorable. Scheduled/manual backups now use .dump;
+// these legacy writers remain available for migration and JSON restore tools.
 const (
 	fileNamePrefix    = "rss-pal-backup-"
 	fileNameSuffix    = ".json"
@@ -56,19 +54,20 @@ type ArticleUserTagRow struct {
 // types so JSON round-trips cleanly through the same structs the rest of the
 // codebase uses.
 type Snapshot struct {
-	Version            int                       `json:"version"`
-	CreatedAt          time.Time                 `json:"created_at"`
-	Feeds              []model.Feed              `json:"feeds"`
-	InterestCategories []model.InterestCategory  `json:"interest_categories"`
-	InterestTopics     []model.InterestTopic     `json:"interest_topics"`
-	UserTags           []model.UserTag           `json:"user_tags"`
-	ArticleUserTags    []ArticleUserTagRow       `json:"article_user_tags"`
-	UserPreferences    []model.UserPreference    `json:"user_preferences"`
+	Version            int                      `json:"version"`
+	CreatedAt          time.Time                `json:"created_at"`
+	Feeds              []model.Feed             `json:"feeds"`
+	InterestCategories []model.InterestCategory `json:"interest_categories"`
+	InterestTopics     []model.InterestTopic    `json:"interest_topics"`
+	UserTags           []model.UserTag          `json:"user_tags"`
+	ArticleUserTags    []ArticleUserTagRow      `json:"article_user_tags"`
+	UserPreferences    []model.UserPreference   `json:"user_preferences"`
 }
 
 // FileInfo is the metadata of a backup file on disk, exposed by List.
 //
 // HasSaved tells the UI whether saved-article data is included:
+//   - .dump   : true (full database)
 //   - .tar.gz : true if the archive contains a *.saved.json.gz member
 //   - .json   : true if a paired .saved.json.gz sibling sits next to it
 type FileInfo struct {
@@ -376,7 +375,7 @@ func Load(path string) (*Snapshot, error) {
 }
 
 // List returns all backup files in dir, newest first. Files whose names don't
-// match the expected layout (.tar.gz or legacy .json) are silently skipped —
+// match the expected layout (.dump, .tar.gz or legacy .json) are silently skipped —
 // we only own files we wrote. When two entries share a timestamp the .tar.gz
 // wins, so a half-completed migration (legacy pair + new tarball) lists once.
 func List(dir string) ([]FileInfo, error) {
@@ -396,8 +395,16 @@ func List(dir string) ([]FileInfo, error) {
 	}
 
 	byStamp := make(map[time.Time]FileInfo)
+	var dumps []FileInfo
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if stamp, ok := parseDumpFilename(e.Name()); ok {
+			info, err := e.Info()
+			if err == nil {
+				dumps = append(dumps, FileInfo{Name: e.Name(), CreatedAt: stamp, Size: info.Size(), HasSaved: true})
+			}
 			continue
 		}
 		t, isTar, ok := parseFilenameAny(e.Name())
@@ -421,7 +428,8 @@ func List(dir string) ([]FileInfo, error) {
 		byStamp[t] = fi
 	}
 
-	out := make([]FileInfo, 0, len(byStamp))
+	out := make([]FileInfo, 0, len(dumps)+len(byStamp))
+	out = append(out, dumps...)
 	for _, fi := range byStamp {
 		out = append(out, fi)
 	}

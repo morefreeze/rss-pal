@@ -80,10 +80,13 @@ func backupDownloadRequest(t *testing.T, s *httptest.Server, name, token string)
 func TestBackupDownloadsSurviveOrdinaryWriteTimeout(t *testing.T) {
 	payload := make([]byte, 256<<10)
 	_, _ = rand.New(rand.NewSource(1)).Read(payload)
-	for _, kind := range []string{"archive", "legacy-json", "legacy-pair"} {
+	for _, kind := range []string{"dump", "archive", "legacy-json", "legacy-pair"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
 			name := "snapshot.json"
+			if kind == "dump" {
+				name = "snapshot.dump"
+			}
 			if kind == "archive" {
 				name = "snapshot.tar.gz"
 			}

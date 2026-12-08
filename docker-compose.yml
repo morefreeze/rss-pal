@@ -1,5 +1,13 @@
 version: '3.8'
 
+x-backup-environment: &backup-environment
+  BACKUP_DIR: /backups
+  BACKUP_DUMP_TIMEOUT: ${BACKUP_DUMP_TIMEOUT:-30m}
+  BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+  BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT:-14}
+  BACKUP_REMOTE_SYNC_CMD: ${BACKUP_REMOTE_SYNC_CMD:-}
+  BACKUP_REMOTE_SYNC_TIMEOUT: ${BACKUP_REMOTE_SYNC_TIMEOUT:-10m}
+
 x-task-budget-environment: &task-budget-environment
   TASK_PUBLIC_OVERFLOW: ${TASK_PUBLIC_OVERFLOW:-true}
   TASK_AI_AUTO_DAILY: ${TASK_AI_AUTO_DAILY:-100}
@@ -156,7 +164,7 @@ services:
         ALPINE_MIRROR: ${ALPINE_MIRROR:-mirrors.cloud.tencent.com}
       network: host
     environment:
-      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment]
+      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment, *backup-environment]
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
@@ -266,12 +274,14 @@ services:
       network: host
     environment:
       SHARE_SECRET: ${SHARE_SECRET:?SHARE_SECRET required in .env}
-      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment]
+      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment, *backup-environment]
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD required in .env}
       DB_NAME: rsspal
+      DB_ADMIN_USER: ${DB_ADMIN_USER:-${DB_USER:-postgres}}
+      DB_ADMIN_PASSWORD: ${DB_ADMIN_PASSWORD:-${DB_PASSWORD}}
       CLAUDE_API_KEY: ${CLAUDE_API_KEY}
       CLAUDE_BASE_URL: ${CLAUDE_BASE_URL:-https://api.anthropic.com}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-glm-5.3}

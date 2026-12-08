@@ -2,10 +2,12 @@ package backup
 
 import (
 	"context"
-	"database/sql"
 	"log"
+	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/bytedance/rss-pal/internal/config"
 )
 
 // DebounceQuietPeriod is how long the debouncer waits after the last Trigger
@@ -18,8 +20,9 @@ const DebounceQuietPeriod = 5 * time.Minute
 // its own Runner; the file format is shared so all snapshots from any process
 // end up in the same directory.
 type Runner struct {
-	db  *sql.DB
-	dir string
+	dir      string
+	database config.DatabaseConfig
+	options  config.BackupConfig
 
 	mu    sync.Mutex
 	timer *time.Timer
@@ -30,8 +33,8 @@ type Runner struct {
 }
 
 // NewRunner constructs a Runner. dir is created on first write.
-func NewRunner(db *sql.DB, dir string) *Runner {
-	return &Runner{db: db, dir: dir}
+func NewRunner(database config.DatabaseConfig, options config.BackupConfig) *Runner {
+	return &Runner{database: database, options: options, dir: options.Dir}
 }
 
 // TriggerAsync schedules a backup to run after DebounceQuietPeriod of
@@ -50,39 +53,49 @@ func (r *Runner) TriggerAsync() {
 	})
 }
 
-// RunNow builds + writes a snapshot and applies retention. Safe to call
+// RunManual completes an accepted administrator backup even if the HTTP client
+// disconnects. Dump and sync still have their own configured timeouts; shutdown
+// and scheduled callers retain cancellation through RunNow instead.
+func (r *Runner) RunManual() error {
+	return r.RunNow(context.Background())
+}
+
+// RunNow streams a full database dump and applies retention. Safe to call
 // concurrently with TriggerAsync (the inflight lock serializes).
 func (r *Runner) RunNow(ctx context.Context) error {
 	r.inflight.Lock()
 	defer r.inflight.Unlock()
 
-	s, ss, err := Build(ctx, r.db)
+	path, err := r.writeDump(ctx)
 	if err != nil {
 		return err
 	}
-	metaPath, _, err := WriteFiles(s, ss, r.dir)
+	log.Printf("backup: wrote %s", path)
+	r.syncRemote(ctx, path)
+	removed, err := pruneDumps(r.dir, time.Now(), r.options.RetentionDays, r.options.RetentionCount, filepath.Base(path))
 	if err != nil {
-		return err
-	}
-	removed, err := Prune(r.dir, time.Now(), DefaultRetention)
-	if err != nil {
-		log.Printf("backup: wrote %s but prune failed: %v", metaPath, err)
+		log.Printf("backup: local dump succeeded but prune failed: %v", err)
 		return nil
 	}
 	if len(removed) > 0 {
-		log.Printf("backup: wrote %s (+saved sibling), pruned %d old files", metaPath, len(removed))
-	} else {
-		log.Printf("backup: wrote %s (+saved sibling)", metaPath)
+		log.Printf("backup: pruned %d old dumps", len(removed))
 	}
 	return nil
 }
 
 // ScheduleDaily starts a ticker that runs the backup every 24h. Returns a
-// stop function. If the directory is empty on startup it also fires once
-// immediately so a fresh deployment doesn't wait a day for its first backup.
+// stop function. If no full dump exists on startup it also fires once
+// immediately so a fresh deployment or format upgrade doesn't wait a day.
 func (r *Runner) ScheduleDaily(ctx context.Context) (stop func()) {
 	files, _ := List(r.dir)
-	if len(files) == 0 {
+	hasDump := false
+	for _, file := range files {
+		if _, ok := parseDumpFilename(file.Name); ok {
+			hasDump = true
+			break
+		}
+	}
+	if !hasDump {
 		go func() {
 			if err := r.RunNow(ctx); err != nil {
 				log.Printf("backup: initial run failed: %v", err)
