@@ -1073,6 +1073,7 @@ function ArticlePageContent() {
           setSummaryHistory(history)
           setHistoryAvailable(data.summary_history !== undefined)
           const saved = latestSummaryHistory(history.filter(item => item.template_key === templateKey && item.version > previousVersion))
+            ?? (completed ? latestSummaryHistory(history) : undefined)
           if (saved) setSummarySelection({ articleId: requestedID, value: `history:${saved.id}` })
           if (saved || data.summary_job?.state === 'done') setSummaryError('')
           setArticle(a => a?.id === requestedID ? { ...a, summary_brief: data.article.summary_brief, summary_detailed: data.article.summary_detailed } : a)
