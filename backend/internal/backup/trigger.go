@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"log"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -52,6 +53,13 @@ func (r *Runner) TriggerAsync() {
 	})
 }
 
+// RunManual completes an accepted administrator backup even if the HTTP client
+// disconnects. Dump and sync still have their own configured timeouts; shutdown
+// and scheduled callers retain cancellation through RunNow instead.
+func (r *Runner) RunManual() error {
+	return r.RunNow(context.Background())
+}
+
 // RunNow streams a full database dump and applies retention. Safe to call
 // concurrently with TriggerAsync (the inflight lock serializes).
 func (r *Runner) RunNow(ctx context.Context) error {
@@ -64,7 +72,7 @@ func (r *Runner) RunNow(ctx context.Context) error {
 	}
 	log.Printf("backup: wrote %s", path)
 	r.syncRemote(ctx, path)
-	removed, err := PruneDumps(r.dir, time.Now(), r.options.RetentionDays, r.options.RetentionCount)
+	removed, err := pruneDumps(r.dir, time.Now(), r.options.RetentionDays, r.options.RetentionCount, filepath.Base(path))
 	if err != nil {
 		log.Printf("backup: local dump succeeded but prune failed: %v", err)
 		return nil

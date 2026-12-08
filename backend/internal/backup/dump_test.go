@@ -283,3 +283,81 @@ func TestDumpRetentionPreservesLastOldDump(t *testing.T) {
 		t.Fatalf("last known state deleted: %v %v", removed, err)
 	}
 }
+
+func TestSameSecondDumpRetentionUsesCommitTime(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		dir := t.TempDir()
+		second := time.Now().UTC().Truncate(time.Second)
+		older, newer := second.Add(100*time.Millisecond), second.Add(200*time.Millisecond)
+		layout := dumpTimeLayout
+		if legacy {
+			layout = fileTimeLayout
+		}
+		// Deliberately reverse random suffix ordering relative to commit order.
+		oldName := fileNamePrefix + older.Format(layout) + "-999999999.dump"
+		newName := fileNamePrefix + newer.Format(layout) + "-111111111.dump"
+		for name, stamp := range map[string]time.Time{oldName: older, newName: newer} {
+			path := filepath.Join(dir, name)
+			if err := os.WriteFile(path, []byte("dump"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files, err := List(dir)
+		if err != nil || len(files) != 2 {
+			t.Fatalf("list fractional/legacy dump: %v %v", files, err)
+		}
+		if !legacy && (!files[0].CreatedAt.Equal(newer) || files[0].Name != newName) {
+			t.Fatal("nanosecond timestamp lost in listing")
+		}
+		removed, err := PruneDumps(dir, second.Add(time.Second), 0, 1)
+		if err != nil || len(removed) != 1 || removed[0] != oldName {
+			t.Fatalf("legacy=%v, deleted wrong same-second dump: %v %v", legacy, removed, err)
+		}
+	}
+}
+
+func TestRunNowProtectsCurrentCommitWhenClockMovesBackwards(t *testing.T) {
+	r := testRunner(t)
+	r.options.RetentionCount = 1
+	fakeDump(t, `printf PGDMP-test`)
+	// A previous commit from a clock ahead of us must not displace this one.
+	future := fileNamePrefix + time.Now().Add(time.Hour).Format(dumpTimeLayout) + "-999999999.dump"
+	if err := os.WriteFile(filepath.Join(r.dir, future), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RunNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	files, err := List(r.dir)
+	if err != nil || len(files) != 1 || files[0].Name == future {
+		t.Fatalf("current dump pruned: %v %v", files, err)
+	}
+}
+
+func TestManualBackupTimeoutsRemainBounded(t *testing.T) {
+	for _, phase := range []string{"dump", "sync"} {
+		t.Run(phase, func(t *testing.T) {
+			r := testRunner(t)
+			r.options.DumpTimeout = 50 * time.Millisecond
+			r.options.RemoteSyncTimeout = 50 * time.Millisecond
+			if phase == "dump" {
+				fakeDump(t, `printf partial; sleep 30`)
+			} else {
+				fakeDump(t, `printf PGDMP-test`)
+				r.options.DumpTimeout = 5 * time.Second
+				r.options.RemoteSyncCmd = `sleep 30`
+			}
+			start := time.Now()
+			err := r.RunManual()
+			if time.Since(start) > 3*time.Second {
+				t.Fatal("manual execution unbounded")
+			}
+			if (phase == "dump") != (err != nil) {
+				t.Fatalf("unexpected manual result: %v", err)
+			}
+		})
+	}
+}

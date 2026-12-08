@@ -68,7 +68,9 @@ func (h *AdminHandler) CreateBackupNow(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "backup not configured"})
 		return
 	}
-	if err := h.runner.RunNow(c.Request.Context()); err != nil {
+	// Accepted backups outlive client disconnects (the UI has a short request
+	// timeout). Runner independently bounds both dump and remote sync execution.
+	if err := h.runner.RunManual(); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

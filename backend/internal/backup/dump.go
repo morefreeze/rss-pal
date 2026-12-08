@@ -16,6 +16,7 @@ import (
 )
 
 const dumpSuffix = ".dump"
+const dumpTimeLayout = "20060102-150405.000000000"
 
 // writeDump connects pg_dump's stdout directly to a private file: database
 // contents never pass through a Go buffer. Only a successful, flushed dump
@@ -30,9 +31,6 @@ func (r *Runner) writeDump(ctx context.Context) (string, error) {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	// Random suffix also avoids overwriting dumps made by the other process.
-	name := fileNamePrefix + time.Now().UTC().Format(fileTimeLayout) + "-" + strings.TrimPrefix(filepath.Base(f.Name()), ".pgdump-") + dumpSuffix
-	path := filepath.Join(r.dir, name)
 	timeout := r.options.DumpTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Minute
@@ -73,6 +71,10 @@ func (r *Runner) writeDump(ctx context.Context) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
+	// Date the completed dump, not its start. Nanoseconds order same-second
+	// commits; randomness only avoids collisions with the other process.
+	name := fileNamePrefix + time.Now().UTC().Format(dumpTimeLayout) + "-" + strings.TrimPrefix(filepath.Base(f.Name()), ".pgdump-") + dumpSuffix
+	path := filepath.Join(r.dir, name)
 	if err := os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
@@ -144,16 +146,22 @@ func parseDumpFilename(name string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	core := strings.TrimSuffix(strings.TrimPrefix(name, fileNamePrefix), dumpSuffix)
-	if len(core) > len(fileTimeLayout) {
-		if core[len(fileTimeLayout)] != '-' || len(core) == len(fileTimeLayout)+1 {
+	if len(core) < len(fileTimeLayout) {
+		return time.Time{}, false
+	}
+	// Both legacy second-resolution names and fractional commit timestamps are
+	// accepted. Go's time parser accepts fractions after seconds with this layout.
+	if offset := strings.IndexByte(core[len(fileTimeLayout):], '-'); offset >= 0 {
+		separator := len(fileTimeLayout) + offset
+		if len(core) == separator+1 {
 			return time.Time{}, false
 		}
-		for _, c := range core[len(fileTimeLayout)+1:] {
+		for _, c := range core[separator+1:] {
 			if c < '0' || c > '9' {
 				return time.Time{}, false
 			}
 		}
-		core = core[:len(fileTimeLayout)]
+		core = core[:separator]
 	}
 	stamp, err := time.ParseInLocation(fileTimeLayout, core, time.UTC)
 	return stamp, err == nil
@@ -162,6 +170,12 @@ func parseDumpFilename(name string) (time.Time, bool) {
 // PruneDumps enforces both limits (0 disables that limit), keeping at least
 // the newest dump. Historical JSON/tar archives and unrelated files are untouched.
 func PruneDumps(dir string, now time.Time, days, count int) ([]string, error) {
+	return pruneDumps(dir, now, days, count, "")
+}
+
+// Reserve a retention slot for the just-committed dump even if the clock moved
+// backwards. Its random suffix must never determine whether it survives.
+func pruneDumps(dir string, now time.Time, days, count int, protectedName string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -170,28 +184,52 @@ func PruneDumps(dir string, now time.Time, days, count int) ([]string, error) {
 		return nil, err
 	}
 	var files []FileInfo
+	modified := make(map[string]time.Time)
+	protectedExists := false
 	for _, e := range entries {
 		stamp, ok := parseDumpFilename(e.Name())
 		if ok && e.Type().IsRegular() {
+			info, err := e.Info()
+			if err != nil {
+				return nil, err
+			}
+			modified[e.Name()] = info.ModTime()
+			if e.Name() == protectedName {
+				protectedExists = true
+			}
 			files = append(files, FileInfo{Name: e.Name(), CreatedAt: stamp})
 		}
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].CreatedAt.Equal(files[j].CreatedAt) {
+			// Legacy names lack subsecond precision; use filesystem precision.
+			if !modified[files[i].Name].Equal(modified[files[j].Name]) {
+				return modified[files[i].Name].After(modified[files[j].Name])
+			}
 			return files[i].Name > files[j].Name
 		}
 		return files[i].CreatedAt.After(files[j].CreatedAt)
 	})
 	var removed []string
+	kept := 0
+	if protectedExists {
+		kept = 1
+	}
 	for i, f := range files {
-		if i == 0 {
+		if protectedExists && f.Name == protectedName {
 			continue
 		}
-		if (count > 0 && i >= count) || (days > 0 && !f.CreatedAt.After(now.Add(-time.Duration(days)*24*time.Hour))) {
+		if !protectedExists && i == 0 {
+			kept++
+			continue
+		}
+		if (count > 0 && kept >= count) || (days > 0 && !f.CreatedAt.After(now.Add(-time.Duration(days)*24*time.Hour))) {
 			if err := os.Remove(filepath.Join(dir, f.Name)); err != nil && !os.IsNotExist(err) {
 				return removed, err
 			}
 			removed = append(removed, f.Name)
+		} else {
+			kept++
 		}
 	}
 	return removed, nil
