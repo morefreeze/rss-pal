@@ -22,16 +22,18 @@ import (
 // TTL expiry. Do not use this cache across multiple API replicas without a shared
 // invalidation mechanism.
 type ReadCache struct {
-	mu       sync.Mutex
-	entries  map[readCacheKey]*list.Element
-	lru      *list.List
-	flights  map[readFlightKey]chan struct{}
-	users    map[int]*readCacheUser
-	bytes    int
-	maxItems int
-	maxBytes int
-	ttl      time.Duration
-	now      func() time.Time
+	mu               sync.Mutex
+	entries          map[readCacheKey]*list.Element
+	lru              *list.List
+	flights          map[readFlightKey]chan struct{}
+	users            map[int]*readCacheUser
+	bytes            int
+	maxItems         int
+	maxBytes         int
+	ttl              time.Duration
+	now              func() time.Time
+	globalGeneration uint64
+	globalWrites     int
 }
 
 type readCacheKey struct {
@@ -41,7 +43,8 @@ type readCacheKey struct {
 }
 type readFlightKey struct {
 	readCacheKey
-	generation uint64
+	generation       uint64
+	globalGeneration uint64
 }
 type readCacheUser struct {
 	refs, writes int
@@ -126,6 +129,40 @@ func (m *ReadCache) beginWrite(uid int) func() {
 	}
 }
 
+// Global writes affect owners other than the authenticated caller. Fence both
+// in-flight loads and their singleflight keys, without discarding live flights
+// (their leaders still own closing the wait channels).
+func (m *ReadCache) invalidateGlobal() {
+	m.globalGeneration++
+	clear(m.entries)
+	m.lru.Init()
+	m.bytes = 0
+}
+
+func (m *ReadCache) beginGlobalWrite() func() {
+	m.mu.Lock()
+	m.globalWrites++
+	m.invalidateGlobal()
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.globalWrites--
+		m.invalidateGlobal()
+	}
+}
+
+func globalCacheWrite(c *gin.Context) bool {
+	if c.Request.Method != http.MethodPost || !c.GetBool("isAdmin") {
+		return false
+	}
+	switch c.FullPath() {
+	case "/api/admin/backups/restore", "/api/admin/backups/restore-upload":
+		return true
+	}
+	return false
+}
+
 func (m *ReadCache) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		uid := c.GetInt("userID")
@@ -139,7 +176,11 @@ func (m *ReadCache) Middleware() gin.HandlerFunc {
 			c.Next()
 			return
 		default:
-			defer m.beginWrite(uid)()
+			if globalCacheWrite(c) {
+				defer m.beginGlobalWrite()()
+			} else {
+				defer m.beginWrite(uid)()
+			}
 			c.Next()
 			return
 		}
@@ -164,7 +205,7 @@ func (m *ReadCache) Middleware() gin.HandlerFunc {
 		defer m.releaseUser(uid, u)
 		for {
 			m.mu.Lock()
-			if u.writes > 0 {
+			if u.writes > 0 || m.globalWrites > 0 {
 				m.mu.Unlock()
 				c.Next()
 				return
@@ -180,7 +221,7 @@ func (m *ReadCache) Middleware() gin.HandlerFunc {
 				}
 				m.remove(e)
 			}
-			flightKey := readFlightKey{key, u.generation}
+			flightKey := readFlightKey{key, u.generation, m.globalGeneration}
 			if done := m.flights[flightKey]; done != nil {
 				m.mu.Unlock()
 				select {
@@ -207,14 +248,14 @@ func (m *ReadCache) Middleware() gin.HandlerFunc {
 					close(done)
 					m.mu.Unlock()
 				}()
-				m.fill(c, key, u, flightKey.generation)
+				m.fill(c, key, u, flightKey.generation, flightKey.globalGeneration)
 			}()
 			return
 		}
 	}
 }
 
-func (m *ReadCache) fill(c *gin.Context, key readCacheKey, u *readCacheUser, generation uint64) {
+func (m *ReadCache) fill(c *gin.Context, key readCacheKey, u *readCacheUser, generation, globalGeneration uint64) {
 	writer := &readCacheWriter{ResponseWriter: c.Writer, status: http.StatusOK}
 	original := c.Writer
 	c.Writer = writer
@@ -237,7 +278,8 @@ func (m *ReadCache) fill(c *gin.Context, key readCacheKey, u *readCacheUser, gen
 	entry := &readCacheEntry{key: key, body: body, etag: fmt.Sprintf(`W/"%x"`, sha256.Sum256(append([]byte(strconv.Itoa(key.userID)+":"+key.uri+":"), body...)))}
 	m.mu.Lock()
 	size := len(body) + len(key.uri)
-	if u.writes == 0 && u.generation == generation && size <= m.maxBytes {
+	if u.writes == 0 && u.generation == generation && m.globalWrites == 0 &&
+		m.globalGeneration == globalGeneration && c.Request.Context().Err() == nil && size <= m.maxBytes {
 		entry.expires = m.now().Add(m.ttl)
 		for len(m.entries) >= m.maxItems || m.bytes+size > m.maxBytes {
 			m.remove(m.lru.Back())

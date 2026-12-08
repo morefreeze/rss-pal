@@ -2,12 +2,15 @@ package api_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bytedance/rss-pal/internal/api"
+	"github.com/bytedance/rss-pal/internal/backup"
 	"github.com/bytedance/rss-pal/internal/repository"
 	"github.com/gin-gonic/gin"
 )
@@ -79,5 +82,63 @@ func TestReadCacheRealHandlersRLSAndCommittedWrites(t *testing.T) {
 	}
 	if w := f.do(t, "GET", paths[2], f.userA); w.Code != 404 {
 		t.Fatal("deleted article remained cached", w.Body.String())
+	}
+}
+
+func TestReadCacheAdminRestoreInvalidatesOtherOwner(t *testing.T) {
+	f, cleanup := newHTTPLeakFixture(t)
+	defer cleanup()
+	adminID, readerID := f.userB, f.userA
+	f.cfg.Backup.Dir = t.TempDir()
+	snapshot, _, err := backup.Build(t.Context(), f.privDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Feeds) != 1 {
+		t.Fatal("unexpected fixture feeds")
+	}
+	snapshot.Feeds[0].Title = "restored for another owner"
+	path, err := backup.WriteFile(snapshot, f.cfg.Backup.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cache := api.NewReadCache()
+	r := gin.New()
+	group := r.Group("/api", api.NewAuthHandler(f.cfg, nil, nil).AuthMiddleware(), cache.Middleware(), api.RLSTxMiddleware(f.appDB))
+	feeds := api.NewFeedHandler(repository.NewFeedRepository(f.appDB), repository.NewArticleRepository(f.appDB), "")
+	group.GET("/feeds", feeds.GetAll)
+	group.POST("/admin/backups/restore", api.NewAdminHandler(f.privDB, nil, f.cfg).RestoreBackup)
+	f.router = r
+	before := f.do(t, "GET", "/api/feeds", readerID)
+	if before.Code != 200 || before.Header().Get("ETag") == "" {
+		t.Fatal(before.Body.String())
+	}
+	if hit := f.do(t, "GET", "/api/feeds", readerID); hit.Body.String() != before.Body.String() {
+		t.Fatal("fixture cache not stable")
+	}
+
+	body, err := json.Marshal(map[string]string{"name": filepath.Base(path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/admin/backups/restore", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+signTestJWT(t, httpTestJWTSecret, adminID, true))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("restore: %d %s", w.Code, w.Body.String())
+	}
+
+	// Revalidation must immediately read the other owner's restored data,
+	// instead of answering 304 with the pre-restore representation.
+	req = httptest.NewRequest("GET", "/api/feeds", nil)
+	req.Header.Set("Authorization", "Bearer "+signTestJWT(t, httpTestJWTSecret, readerID, false))
+	req.Header.Set("If-None-Match", before.Header().Get("ETag"))
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "restored for another owner") || w.Header().Get("ETag") == before.Header().Get("ETag") {
+		t.Fatalf("other owner retained stale cache after restore: %d %s", w.Code, w.Body.String())
 	}
 }

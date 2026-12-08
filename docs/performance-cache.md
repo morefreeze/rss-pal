@@ -17,11 +17,16 @@ shared by gzip/identity encodings. Bodyless responses suppress gzip footer bytes
 Matching `If-None-Match` (including weak/list/wildcard forms) produces a bodyless
 304, including when the body first needs to be reloaded after TTL expiry.
 
-All authenticated non-GET/HEAD/OPTIONS requests invalidate only their user's
+Ordinary authenticated non-GET/HEAD/OPTIONS requests invalidate only their user's
 entries before and after execution. The final invalidation runs after RLS commit
 or rollback; generation fencing rejects older in-flight fills and reads during
 writes are not cached. Public-token bookmarklet, PDF, shortcut, and extension
-capture transactions share this same fence. This is **not distributed
+capture transactions share this same fence. Administrator backup restore and
+restore-upload are global writes: they clear all users' entries before and after
+execution, bypass caching while running, and advance a global generation in both
+fill checks and singleflight keys. Pre-restore leaders cannot repopulate the
+cache, and post-restore readers do not wait on their obsolete flights. Cancelled
+leader requests never populate the cache. This is **not distributed
 invalidation**: changes from background workers or another API process are
 visible within the TTL. A multi-replica deployment needs shared invalidation
 before claiming read-after-write consistency across replicas.

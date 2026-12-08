@@ -348,3 +348,99 @@ func TestReadCachePreservesOversizedDetailValidator(t *testing.T) {
 		t.Fatal("handler validator was suppressed")
 	}
 }
+
+func TestReadCacheGlobalRestoreFencesOtherUsers(t *testing.T) {
+	for _, route := range []string{"/api/admin/backups/restore", "/api/admin/backups/restore-upload"} {
+		t.Run(route, func(t *testing.T) {
+			m := NewReadCache()
+			r := cacheRouter(m)
+			var value, calls atomic.Int32
+			started, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			r.GET("/api/feeds", func(c *gin.Context) {
+				calls.Add(1)
+				v := value.Load()
+				if c.Query("slow") == "1" && v == 0 {
+					close(started)
+					<-release
+				}
+				c.JSON(200, gin.H{"value": v})
+			})
+			r.POST(route, func(c *gin.Context) {
+				if !c.GetBool("isAdmin") {
+					c.AbortWithStatus(403)
+					return
+				}
+				// A read during restore must bypass the previous cached value
+				// and must not fill an intermediate result into the cache.
+				before := calls.Load()
+				cacheRequest(r, "GET", "/api/feeds", 2)
+				cacheRequest(r, "GET", "/api/feeds", 2)
+				if calls.Load() != before+2 {
+					t.Error("reads during global write were cached")
+				}
+				value.Store(1)
+				c.Status(204)
+			})
+			cacheRequest(r, "GET", "/api/feeds", 2)
+			before := calls.Load()
+			cacheRequest(r, "POST", route, 1)
+			cacheRequest(r, "GET", "/api/feeds", 2)
+			if calls.Load() != before {
+				t.Fatal("non-admin attempt invalidated another user")
+			}
+			oldDone := make(chan struct{})
+			go func() { defer close(oldDone); cacheRequest(r, "GET", "/api/feeds?slow=1", 2) }()
+			<-started
+			cacheRequest(r, "POST", route, 1, "X-Test-Admin", "true")
+			fresh := cacheRequest(r, "GET", "/api/feeds", 2)
+			if fresh.Body.String() != `{"value":1}` {
+				t.Error("admin restore left another user's cached response intact")
+			}
+			// A post-restore request must not join the pre-restore flight.
+			newDone := make(chan *httptest.ResponseRecorder, 1)
+			go func() { newDone <- cacheRequest(r, "GET", "/api/feeds?slow=1", 2) }()
+			select {
+			case w := <-newDone:
+				if w.Body.String() != `{"value":1}` {
+					t.Error("post-restore flight returned stale data")
+				}
+			case <-time.After(5 * time.Second):
+				unblock()
+				<-oldDone
+				<-newDone
+				t.Fatal("post-restore request joined an obsolete flight")
+			}
+			unblock()
+			<-oldDone
+			w := cacheRequest(r, "GET", "/api/feeds?slow=1", 2)
+			if w.Body.String() != `{"value":1}` {
+				t.Fatal("old leader repopulated cache after global restore")
+			}
+		})
+	}
+}
+
+func TestReadCacheCancelledLeaderDoesNotPopulate(t *testing.T) {
+	m := NewReadCache()
+	r := cacheRouter(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	r.GET("/api/feeds", func(c *gin.Context) {
+		calls++
+		cancel()
+		// Some handlers can still produce JSON after cancellation (e.g. a
+		// secondary query failed but its error is intentionally not fatal).
+		c.JSON(200, gin.H{"calls": calls})
+	})
+	req := httptest.NewRequest("GET", "/api/feeds", nil).WithContext(ctx)
+	req.Header.Set("X-Test-User", "1")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	w := cacheRequest(r, "GET", "/api/feeds", 1)
+	if calls != 2 || w.Body.String() != `{"calls":2}` {
+		t.Fatal("cancelled leader populated the cache")
+	}
+}
