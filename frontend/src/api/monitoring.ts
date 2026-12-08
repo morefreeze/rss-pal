@@ -5,6 +5,13 @@ export interface MonitoringEvent {
   user_id: number; count: number; retry_at?: string
 }
 export interface MonitoringResponse {
+  stability?: {
+    process: string; at: string; ai_status: string
+    ai: { task: string; completed: number; failed: number; terminal_failed: number; failure_ratio: number }[] | null
+    pools: Record<string, { open: number; in_use: number; idle: number; max_open: number; wait_count: number; wait_duration_seconds: number }>
+    disk_path: string; disk_free_ratio: number | null
+    heap_alloc_bytes: number; runtime_sys_bytes: number; cgroup_bytes: number | null; cgroup_limit_bytes: number | null
+  }
  explore_health?: { status: string; last_progress_at?: string; no_progress_seconds: number; stall_threshold_seconds?: number }
  quota_exhaustions?: { task_type: string; user_id: number; reason: string; retry_at: string; used: number; limit: number }[]
  explore_estimate?: { status: string; waiting: number; running?: number; remaining?: number; batches: number; sample_count: number; seconds?: number; completion_at?: string }

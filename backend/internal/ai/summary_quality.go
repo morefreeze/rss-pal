@@ -72,7 +72,8 @@ func appendDefaultSummaryGuidance(prompt string, detailed bool, brief string) st
 
 // GLM 5.3 defaults to maximum forced reasoning. Extraction needs lightweight
 // reasoning so the existing output budget remains available for the summary.
-// Clone the client: custom templates and unrelated AI calls keep their settings.
+// Applies to default and custom article summaries. Clone the client so
+// unrelated AI calls keep their settings.
 func (s *Summarizer) forDefaultSummary() *Summarizer {
 	selected := *s
 	selected.defaultSummaryReasoning = true

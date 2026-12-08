@@ -59,7 +59,7 @@ func runClassifyCycle(ctx context.Context, articleRepo *repository.ArticleReposi
 			cancel()
 			continue
 		}
-		cls, err := summarizer.ClassifyArticle(cCtx, art.Title, art.Content, vocab)
+		cls, err := classifyBackground(cCtx, summarizer, articleRepo, art, vocab)
 		cancel()
 		if err != nil {
 			if saveErr := articleRepo.FailClassification(art.ID, token, err); saveErr != nil {

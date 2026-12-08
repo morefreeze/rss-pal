@@ -220,8 +220,7 @@ func (s *Summarizer) doCallOnce(ctx context.Context, body []byte, maxTokens int)
 
 // callStream POSTs a streaming chat completion request and invokes onDelta
 // for each non-empty content delta. It returns the full accumulated text.
-// No retry: once any byte has been streamed to the caller, retrying would
-// produce duplicate output. Caller should re-invoke from scratch on error.
+// A token-limited attempt may retry once only before any content is emitted.
 func (s *Summarizer) callStream(ctx context.Context, prompt string, maxTokens int, onDelta func(string)) (string, error) {
 	req := chatStreamRequest{
 		ReasoningEffort: s.summaryReasoningEffort(s.model),
@@ -235,35 +234,7 @@ func (s *Summarizer) callStream(ctx context.Context, prompt string, maxTokens in
 		},
 	}
 
-	body, err := json.Marshal(req)
-	if err != nil {
-		return "", err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", s.baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+s.apiKey)
-	httpReq.Header.Set("Accept", "text/event-stream")
-
-	resp, err := s.doAdmitted(httpReq)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("AI API error %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	result, err := readCompletionStream(resp.Body, onDelta)
-	if err == nil {
-		s.recordSummaryRequest(body)
-	}
-	return result, err
+	return s.doCallStream(ctx, req, onDelta, "AI API error")
 }
 
 type SummaryResult struct {
@@ -339,7 +310,7 @@ func (s *Summarizer) SummarizeStream(ctx context.Context, title, content string,
 func (s *Summarizer) SummarizeWithTemplateStream(ctx context.Context, title, content,
 	briefPromptTpl, detailedPromptTpl string,
 	onBriefDelta, onDetailedDelta func(string)) (*SummaryResult, error) {
-	s = s.forArticle(ctx, content)
+	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, briefPromptTpl, detailedPromptTpl)
 	if s.routingErr != nil {
 		return nil, s.routingErr
@@ -442,7 +413,7 @@ func (s *Summarizer) ExtractTopics(ctx context.Context, title, content string) (
 // SummarizeWithTemplate generates a summary using caller-supplied prompt templates.
 // Templates may contain {title} and {content} placeholders which are replaced before calling the AI.
 func (s *Summarizer) SummarizeWithTemplate(ctx context.Context, title, content, briefPromptTpl, detailedPromptTpl string) (*SummaryResult, error) {
-	s = s.forArticle(ctx, content)
+	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, briefPromptTpl, detailedPromptTpl)
 	if s.routingErr != nil {
 		return nil, s.routingErr
@@ -699,9 +670,7 @@ func buildVisionDetailedPrompt(title, content, urlList, brief string) string {
 请用中文输出精炼总结。`, imageEmbedInstruction, title, content, urlList), true, brief)
 }
 
-// callVisionStream is the streaming companion of callVision. No retry (same
-// reason as callStream: any partial output already delivered to the caller
-// cannot be undone).
+// callVisionStream shares callStream's single zero-output token-limit retry.
 func (s *Summarizer) callVisionStream(ctx context.Context, prompt string, imagePaths []string, maxTokens int, onDelta func(string)) (string, error) {
 	if s.visionModel == "" {
 		return "", errors.New("vision model not configured (call SetVisionModel)")
@@ -721,33 +690,7 @@ func (s *Summarizer) callVisionStream(ctx context.Context, prompt string, imageP
 		StreamOptions:   map[string]bool{"include_usage": true},
 		Messages:        msgs,
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return "", err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", s.baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+s.apiKey)
-	httpReq.Header.Set("Accept", "text/event-stream")
-
-	resp, err := s.doAdmitted(httpReq)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("vision stream error %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	result, err := readCompletionStream(resp.Body, onDelta)
-	if err == nil {
-		s.recordSummaryRequest(body)
-	}
-	return result, err
+	return s.doCallStream(ctx, req, onDelta, "vision stream error")
 }
 
 // SummarizeWithImagesStream is the streaming variant of SummarizeWithImages.

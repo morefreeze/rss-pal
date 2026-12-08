@@ -67,6 +67,9 @@ func main() {
 		log.Fatal(err)
 	}
 	monitorConfig.ExploreBatchLimit = cfg.Explore.FetchBatchLimit
+	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db)
+	stopStability := opsmonitor.StartStabilityMonitor("api", db, monitorService)
+	defer stopStability()
 	monitorRecorder := opsmonitor.NewRecorder(adminDB)
 	defer monitorRecorder.Close()
 	httpServer := newHTTPServer(cfg.Server)
@@ -335,7 +338,7 @@ func main() {
 	apiGroup.POST("/auth/identities/email/code", authGuard.Middleware("verified"), accountAuth.BindEmailCode)
 	apiGroup.POST("/auth/identities/email/verify", authGuard.Middleware("verified"), accountAuth.BindEmailVerify)
 	apiGroup.POST("/auth/identities/:provider/start", authGuard.Middleware("verified"), accountAuth.BindOAuthStart)
-	apiGroup.GET("/admin/monitoring", api.NewAdminMonitoringHandler(adminDB, opsmonitor.NewService(adminDB, monitorConfig, policies)).Get)
+	apiGroup.GET("/admin/monitoring", api.NewAdminMonitoringHandler(adminDB, monitorService).Get)
 	apiGroup.GET("/admin/integrations/englife", englifeHandler.Get)
 	apiGroup.POST("/admin/integrations/englife/pair", englifeHandler.Pair)
 	apiGroup.POST("/admin/integrations/englife/check", englifeHandler.Check)

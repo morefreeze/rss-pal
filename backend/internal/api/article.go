@@ -628,6 +628,7 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 	}
 
 	if serr != nil {
+		log.Printf("summary stream failed article=%d template=%d: %v", id, templateID, serr)
 		_ = h.articleRepo.FailSummary(id, token, serr)
 		stream.stopHeartbeat()
 		if payload, denied := taskBudgetErrorPayload(serr); denied {
