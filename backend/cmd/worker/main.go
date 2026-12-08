@@ -7,10 +7,12 @@ import (
 	"github.com/bytedance/rss-pal/internal/aiusage"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bytedance/rss-pal/internal/ai"
@@ -152,16 +154,23 @@ func main() {
 	dailyDigestRepo := repository.NewDailyDigestRepository(db)
 	weeklyDigestRepo := repository.NewWeeklyDigestRepository(db)
 	heartbeatRepo := repository.NewServiceHeartbeatRepository(db)
-	heartbeatCtx, cancelHeartbeat := context.WithCancel(context.Background())
+	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	heartbeatCtx, cancelHeartbeat := context.WithCancel(rootCtx)
 	defer cancelHeartbeat()
 	startWorkerHeartbeat(heartbeatCtx, heartbeatRepo)
-	pushCtx, cancelPush := context.WithCancel(context.Background())
+	pushCtx, cancelPush := context.WithCancel(rootCtx)
 	defer cancelPush()
 	go mobilepush.Run(pushCtx, db)
 
-	exploreCtx, cancelExplore := context.WithCancel(context.Background())
-	defer cancelExplore()
-	startExploreWorker(exploreCtx, newProductionExploreCycle(db, cfg))
+	exploreCtx, cancelExplore := context.WithCancel(rootCtx)
+	explore := newProductionExploreCycle(db, cfg)
+	defer func() {
+		cancelExplore()
+		explore.Wait(exploreLeaseShutdownGrace)
+	}()
+	startExploreWorker(exploreCtx, explore)
 
 	fetcher := rss.NewFetcher(cfg.RSSHub.BaseURL)
 	contentFetcher := rss.NewContentFetcher()
@@ -211,11 +220,11 @@ func main() {
 	}
 
 	backupRunner := backup.NewRunner(cfg.Database, cfg.Backup)
-	stopBackup := backupRunner.ScheduleDaily(context.Background())
+	stopBackup := backupRunner.ScheduleDaily(rootCtx)
 	defer stopBackup()
 
 	eventRepo := repository.NewEventRepository(db)
-	eventCleanupCtx, cancelEventCleanup := context.WithCancel(context.Background())
+	eventCleanupCtx, cancelEventCleanup := context.WithCancel(rootCtx)
 	defer cancelEventCleanup()
 	go func() {
 		ticker := time.NewTicker(24 * time.Hour)
@@ -239,7 +248,7 @@ func main() {
 	// scanned-PDF clip articles per tick. Lives in its own goroutine so a
 	// long Tesseract pass on one PDF doesn't delay the main feed-fetch
 	// cycle (and vice versa).
-	pdfOCRCtx, cancelPDFOCR := context.WithCancel(context.Background())
+	pdfOCRCtx, cancelPDFOCR := context.WithCancel(rootCtx)
 	defer cancelPDFOCR()
 	go func() {
 		t := time.NewTicker(60 * time.Second)
@@ -254,13 +263,13 @@ func main() {
 		}
 	}()
 
-	linkFetchCtx, cancelLinkFetch := context.WithCancel(context.Background())
+	linkFetchCtx, cancelLinkFetch := context.WithCancel(rootCtx)
 	defer cancelLinkFetch()
 	go runLinkFetchLoop(linkFetchCtx, 3*time.Second, func(ctx context.Context) {
 		processQueuedChildren(ctx, articleRepo, contentFetcher, cfg.Backup.Dir)
 	})
 
-	runWorkerLoops(context.Background(), time.Minute,
+	runWorkerLoops(rootCtx, time.Minute,
 		func(ctx context.Context) {
 			fetchAllFeeds(ctx, feedRepo, articleRepo, fetcher, contentFetcher, summarizer)
 		},

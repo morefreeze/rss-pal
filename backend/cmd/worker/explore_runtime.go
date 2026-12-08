@@ -162,6 +162,14 @@ func (queue *sqlExploreQueue) RecoverExpired(owner string, lease time.Duration) 
 	return queue.repo.RecoverExpired(owner, lease)
 }
 
+func (queue *sqlExploreQueue) RenewRunLeases(ctx context.Context, runID int, leaseToken string, lease time.Duration) (int64, error) {
+	return queue.repo.RenewRunLeases(ctx, runID, leaseToken, lease)
+}
+
+func (queue *sqlExploreQueue) ExpireRunLeases(ctx context.Context, runID int, leaseToken string) (int64, error) {
+	return queue.repo.ExpireRunLeases(ctx, runID, leaseToken)
+}
+
 func (queue *sqlExploreQueue) FinishRun(runID int, cause error) error {
 	status, message := model.ExploreFetchRunDone, any(nil)
 	if cause != nil {

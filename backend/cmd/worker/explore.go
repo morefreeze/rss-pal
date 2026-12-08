@@ -20,12 +20,16 @@ const (
 	exploreMaxBatchLimit      = 500
 	exploreDefaultConcurrency = 5
 	exploreMaxConcurrency     = 5
-	exploreDefaultLease       = 20 * time.Minute
+	exploreDefaultLease       = 5 * time.Minute
+	exploreLeaseRenewInterval = time.Minute
+	exploreLeaseShutdownGrace = 5 * time.Second
 	exploreQueueCooldown      = time.Minute
-	// The last queue position must remain leased while earlier concurrency
-	// waves perform the initial source request and every discovery candidate.
+	// Single-task worst case: initial source request plus every discovery
+	// alternate. With periodic lease renewal during batch execution, the lease
+	// only needs to cover one task's worst case plus safety margin rather than
+	// all waves of a 500-task batch, bounding crash recovery to a few minutes.
 	exploreTaskWorstCaseDuration  = time.Duration(explorelogic.SourceFetchMaxRequests) * explorelogic.SourceFetchRequestTimeout
-	exploreLeaseSafetyMargin      = 5 * time.Minute
+	exploreLeaseSafetyMargin      = 2 * time.Minute
 	exploreSnapshotStaleAfter     = 45 * time.Minute
 	exploreColdSnapshotStaleAfter = time.Minute
 )
@@ -43,6 +47,11 @@ type exploreQueueDispatcher interface {
 	RecoverExpired(string, time.Duration) (*repository.ExploreFetchRun, []repository.ExploreQueueTask, error)
 	ClaimRun(time.Time, string, time.Duration, int) (*repository.ExploreFetchRun, []repository.ExploreQueueTask, error)
 	FinishRun(int, error) error
+}
+
+type exploreLeaseMaintainer interface {
+	RenewRunLeases(context.Context, int, string, time.Duration) (int64, error)
+	ExpireRunLeases(context.Context, int, string) (int64, error)
 }
 
 type exploreTaskHandler interface {
@@ -72,17 +81,18 @@ func (result exploreSnapshotGenerationResult) NeedsRetry() bool {
 }
 
 type exploreCycleDeps struct {
-	clock            exploreClock
-	registry         exploreRegistrySyncer
-	queue            exploreQueueDispatcher
-	taskHandler      exploreTaskHandler
-	snapshots        exploreSnapshotRunner
-	cleanup          exploreSnapshotCleaner
-	batchLimit       int
-	fetchConcurrency int
-	leaseDuration    time.Duration
-	owner            string
-	logger           *log.Logger
+	clock              exploreClock
+	registry           exploreRegistrySyncer
+	queue              exploreQueueDispatcher
+	taskHandler        exploreTaskHandler
+	snapshots          exploreSnapshotRunner
+	cleanup            exploreSnapshotCleaner
+	batchLimit         int
+	fetchConcurrency   int
+	leaseDuration      time.Duration
+	leaseRenewInterval time.Duration
+	owner              string
+	logger             *log.Logger
 }
 
 // exploreCycle makes independent launch decisions for fixed provider/snapshot
@@ -90,6 +100,7 @@ type exploreCycleDeps struct {
 type exploreCycle struct {
 	deps            exploreCycleDeps
 	mu              sync.Mutex
+	batchWG         sync.WaitGroup
 	providerWindows map[time.Time]struct{}
 	snapshotSlots   map[time.Time]struct{}
 	cleanupDays     map[string]struct{}
@@ -116,6 +127,12 @@ func newExploreCycle(deps exploreCycleDeps) *exploreCycle {
 	if required := requiredExploreLeaseDuration(deps.batchLimit, deps.fetchConcurrency); deps.leaseDuration < required {
 		deps.leaseDuration = required
 	}
+	if deps.leaseRenewInterval <= 0 {
+		deps.leaseRenewInterval = exploreLeaseRenewInterval
+	}
+	if maxInterval := deps.leaseDuration / 3; maxInterval > 0 && deps.leaseRenewInterval > maxInterval {
+		deps.leaseRenewInterval = maxInterval
+	}
 	if deps.owner == "" {
 		deps.owner = newExploreWorkerOwner()
 	}
@@ -130,17 +147,8 @@ func newExploreCycle(deps exploreCycleDeps) *exploreCycle {
 	}
 }
 
-func requiredExploreLeaseDuration(batchLimit, concurrency int) time.Duration {
-	if batchLimit <= 0 || batchLimit > exploreMaxBatchLimit {
-		batchLimit = exploreMaxBatchLimit
-	}
-	if concurrency <= 0 {
-		concurrency = exploreDefaultConcurrency
-	} else if concurrency > exploreMaxConcurrency {
-		concurrency = exploreMaxConcurrency
-	}
-	waves := (batchLimit + concurrency - 1) / concurrency
-	return time.Duration(waves)*exploreTaskWorstCaseDuration + exploreLeaseSafetyMargin
+func requiredExploreLeaseDuration(_, _ int) time.Duration {
+	return exploreTaskWorstCaseDuration + exploreLeaseSafetyMargin
 }
 
 func newExploreWorkerOwner() string {
@@ -157,7 +165,11 @@ func (cycle *exploreCycle) Run(ctx context.Context) {
 	}
 	now := cycle.deps.clock.Now()
 	if cycle.deps.queue != nil && cycle.markQueueStarted(now) {
-		go cycle.runQueueBatch(ctx)
+		cycle.batchWG.Add(1)
+		go func() {
+			defer cycle.batchWG.Done()
+			cycle.runQueueBatch(ctx)
+		}()
 	}
 	if cycle.deps.snapshots != nil && cycle.markColdStarted() {
 		go func() {
@@ -305,11 +317,11 @@ func (cycle *exploreCycle) processQueueWindow(ctx context.Context, window time.T
 		cycle.deps.logger.Printf("explore queue_recover window=%s error=true", window.Format(time.RFC3339))
 		return
 	}
-	if ctx.Err() != nil {
-		return
-	}
 	if run != nil && len(tasks) > 0 {
 		cycle.processTaskRun(ctx, run, tasks)
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	run, tasks, err = cycle.deps.queue.ClaimRun(window, cycle.deps.owner, cycle.deps.leaseDuration, cycle.deps.batchLimit)
@@ -323,8 +335,75 @@ func (cycle *exploreCycle) processQueueWindow(ctx context.Context, window time.T
 	cycle.processTaskRun(ctx, run, tasks)
 }
 
+func (cycle *exploreCycle) Wait(timeout time.Duration) {
+	if cycle == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		cycle.batchWG.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func exploreBatchLeaseToken(tasks []repository.ExploreQueueTask) string {
+	for _, task := range tasks {
+		if task.LeaseToken != nil && *task.LeaseToken != "" {
+			return *task.LeaseToken
+		}
+	}
+	return ""
+}
+
 func (cycle *exploreCycle) processTaskRun(ctx context.Context, run *repository.ExploreFetchRun, tasks []repository.ExploreQueueTask) {
 	started := time.Now()
+	maintainer, _ := cycle.deps.queue.(exploreLeaseMaintainer)
+	leaseToken := exploreBatchLeaseToken(tasks)
+
+	var stopHeartbeat func()
+	if maintainer != nil && leaseToken != "" && ctx.Err() == nil {
+		hbCtx, cancelHB := context.WithCancel(ctx)
+		hbDone := make(chan struct{})
+		interval := cycle.deps.leaseRenewInterval
+		if interval <= 0 {
+			interval = exploreLeaseRenewInterval
+		}
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-ticker.C:
+					renewCtx, cancelRenew := context.WithTimeout(hbCtx, exploreLeaseShutdownGrace)
+					renewed, err := maintainer.RenewRunLeases(renewCtx, run.ID, leaseToken, cycle.deps.leaseDuration)
+					cancelRenew()
+					if err != nil && hbCtx.Err() == nil {
+						cycle.deps.logger.Printf("explore lease_renew run_id=%d error=true", run.ID)
+					} else if err == nil && renewed == 0 {
+						return
+					}
+				}
+			}
+		}()
+		stopHeartbeat = func() {
+			cancelHB()
+			<-hbDone
+		}
+	}
+
 	jobs := make(chan repository.ExploreQueueTask)
 	var workers sync.WaitGroup
 	var failures atomic.Int32
@@ -356,6 +435,19 @@ func (cycle *exploreCycle) processTaskRun(ctx context.Context, run *repository.E
 	}
 	close(jobs)
 	workers.Wait()
+	if stopHeartbeat != nil {
+		stopHeartbeat()
+	}
+	if ctx.Err() != nil && maintainer != nil && leaseToken != "" {
+		expireCtx, cancelExpire := context.WithTimeout(context.Background(), exploreLeaseShutdownGrace)
+		released, err := maintainer.ExpireRunLeases(expireCtx, run.ID, leaseToken)
+		cancelExpire()
+		if err != nil {
+			cycle.deps.logger.Printf("explore lease_release run_id=%d error=true", run.ID)
+		} else if released > 0 {
+			cycle.deps.logger.Printf("explore lease_release run_id=%d released=%d", run.ID, released)
+		}
+	}
 	failureCount := int(failures.Load())
 	var runErr error
 	if failureCount > 0 {

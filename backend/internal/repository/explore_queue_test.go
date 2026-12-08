@@ -1,6 +1,7 @@
 package repository_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -689,5 +690,75 @@ func TestExploreRediscoveryDoesNotResetProcessingProgress(t *testing.T) {
 	task, err := repo.Enqueue(sourceID, taskType, repository.ExplorePriorityStructuredProvider)
 	if err != nil || task == nil || !task.UpdatedAt.Equal(before) {
 		t.Fatalf("rediscovery fabricated progress: task=%+v err=%v", task, err)
+	}
+}
+
+func TestExploreQueueRenewAndExpireRunLeasesAreFencedAndPreserveProgressTimestamps(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	repo := repository.NewExploreQueueRepository(db)
+	enqueueExploreTasks(t, db, repo, 1, repository.ExplorePriorityRefresh)
+	var providerID int
+	if err := db.QueryRow(`SELECT id FROM explore_registry_providers WHERE provider_key='related-sites'`).Scan(&providerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO explore_related_tasks (provider_id, canonical_seed_url, status, priority, not_before) VALUES ($1, 'https://seed.example/a', 'pending', 250, CURRENT_TIMESTAMP)`, providerID); err != nil {
+		t.Fatal(err)
+	}
+
+	run, tasks, err := repo.ClaimRun(time.Now().Truncate(time.Minute), "worker-a", 2*time.Minute, 10)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("claim run=%+v tasks=%d err=%v", run, len(tasks), err)
+	}
+	token := exploreTaskToken(t, tasks[0])
+
+	var srcUpdatedBefore, srcExpBefore, relUpdatedBefore, relExpBefore time.Time
+	if err := db.QueryRow(`SELECT updated_at, lease_expires_at FROM explore_fetch_queue WHERE run_id=$1`, run.ID).Scan(&srcUpdatedBefore, &srcExpBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT updated_at, lease_expires_at FROM explore_related_tasks WHERE run_id=$1`, run.ID).Scan(&relUpdatedBefore, &relExpBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong token must renew 0 rows.
+	if n, err := repo.RenewRunLeases(context.Background(), run.ID, "wrong-token", 10*time.Minute); err != nil || n != 0 {
+		t.Fatalf("wrong token renewed n=%d err=%v", n, err)
+	}
+
+	// Valid token extends both queues without changing updated_at.
+	if n, err := repo.RenewRunLeases(context.Background(), run.ID, token, 10*time.Minute); err != nil || n != 2 {
+		t.Fatalf("renew n=%d err=%v, want 2", n, err)
+	}
+	var srcUpdatedAfter, srcExpAfter, relUpdatedAfter, relExpAfter time.Time
+	if err := db.QueryRow(`SELECT updated_at, lease_expires_at FROM explore_fetch_queue WHERE run_id=$1`, run.ID).Scan(&srcUpdatedAfter, &srcExpAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT updated_at, lease_expires_at FROM explore_related_tasks WHERE run_id=$1`, run.ID).Scan(&relUpdatedAfter, &relExpAfter); err != nil {
+		t.Fatal(err)
+	}
+	if !srcExpAfter.After(srcExpBefore.Add(5*time.Minute)) || !relExpAfter.After(relExpBefore.Add(5*time.Minute)) {
+		t.Fatalf("leases not extended: src %v->%v rel %v->%v", srcExpBefore, srcExpAfter, relExpBefore, relExpAfter)
+	}
+	if !srcUpdatedAfter.Equal(srcUpdatedBefore) || !relUpdatedAfter.Equal(relUpdatedBefore) {
+		t.Fatalf("RenewRunLeases fabricated updated_at progress: src %v->%v rel %v->%v", srcUpdatedBefore, srcUpdatedAfter, relUpdatedBefore, relUpdatedAfter)
+	}
+
+	// Wrong token must expire 0 rows.
+	if n, err := repo.ExpireRunLeases(context.Background(), run.ID, "wrong-token"); err != nil || n != 0 {
+		t.Fatalf("wrong token expired n=%d err=%v", n, err)
+	}
+
+	// Valid token immediately expires both tasks without burning attempts, enabling immediate RecoverExpired.
+	if n, err := repo.ExpireRunLeases(context.Background(), run.ID, token); err != nil || n != 2 {
+		t.Fatalf("expire n=%d err=%v, want 2", n, err)
+	}
+	recovered, leased, err := repo.RecoverExpired("worker-b", 5*time.Minute)
+	if err != nil || recovered == nil || recovered.ID != run.ID || len(leased) != 2 {
+		t.Fatalf("immediate recovery after ExpireRunLeases failed: run=%+v tasks=%d err=%v", recovered, len(leased), err)
+	}
+	for _, task := range leased {
+		if task.Attempts != 0 {
+			t.Fatalf("graceful expire burned attempts on task %d: attempts=%d", task.ID, task.Attempts)
+		}
 	}
 }
