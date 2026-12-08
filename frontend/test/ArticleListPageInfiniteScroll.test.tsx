@@ -768,7 +768,7 @@ describe('ArticleListPage automatic pagination', () => {
     expect(screen.queryByPlaceholderText('搜索订阅...')).toBeNull()
   })
 
-  it('syncs feed source links into the mounted article list without resetting other filters', async () => {
+  it('syncs feed source links into the mounted list, leaving saved mode while preserving unread', async () => {
     sessionStorage.setItem('unreadOnly', 'true')
     sessionStorage.setItem('savedOnly', 'true')
     apiMocks.getFeeds.mockResolvedValue([
@@ -799,7 +799,7 @@ describe('ArticleListPage automatic pagination', () => {
 
     await waitFor(() => {
       expect(apiMocks.getArticles).toHaveBeenCalledWith(
-        expect.objectContaining({ feed_id: 3, offset: 0, saved: true, unread: true }),
+        expect.objectContaining({ feed_id: 3, offset: 0, saved: undefined, unread: true }),
       )
     })
     expect(sessionStorage.getItem('selectedFeed')).toBe('3')

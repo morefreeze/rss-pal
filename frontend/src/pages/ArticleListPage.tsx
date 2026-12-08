@@ -370,6 +370,7 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
     return readListPreference('unreadOnly') === 'true'
   })
   const [savedOnly, setSavedOnly] = useState(() => {
+    if (searchParams.has('feed_id')) return false
     if (savedRedirect) return true
     return readListPreference('savedOnly') === 'true'
   })
@@ -470,12 +471,14 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
     if (element) element.scrollTo(0, 0)
     else window.scrollTo(0, 0)
   }
-  const handleFeedSelect = useCallback((val: number | null) => {
+  const handleFeedSelect = useCallback((val: number | null, saved = false) => {
     setSelectedFeed(val)
+    setSavedOnly(saved)
     try { sessionStorage.setItem('selectedFeed', JSON.stringify(val)) } catch {}
     const pickedClip = val != null && feeds.find(f => f.id === val)?.feed_type === 'clip'
     const nextParams = new URLSearchParams(searchParams)
     nextParams.delete('q')
+    nextParams.delete('saved')
     if (val != null) nextParams.set('feed_id', String(val))
     else nextParams.delete('feed_id')
     if (pickedClip && !wantsClip) {
@@ -483,8 +486,12 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
     } else if (!pickedClip && wantsClip) {
       nextParams.delete('view')
     }
-    setSearchParams(nextParams)
-  }, [feeds, wantsClip, searchParams, setSearchParams])
+    // Always change the list route, including when the cached list is beside
+    // /articles/:id. A single navigation closes the reader without restoring
+    // its old listPath or dropping the filter with location.state.from.
+    navigate(`/articles${nextParams.size ? `?${nextParams}` : ''}`)
+    workspace?.getListScrollElement()?.scrollTo(0, 0)
+  }, [feeds, wantsClip, searchParams, navigate, workspace])
 
   const previousFeedParam = useRef(searchParams.get('feed_id'))
   useEffect(() => {
@@ -499,10 +506,12 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
       return
     }
     const nextFeed = parseInt(raw, 10)
-    if (!Number.isFinite(nextFeed) || nextFeed <= 0 || nextFeed === selectedFeed) return
+    if (!Number.isFinite(nextFeed) || nextFeed <= 0) return
+    setSavedOnly(false)
+    if (nextFeed === selectedFeed) return
     setSelectedFeed(nextFeed)
     try { sessionStorage.setItem('selectedFeed', JSON.stringify(nextFeed)) } catch {}
-  }, [searchParams, wantsClip])
+  }, [searchParams, wantsClip, workspace?.isActive])
 
   const handleSourceFilter = useCallback((feedId: number) => {
     if (searchTimeout.current) {
@@ -1023,7 +1032,7 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
       {workspace && !isClippingMode && <WorkspaceSidebar>
         <div className="workspace-source-list">
           <button type="button" className="saved-row" aria-pressed={selectedFeed === null && !savedOnly} onClick={() => { setSavedOnly(false); handleFeedSelect(null) }}>全部文章</button>
-          <button type="button" className="saved-row" aria-pressed={savedOnly} onClick={() => { setSavedOnly(true); setUnreadOnly(false); handleFeedSelect(null) }}>已保存</button>
+          <button type="button" className="saved-row" aria-pressed={savedOnly} onClick={() => { setUnreadOnly(false); handleFeedSelect(null, true) }}>已保存</button>
           <h3 className="saved-section-title">订阅来源</h3>
           {feeds.filter(feed => feed.feed_type !== 'clip').map(feed => <button key={feed.id} type="button" className="saved-row" aria-pressed={selectedFeed === feed.id} onClick={() => handleFeedSelect(feed.id)}>
             <span className="saved-row-label">{feed.title || feed.url}</span><span className="saved-row-count">{feed.unread_count || ''}</span>
@@ -1175,7 +1184,7 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
               {compactToolbar && hasOverflow && (
                 <OverflowMenu title="列表选项">
                   {!workspace && searchEl}
-                  {!workspace && feedSelectEl}
+                  {feedSelectEl}
                   {sortEl}
                   {groupEl}
                 </OverflowMenu>

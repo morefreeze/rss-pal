@@ -5,6 +5,8 @@ import { within } from '../utils/firstArticle'
 import SourceDirectory from '../components/SourceDirectory'
 import { parsePublicationDate } from '../utils/publicationDate'
 import OPMLTransfer from '../components/OPMLTransfer'
+import UiIcon from '../components/UiIcon'
+import { buildFeedFilterPath, rememberFeedFilter } from '../utils/feedFilterLink'
 import { useState, useEffect, useRef } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { getFeeds, getArticles, addFeed, deleteFeed, fetchFeedNow, previewFeed, toggleFeedActive, createOneoffLinkSet, capturePDFURL, getMyBookmarkletToken, Feed, FeedPreview } from '../api/client'
@@ -61,6 +63,23 @@ export default function FeedListPage() {
   }, [])
   const navigate = useNavigate()
   const location = useLocation()
+  const [directoryExpanded, setDirectoryExpanded] = useState(() => {
+    try { return localStorage.getItem('rsspal:source-directory:expanded') !== 'false' } catch { return true }
+  })
+  const directorySection = useRef<HTMLElement>(null)
+  const [scrollToDirectory, setScrollToDirectory] = useState(false)
+  useEffect(() => {
+    try { localStorage.setItem('rsspal:source-directory:expanded', String(directoryExpanded)) } catch {}
+  }, [directoryExpanded])
+  useEffect(() => {
+    if (!scrollToDirectory || !directoryExpanded) return
+    directorySection.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+    setScrollToDirectory(false)
+  }, [directoryExpanded, scrollToDirectory])
+  const showDirectory = () => {
+    setDirectoryExpanded(true)
+    setScrollToDirectory(true)
+  }
   const [feeds, setFeeds] = useState<Feed[]>([])
   const [newUrl, setNewUrl] = useState('')
   const [loading, setLoading] = useState(true)
@@ -387,9 +406,9 @@ export default function FeedListPage() {
     }
   }
 
-  const handleCardClick = (feedId: number) => {
-    try { sessionStorage.setItem('selectedFeed', JSON.stringify(feedId)) } catch {}
-    navigate('/articles')
+  const handleCardClick = (feed: Feed) => {
+    rememberFeedFilter(feed.id)
+    navigate(buildFeedFilterPath(feed.id, '', feed.feed_type))
   }
 
   const formatDate = (dateStr: string | null) => {
@@ -409,14 +428,9 @@ export default function FeedListPage() {
       </div>
       {packStatus && <div className="card mb-2" role="status"><p>{packStatus}</p><Link to={packActions?.read ?? '/articles'}>进入阅读台 →</Link>{' · '}{packActions ? <Link to={packActions.retry}>重试这个合集</Link> : <Link to="/packs">浏览精选合集</Link>}</div>}
 
-      <details id="opml" className="card mb-2" open={location.hash === '#opml' || feeds.length > 0}>
-        <summary>导入 / 导出 OPML</summary>
-        <OPMLTransfer onImported={loadFeeds} />
-      </details>
-      {feeds.length === 0 && <p className="text-sm mb-2">从下方添加订阅，或 <a href="#source-directory-title">浏览精选推荐</a>。所有订阅仅属于你个人。</p>}
+      {feeds.length === 0 && <p className="text-sm mb-2">从下方添加订阅，或 <a href="#source-directory-title" onClick={event => { event.preventDefault(); showDirectory() }}>浏览精选推荐</a>。所有订阅仅属于你个人。</p>}
 
-      <div className="card mb-2" aria-label="订阅可见范围" hidden={feeds.length === 0}>
-        <strong>订阅可见范围</strong>
+      <div className="text-sm text-muted mb-2" aria-label="订阅可见范围" hidden={feeds.length === 0}>
         <p className="text-sm text-muted mt-1">每个人的订阅独立管理，暂停、恢复和删除只影响自己，管理员也一样。</p>
         <p className="text-sm text-muted mt-1">热门推荐对所有人开放，但不会自动加入订阅。点击预览后，需要确认订阅才会加入你的列表。</p>
       </div>
@@ -579,10 +593,15 @@ export default function FeedListPage() {
 
       </div>
 
-      <section className="card mb-2" aria-labelledby="source-directory-title">
-        <h3 id="source-directory-title">推荐源分类目录</h3>
-        <p className="text-sm text-muted mt-1">按 Folo 的 17 个分类浏览完整平台与订阅项，也可查看精选推荐。</p>
-        <div id="popular-feeds-groups">
+      <section ref={directorySection} className="card mb-2" aria-labelledby="source-directory-title">
+        <div className="flex-between">
+          <h3 id="source-directory-title">推荐源分类目录</h3>
+          <button type="button" className="btn-ghost btn-sm" aria-expanded={directoryExpanded} aria-controls="popular-feeds-groups" onClick={() => setDirectoryExpanded(value => !value)}>
+            <UiIcon name={directoryExpanded ? 'chevronUp' : 'chevronDown'} size={14} />{directoryExpanded ? '收起' : '展开'}
+          </button>
+        </div>
+        <div id="popular-feeds-groups" hidden={!directoryExpanded}>
+          <p className="text-sm text-muted mt-1">按 Folo 的 17 个分类浏览完整平台与订阅项，也可查看精选推荐。</p>
           {catalogLoading && <p role="status">正在加载推荐…</p>}
           {catalogError && <div role="alert">推荐目录加载失败 <button type="button" className="secondary" onClick={() => void loadCatalog()}>重试加载推荐</button></div>}
           {!catalogLoading && !catalogError && catalog.length === 0 && <p className="text-muted">暂无已上架的推荐</p>}
@@ -597,24 +616,22 @@ export default function FeedListPage() {
       {feeds.length === 0 ? (
         <div className="card">
           <p className="text-muted">你还没有订阅。可以从推荐源分类目录中选择，也可以在上方输入订阅地址。</p>
-          <button type="button" className="secondary mt-1" onClick={() => {
-            document.getElementById('popular-feeds-groups')?.scrollIntoView?.({ block: 'nearest' })
-          }}>查看推荐目录</button>
+          <button type="button" className="secondary mt-1" onClick={showDirectory}>查看推荐目录</button>
         </div>
       ) : (
         feeds.map(feed => (
           <div
             key={feed.id}
             className="card card-clickable"
-            onClick={() => handleCardClick(feed.id)}
+            onClick={() => handleCardClick(feed)}
           >
             <div className="flex-between">
               <div className="feed-source-summary" style={{ flex: 1, minWidth: 0 }}>
                 <Link
-                  to="/articles"
+                  to={buildFeedFilterPath(feed.id, '', feed.feed_type)}
                   onClick={(e) => {
                     e.stopPropagation()
-                    try { sessionStorage.setItem('selectedFeed', JSON.stringify(feed.id)) } catch {}
+                    rememberFeedFilter(feed.id)
                   }}
                   style={{ display: 'block', color: 'inherit', textDecoration: 'none' }}
                 >
@@ -673,6 +690,10 @@ export default function FeedListPage() {
           </div>
         ))
       )}
+      <details id="opml" className="card mb-2" open={location.hash === '#opml'}>
+        <summary>导入 / 导出 OPML</summary>
+        <OPMLTransfer onImported={loadFeeds} />
+      </details>
     </div>
   )
 }
