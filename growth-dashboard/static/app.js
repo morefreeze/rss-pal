@@ -1,0 +1,582 @@
+(function () {
+  "use strict";
+
+  const state = {
+    payload: null,
+    windowKey: "7d",
+    chartTab: "traffic",
+    platformFilter: "all",
+    loadedAtMs: Date.now(),
+  };
+
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatDuration(seconds) {
+    const s = Math.max(0, Math.floor(seconds));
+    if (s <= 0) return "已就绪";
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    if (h >= 24) {
+      const d = Math.floor(h / 24);
+      const remH = h % 24;
+      return `${d}天 ${remH}时 ${m}分`;
+    }
+    if (h > 0) {
+      return `${h}时 ${String(m).padStart(2, "0")}分`;
+    }
+    return `${m}分 ${String(sec).padStart(2, "0")}秒`;
+  }
+
+  function elapsedSinceLoadSec() {
+    return Math.max(0, Math.floor((Date.now() - state.loadedAtMs) / 1000));
+  }
+
+  function stateTagClass(level) {
+    if (level === "ok" || level === "ready") return "state-ok";
+    if (level === "warning" || level === "cooldown" || level === "waiting_window") return "state-warn";
+    if (level === "blocked" || level === "quota_full" || level === "danger") return "state-danger";
+    return "state-neutral";
+  }
+
+  function renderAlerts(payload) {
+    const el = document.getElementById("alert-banner");
+    const messages = [];
+    let isDanger = false;
+
+    const compliance = payload.ops.compliance || {};
+    if (compliance.xhs_blocked_active && compliance.xhs_blocked_active.length > 0) {
+      isDanger = true;
+      const titles = compliance.xhs_blocked_active.map((n) => n.title).join("、");
+      messages.push(`小红书审核预警：存在未通过或限流的在架笔记（${titles}），请立刻进入创作者后台查看修改建议。`);
+    }
+
+    if (payload.db.status === "error" || payload.db.status === "fallback" || payload.db.status === "degraded") {
+      messages.push(
+        `生产库实时连接降级（${payload.db.source}）：${payload.db.error || "已回退至最近巡检快照"}`
+      );
+    }
+
+    if (messages.length === 0) {
+      el.classList.add("is-hidden");
+      el.textContent = "";
+      return;
+    }
+
+    el.classList.remove("is-hidden");
+    el.classList.toggle("is-warn", !isDanger);
+    el.textContent = messages.join(" ");
+  }
+
+  function renderGoalAndKPIs(payload) {
+    const goal = payload.goal;
+    const dbUsers = payload.db.users || {};
+    const funnel = state.windowKey === "30d" ? payload.db.funnel_30d : payload.db.funnel_7d;
+    const rates = (funnel && funnel.rates) || {};
+    const compliance = payload.ops.compliance || {};
+
+    document.getElementById("goal-subtitle").textContent =
+      `基线 ${goal.baseline_users} 人，目标 ${goal.target_users} 人（净增 ${goal.goal_net_new} 人），当前剩余 ${goal.remaining} 人`;
+    document.getElementById("goal-ratio").textContent =
+      `+${goal.net_new} / ${goal.goal_net_new} (${goal.progress_pct}%)`;
+    document.getElementById("goal-progress-fill").style.width = `${Math.max(goal.progress_pct, goal.net_new > 0 ? 1.5 : 0)}%`;
+
+    document.getElementById("kpi-total-users").textContent = String(goal.total_users);
+    document.getElementById("kpi-total-meta").textContent =
+      `较基线 +${goal.net_new} 人，目标 ${goal.target_users} 人`;
+
+    document.getElementById("kpi-new-users").textContent = `+${dbUsers.new_24h ?? 0}`;
+    document.getElementById("kpi-new-meta").textContent =
+      `24h +${dbUsers.new_24h ?? 0} / 72h +${dbUsers.new_72h ?? 0} / 7d +${dbUsers.new_7d ?? 0}`;
+
+    document.getElementById("kpi-conversion").textContent = `${rates.visitor_to_cta_pct ?? 0}%`;
+    document.getElementById("kpi-conversion-meta").textContent =
+      `访客到 CTA ${rates.visitor_to_cta_pct ?? 0}% / CTA 到注册 ${rates.cta_to_register_pct ?? 0}%`;
+
+    const pending = payload.ops.pending_replies_total ?? 0;
+    const xhsPub = compliance.xhs_active_published ?? 0;
+    const xhsTot = compliance.xhs_active_total ?? 0;
+    document.getElementById("kpi-health").textContent = pending === 0 ? "0 待回复" : `${pending} 待回复`;
+    document.getElementById("kpi-health-meta").textContent =
+      `小红书在架 ${xhsPub}/${xhsTot} 已发布，${compliance.all_healthy ? "无新增违规" : "存在审核告警"}`;
+
+    const dbStamp = payload.db.fetched_at_cst || payload.db.db_now || "未知";
+    const opsStamp = payload.ops.captured_at || payload.ops.log_updated_label || "未知";
+    const queryNote = payload.db.query_ms ? ` (${payload.db.query_ms}ms)` : "";
+    document.getElementById("data-freshness").textContent =
+      `生产库 ${dbStamp}${queryNote} · 渠道快照 ${opsStamp}`;
+  }
+
+  function renderFunnel(payload) {
+    const funnel = state.windowKey === "30d" ? payload.db.funnel_30d : payload.db.funnel_7d;
+    const labelDays = state.windowKey === "30d" ? "30" : "7";
+    document.getElementById("funnel-caption").textContent =
+      `过去 ${labelDays} 天去重访客 (UV) 与触发事件数 (PV)`;
+
+    const share = funnel.share_view || { uv: 0, events: 0 };
+    const directRead = funnel.direct_first_read || { uv: 0, events: 0 };
+    document.getElementById("funnel-share-meta").textContent =
+      `分享页访问 ${share.uv} UV / ${share.events} PV · 直接首读 ${directRead.uv} UV`;
+
+    const stages = funnel.stages || [];
+    const maxUv = Math.max(1, ...stages.map((s) => s.uv));
+    const html = stages
+      .map((s, idx) => {
+        const widthPct = s.uv > 0 ? Math.max(2.5, (s.uv / maxUv) * 100) : 0;
+        const stepRate = s.step_conv_pct !== null && s.step_conv_pct !== undefined ? ` (${s.step_conv_pct}%)` : "";
+        const fillClass = idx >= 2 ? "funnel-bar-fill is-deep" : "funnel-bar-fill";
+        return `
+          <div class="funnel-row">
+            <div class="funnel-name">${esc(s.label)}</div>
+            <div class="funnel-bar-track">
+              <div class="${fillClass}" style="width: ${widthPct.toFixed(1)}%"></div>
+            </div>
+            <div class="funnel-nums"><strong>${s.uv} UV</strong> / ${s.events}${esc(stepRate)}</div>
+          </div>
+        `;
+      })
+      .join("");
+    document.getElementById("funnel-list").innerHTML = html;
+  }
+
+  function buildLineSvg(seriesList, labels, yLabel) {
+    const w = 560;
+    const h = 216;
+    const padL = 34;
+    const padR = 14;
+    const padT = 16;
+    const padB = 28;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+    const allVals = seriesList.flatMap((s) => s.values);
+    const maxVal = Math.max(1, ...allVals);
+    const count = Math.max(1, labels.length);
+
+    function xAt(i) {
+      if (count === 1) return padL + plotW / 2;
+      return padL + (i / (count - 1)) * plotW;
+    }
+
+    function yAt(v) {
+      return padT + plotH - (v / maxVal) * plotH;
+    }
+
+    const gridLines = [0, 0.5, 1]
+      .map((ratio) => {
+        const val = Math.round(maxVal * ratio);
+        const y = yAt(val);
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#e6eaf0" stroke-width="1" />
+          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#6b7280" font-size="11">${val}</text>
+        `;
+      })
+      .join("");
+
+    const xTicks = labels
+      .map((lbl, idx) => {
+        if (idx !== 0 && idx !== labels.length - 1 && idx % 3 !== 0) return "";
+        const x = xAt(idx);
+        return `<text x="${x.toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="#6b7280" font-size="11">${esc(lbl.slice(5))}</text>`;
+      })
+      .join("");
+
+    const paths = seriesList
+      .map((s) => {
+        const pts = s.values.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`);
+        const dots = s.values
+          .map(
+            (v, i) =>
+              `<circle cx="${xAt(i).toFixed(1)}" cy="${yAt(v).toFixed(1)}" r="2.8" fill="${s.color}"><title>${esc(labels[i])}: ${v} ${esc(s.name)}</title></circle>`
+          )
+          .join("");
+        return `
+          <polyline fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${pts.join(" ")}" />
+          ${dots}
+        `;
+      })
+      .join("");
+
+    const legend = seriesList
+      .map(
+        (s) =>
+          `<span class="legend-item"><span class="legend-swatch" style="background:${s.color}"></span>${esc(s.name)}</span>`
+      )
+      .join("");
+
+    return `
+      <div class="chart-legend">${legend}<span class="muted" style="margin-left:auto">${esc(yLabel)}</span></div>
+      <svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(yLabel)}">
+        ${gridLines}
+        ${xTicks}
+        ${paths}
+      </svg>
+    `;
+  }
+
+  function renderChart(payload) {
+    const stage = document.getElementById("chart-stage");
+    const tab = state.chartTab;
+
+    if (tab === "traffic") {
+      const rows = payload.db.daily_traffic_14d || [];
+      if (rows.length === 0) {
+        stage.innerHTML = `<div class="empty-cell">暂无 14 日逐日趋势数据（等待生产库实时查询）</div>`;
+        return;
+      }
+      stage.innerHTML = buildLineSvg(
+        [
+          { name: "总访客 UV", color: "#1447b8", values: rows.map((r) => r.total_uv) },
+          { name: "落地页 UV", color: "#0f766e", values: rows.map((r) => r.landing_uv) },
+          { name: "站外引流 UV", color: "#b45309", values: rows.map((r) => r.acquisition_uv) },
+        ],
+        rows.map((r) => r.day),
+        "近 14 天 CST"
+      );
+      return;
+    }
+
+    if (tab === "users") {
+      const rows = payload.db.daily_users_14d || [];
+      if (rows.length === 0) {
+        stage.innerHTML = `<div class="empty-cell">暂无 14 日用户增长曲线</div>`;
+        return;
+      }
+      stage.innerHTML = buildLineSvg(
+        [
+          { name: "累计用户数", color: "#1447b8", values: rows.map((r) => r.cumulative_users) },
+          { name: "当日新增", color: "#0f766e", values: rows.map((r) => r.new_users) },
+        ],
+        rows.map((r) => r.day),
+        "累计与日增"
+      );
+      return;
+    }
+
+    // Sources tab
+    const sources = payload.db.traffic_sources || [];
+    if (sources.length === 0) {
+      stage.innerHTML = `<div class="empty-cell">暂无流量来源数据</div>`;
+      return;
+    }
+    const maxPv72 = Math.max(1, ...sources.map((s) => s.pv_72h));
+    const colorMap = {
+      internal: "#1447b8",
+      direct: "#0f766e",
+      campaign: "#b45309",
+      external: "#6d28d9",
+    };
+    const labelMap = {
+      internal: "站内阅读",
+      direct: "直接访问",
+      campaign: "活动链接",
+      external: "外部来源",
+    };
+    const rowsHtml = sources
+      .map((s) => {
+        const pct = Math.max(3, (s.pv_72h / maxPv72) * 100);
+        const color = colorMap[s.source] || "#4b5563";
+        return `
+          <div class="source-row">
+            <div class="source-name">${esc(labelMap[s.source] || s.source)}</div>
+            <div class="source-track">
+              <div class="source-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div>
+            </div>
+            <div class="source-stat">24h ${s.uv_24h}/${s.pv_24h} · 72h ${s.uv_72h}/${s.pv_72h}</div>
+          </div>
+        `;
+      })
+      .join("");
+    stage.innerHTML = `<div class="source-bars">${rowsHtml}</div>`;
+  }
+
+  function renderCooldowns(payload) {
+    const cd = payload.ops.cooldowns || {};
+    const elapsed = elapsedSinceLoadSec();
+    const nextPatrol = cd.next_patrol || {};
+    const patrolRem = Math.max(0, (nextPatrol.remaining_seconds || 0) - elapsed);
+    document.getElementById("next-patrol-countdown").textContent =
+      `下次自动巡检 ${nextPatrol.at_cst || "--"}（还剩 ${formatDuration(patrolRem)}）`;
+
+    const items = [
+      {
+        title: "X 同行精准回复",
+        data: cd.x_reply || {},
+        extra: (d) => `今日配额 ${d.today_count ?? 0}/${d.daily_limit ?? 4} · 上次 ${d.last_at_cst || "--"}`,
+      },
+      {
+        title: "小红书合规新笔记",
+        data: cd.xiaohongshu_post || {},
+        extra: (d) => `上次发布 ${d.last_at_cst || "--"} · ${d.rule || ""}`,
+      },
+      {
+        title: "即刻产品动态",
+        data: cd.jike_post || {},
+        extra: (d) => `上次发布 ${d.last_at_cst || "--"} · ${d.rule || ""}`,
+      },
+    ];
+
+    const html = items
+      .map((item) => {
+        const d = item.data;
+        const rem = Math.max(0, (d.remaining_seconds || 0) - elapsed);
+        const timerText = rem > 0 ? formatDuration(rem) : "当前窗口可执行";
+        return `
+          <div class="cooldown-item">
+            <div class="cooldown-head">
+              <span class="cooldown-title">${esc(item.title)}</span>
+              <span class="state-tag ${stateTagClass(d.state)}">${esc(d.label || "--")}</span>
+            </div>
+            <div class="cooldown-timer">${esc(timerText)}</div>
+            <div class="cooldown-detail">下次窗口 ${esc(d.next_slot_cst || "--")} · ${esc(item.extra(d))}</div>
+          </div>
+        `;
+      })
+      .join("");
+    document.getElementById("cooldown-grid").innerHTML = html;
+  }
+
+  function renderChannels(payload) {
+    const ch = payload.ops.channels || {};
+    const x = ch.x || {};
+    const jike = ch.jike || {};
+    const wechat = ch.wechat || {};
+    const gh = ch.github || {};
+
+    const cards = [
+      {
+        name: `X (${x.handle || "--"})`,
+        metric: `今日回复 ${x.today_reply_count ?? 0}/${x.daily_reply_limit ?? 4}`,
+        tag: (x.pending_replies || 0) > 0 ? `${x.pending_replies} 待回` : "0 新互动",
+        tagLevel: (x.pending_replies || 0) > 0 ? "warning" : "ok",
+        desc: x.summary || "暂无数据",
+        url: x.profile_url,
+      },
+      {
+        name: `微信公众号 (${wechat.account || "--"})`,
+        metric: `${wechat.reads ?? 0} 读 · ${wechat.recommends ?? 0} 推 · ${wechat.comments ?? 0} 评`,
+        tag: `${wechat.followers ?? 0} 粉丝`,
+        tagLevel: "neutral",
+        desc: wechat.summary || "暂无数据",
+        url: wechat.article_url,
+      },
+      {
+        name: `即刻 (${jike.handle || "--"})`,
+        metric: `+${jike.followers_gained ?? 0} 粉 · ${jike.pending_replies ?? 0} 待回`,
+        tag: (jike.pending_replies || 0) > 0 ? `${jike.pending_replies} 待回` : "已同步",
+        tagLevel: (jike.pending_replies || 0) > 0 ? "warning" : "ok",
+        desc: jike.summary || "暂无数据",
+        url: null,
+      },
+      {
+        name: `GitHub 阮一峰周刊 #${gh.issue_number || ""}`,
+        metric: `${gh.comments ?? 0} 评 · ${gh.reactions ?? 0} 赞`,
+        tag: gh.state || "OPEN",
+        tagLevel: "ok",
+        desc: gh.summary || "暂无数据",
+        url: gh.issue_url,
+      },
+    ];
+
+    document.getElementById("channel-summary-grid").innerHTML = cards
+      .map((c) => {
+        const titleNode = c.url
+          ? `<a class="note-title" href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.name)}</a>`
+          : `<span class="channel-name">${esc(c.name)}</span>`;
+        return `
+          <div class="channel-col">
+            <div class="channel-top">
+              ${titleNode}
+              <span class="state-tag ${stateTagClass(c.tagLevel)}">${esc(c.tag)}</span>
+            </div>
+            <div class="channel-metric">${esc(c.metric)}</div>
+            <div class="channel-desc">${esc(c.desc)}</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Xiaohongshu notes table
+    const xhs = ch.xiaohongshu || {};
+    const notes = xhs.notes || [];
+    const activeNotes = notes.filter((n) => !n.deprecated);
+    const totalViews = activeNotes.reduce((acc, n) => acc + (n.views || 0), 0);
+    const totalCollects = activeNotes.reduce((acc, n) => acc + (n.collects || 0), 0);
+    const totalLikes = activeNotes.reduce((acc, n) => acc + (n.likes || 0), 0);
+    document.getElementById("xhs-summary-meta").textContent =
+      `在架 ${activeNotes.length} 篇合计 ${totalViews} 浏览 · ${totalLikes} 赞 · ${totalCollects} 藏（上次核验 ${xhs.note_manager_checked_at || "--"}）`;
+
+    if (notes.length === 0) {
+      document.getElementById("xhs-notes-body").innerHTML =
+        `<tr><td colspan="9" class="empty-cell">暂无小红书笔记快照</td></tr>`;
+      return;
+    }
+
+    document.getElementById("xhs-notes-body").innerHTML = notes
+      .map((n) => {
+        const views = Number(n.views || 0);
+        const interactions = Number(n.likes || 0) + Number(n.collects || 0) + Number(n.comments || 0);
+        const rate = views > 0 ? `${((interactions / views) * 100).toFixed(1)}%` : "0.0%";
+        const statusLevel = n.status === "已发布" ? "ok" : "blocked";
+        const rowClass = n.deprecated ? "is-deprecated" : "";
+        const prefix = n.version ? `[${n.version}] ` : "";
+        const titleHtml = n.url
+          ? `<a class="note-title" href="${esc(n.url)}" target="_blank" rel="noreferrer">${esc(prefix + n.title)}</a>`
+          : esc(prefix + n.title);
+        return `
+          <tr class="${rowClass}">
+            <td>${titleHtml}</td>
+            <td style="white-space:nowrap">${esc(n.published_at || "--")}</td>
+            <td><span class="state-tag ${stateTagClass(statusLevel)}">${esc(n.status || "--")}</span></td>
+            <td class="num">${views}</td>
+            <td class="num">${n.likes ?? 0}</td>
+            <td class="num">${n.collects ?? 0}</td>
+            <td class="num">${n.comments ?? 0}</td>
+            <td class="num">${rate}</td>
+            <td>${esc(n.note || "")}</td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function splitActionStatus(rawStatus) {
+    const cleaned = String(rawStatus || "")
+      .replace(/^[✅❌⚠️\s]+/, "")
+      .trim();
+    const m = cleaned.match(/^([^（(]+)[（(](.+)[）)]$/);
+    if (m) {
+      return { badge: m[1].trim(), detail: m[2].trim() };
+    }
+    return { badge: cleaned || "--", detail: "" };
+  }
+
+  function renderActionsAndUsers(payload) {
+    const actions = payload.ops.actions || [];
+    const filtered =
+      state.platformFilter === "all"
+        ? actions
+        : actions.filter((a) => a.platform_key === state.platformFilter);
+
+    const actionsBody = document.getElementById("actions-body");
+    if (filtered.length === 0) {
+      actionsBody.innerHTML = `<tr><td colspan="5" class="empty-cell">当前筛选下暂无运营记录</td></tr>`;
+    } else {
+      actionsBody.innerHTML = filtered
+        .map((a) => {
+          const titleHtml = a.url
+            ? `<a class="note-title" href="${esc(a.url)}" target="_blank" rel="noreferrer">${esc(a.title)}</a>`
+            : esc(a.title);
+          const st = splitActionStatus(a.status);
+          const mergedNote = [st.detail, a.notes].filter(Boolean).join(" · ");
+          return `
+            <tr>
+              <td style="white-space:nowrap">${esc(a.time)}</td>
+              <td style="white-space:nowrap">${esc(a.platform)}</td>
+              <td>${titleHtml}</td>
+              <td><span class="state-tag ${stateTagClass(a.status_level)}">${esc(st.badge)}</span></td>
+              <td>${esc(mergedNote)}</td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
+    const recentUsers = payload.db.recent_users || [];
+    const usersBody = document.getElementById("recent-users-body");
+    if (recentUsers.length === 0) {
+      usersBody.innerHTML = `<tr><td colspan="3" class="empty-cell">暂无用户数据</td></tr>`;
+    } else {
+      usersBody.innerHTML = recentUsers
+        .map(
+          (u) => `
+            <tr>
+              <td>#${esc(u.id)}</td>
+              <td>${esc(u.label)}</td>
+              <td class="num">${esc(u.created_at_cst || "--")}</td>
+            </tr>
+          `
+        )
+        .join("");
+    }
+  }
+
+  function renderAll() {
+    if (!state.payload) return;
+    renderAlerts(state.payload);
+    renderGoalAndKPIs(state.payload);
+    renderFunnel(state.payload);
+    renderChart(state.payload);
+    renderCooldowns(state.payload);
+    renderChannels(state.payload);
+    renderActionsAndUsers(state.payload);
+  }
+
+  async function loadDashboard(forceRefresh) {
+    const btn = document.getElementById("refresh-btn");
+    btn.disabled = true;
+    btn.textContent = forceRefresh ? "正在查询生产库..." : "加载中...";
+    try {
+      const url = forceRefresh ? "/api/refresh" : "/api/dashboard";
+      const resp = await fetch(url, { method: forceRefresh ? "POST" : "GET" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      state.payload = await resp.json();
+      state.loadedAtMs = Date.now();
+      renderAll();
+    } catch (err) {
+      const banner = document.getElementById("alert-banner");
+      banner.classList.remove("is-hidden", "is-warn");
+      banner.textContent = `拉取看板数据失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "刷新生产数据";
+    }
+  }
+
+  function bindSegmented(containerId, attrName, onChange) {
+    const root = document.getElementById(containerId);
+    root.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-" + attrName + "]");
+      if (!btn) return;
+      root.querySelectorAll(".segmented-item").forEach((el) => {
+        const active = el === btn;
+        el.classList.toggle("is-active", active);
+        el.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      onChange(btn.getAttribute("data-" + attrName));
+    });
+  }
+
+  bindSegmented("window-switch", "window", (val) => {
+    state.windowKey = val;
+    renderAll();
+  });
+
+  bindSegmented("chart-switch", "chart", (val) => {
+    state.chartTab = val;
+    if (state.payload) renderChart(state.payload);
+  });
+
+  bindSegmented("platform-filter", "platform", (val) => {
+    state.platformFilter = val;
+    if (state.payload) renderActionsAndUsers(state.payload);
+  });
+
+  document.getElementById("refresh-btn").addEventListener("click", () => {
+    loadDashboard(true);
+  });
+
+  setInterval(() => {
+    if (state.payload) {
+      renderCooldowns(state.payload);
+    }
+  }, 15000);
+
+  loadDashboard(false);
+})();

@@ -1,0 +1,222 @@
+"""HTTP server for RSS Pal Growth Dashboard (port 9987)."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import posixpath
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from db_client import ProdDBClient
+from ops_parser import load_ops_state
+
+CST = timezone(timedelta(hours=8))
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+FUNNEL_STEPS = [
+    ("public_view", "landing", "落地页访问"),
+    ("cta_click", "landing", "点击转化 CTA"),
+    ("register_success", "landing", "完成注册"),
+    ("first_subscribe", "landing", "首次订阅"),
+    ("first_read", "landing", "首次阅读"),
+    ("d1_return", "direct", "次日回访"),
+]
+
+
+def _build_funnel_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    index = {(r.get("step"), r.get("entry")): r for r in rows}
+    stages: list[dict[str, Any]] = []
+    landing_uv = int(index.get(("public_view", "landing"), {}).get("uv", 0))
+    cta_uv = int(index.get(("cta_click", "landing"), {}).get("uv", 0))
+    reg_uv = int(index.get(("register_success", "landing"), {}).get("uv", 0))
+    share_row = index.get(("public_view", "share"), {"uv": 0, "events": 0})
+    direct_read_row = index.get(("first_read", "direct"), {"uv": 0, "events": 0})
+
+    prev_uv: int | None = None
+    for step, entry, label in FUNNEL_STEPS:
+        row = index.get((step, entry), {})
+        uv = int(row.get("uv", 0))
+        events = int(row.get("events", 0))
+        from_top_pct = round((uv / landing_uv) * 100, 1) if landing_uv > 0 else 0.0
+        step_conv_pct = round((uv / prev_uv) * 100, 1) if (prev_uv and prev_uv > 0) else None
+        stages.append(
+            {
+                "step": step,
+                "entry": entry,
+                "label": label,
+                "uv": uv,
+                "events": events,
+                "from_top_pct": from_top_pct,
+                "step_conv_pct": step_conv_pct,
+            }
+        )
+        prev_uv = uv
+
+    return {
+        "stages": stages,
+        "share_view": {"uv": int(share_row.get("uv", 0)), "events": int(share_row.get("events", 0))},
+        "direct_first_read": {"uv": int(direct_read_row.get("uv", 0)), "events": int(direct_read_row.get("events", 0))},
+        "rates": {
+            "visitor_to_cta_pct": round((cta_uv / landing_uv) * 100, 1) if landing_uv > 0 else 0.0,
+            "cta_to_register_pct": round((reg_uv / cta_uv) * 100, 1) if cta_uv > 0 else 0.0,
+            "visitor_to_register_pct": round((reg_uv / landing_uv) * 100, 1) if landing_uv > 0 else 0.0,
+        },
+    }
+
+
+def assemble_dashboard_payload(
+    db_client: ProdDBClient,
+    orca_dir: str,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    now_cst = datetime.now(CST)
+    ops = load_ops_state(orca_dir, now_cst=now_cst)
+    db_result = db_client.get_metrics(force_refresh=force_refresh)
+
+    db_data = db_result.get("data")
+    used_fallback = False
+    if db_data is None and ops.get("fallback_db"):
+        db_data = ops["fallback_db"]
+        used_fallback = True
+
+    goal = ops["goal"]
+    total_users = int((db_data or {}).get("users", {}).get("total_users", goal["baseline_users"]))
+    net_new = max(0, total_users - goal["baseline_users"])
+    progress_pct = round(min(100.0, (net_new / goal["goal_net_new"]) * 100), 1)
+
+    funnel_7d = _build_funnel_summary((db_data or {}).get("funnel_7d", []))
+    funnel_30d = _build_funnel_summary((db_data or {}).get("funnel_30d", []))
+
+    return {
+        "server_time_cst": now_cst.strftime("%Y-%m-%d %H:%M:%S"),
+        "server_time_iso": now_cst.isoformat(),
+        "goal": {
+            **goal,
+            "total_users": total_users,
+            "net_new": net_new,
+            "remaining": max(0, goal["target_users"] - total_users),
+            "progress_pct": progress_pct,
+        },
+        "db": {
+            "status": "fallback" if used_fallback else db_result["status"],
+            "source": "snapshot_fallback" if used_fallback else db_result["source"],
+            "stale": True if used_fallback else db_result["stale"],
+            "error": db_result["error"],
+            "last_attempt_cst": db_result["last_attempt_cst"],
+            "db_now": (db_data or {}).get("db_now"),
+            "fetched_at_cst": (db_data or {}).get("fetched_at_cst"),
+            "query_ms": (db_data or {}).get("query_ms"),
+            "users": (db_data or {}).get("users", {}),
+            "recent_users": (db_data or {}).get("recent_users", []),
+            "daily_users_14d": (db_data or {}).get("daily_users_14d", []),
+            "traffic_sources": (db_data or {}).get("traffic_sources", []),
+            "daily_traffic_14d": (db_data or {}).get("daily_traffic_14d", []),
+            "funnel_7d": funnel_7d,
+            "funnel_30d": funnel_30d,
+        },
+        "ops": {
+            "captured_at": ops["captured_at"],
+            "log_updated_label": ops["log_updated_label"],
+            "log_mtime_cst": ops["log_mtime_cst"],
+            "snapshot_mtime_cst": ops["snapshot_mtime_cst"],
+            "channels": ops["channels"],
+            "compliance": ops["compliance"],
+            "pending_replies_total": ops["pending_replies_total"],
+            "cooldowns": ops["cooldowns"],
+            "history": ops["history"],
+            "actions": ops["actions"],
+        },
+    }
+
+
+def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STATIC_DIR):
+    class DashboardHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            # Keep container stdout concise and structured
+            ts = datetime.now(CST).strftime("%H:%M:%S")
+            print(f"[{ts}] {self.address_string()} {format % args}", flush=True)
+
+        def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _serve_static(self, rel_path: str) -> None:
+            clean = posixpath.normpath(rel_path).lstrip("/")
+            if clean in ("", "."):
+                clean = "index.html"
+            if clean.startswith(".."):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            full_path = os.path.abspath(os.path.join(static_dir, clean))
+            root_abs = os.path.abspath(static_dir)
+            if not full_path.startswith(root_abs + os.sep) and full_path != root_abs:
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            if not os.path.isfile(full_path):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            ctype, _ = mimetypes.guess_type(full_path)
+            with open(full_path, "rb") as f:
+                data = f.read()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8" if (ctype or "").startswith("text/") or ctype == "application/javascript" else (ctype or "application/octet-stream"))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/health":
+                self._send_json(
+                    {
+                        "status": "ok",
+                        "service": "rss-pal-growth-dashboard",
+                        "time_cst": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
+                        "db_configured": db_client.is_configured(),
+                        "orca_dir_exists": os.path.isdir(orca_dir),
+                    }
+                )
+                return
+            if parsed.path == "/api/dashboard":
+                qs = parse_qs(parsed.query)
+                force = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                payload = assemble_dashboard_payload(db_client, orca_dir, force_refresh=force)
+                self._send_json(payload)
+                return
+            self._serve_static(parsed.path)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/refresh":
+                payload = assemble_dashboard_payload(db_client, orca_dir, force_refresh=True)
+                self._send_json(payload)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+    return DashboardHandler
+
+
+def main() -> None:
+    port = int(os.environ.get("DASHBOARD_PORT", "9987"))
+    host = os.environ.get("DASHBOARD_HOST", "0.0.0.0")
+    orca_dir = os.environ.get("ORCA_WORKFLOW_DIR", "/data/orca")
+    db_client = ProdDBClient()
+    handler_cls = create_handler(db_client, orca_dir)
+    server = ThreadingHTTPServer((host, port), handler_cls)
+    print(f"RSS Pal Growth Dashboard listening on http://{host}:{port} (orca_dir={orca_dir})", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
