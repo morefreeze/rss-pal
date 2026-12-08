@@ -32,7 +32,8 @@ type PublicTokenResolver func(c *gin.Context, tx *sql.Tx) (userID int, err error
 //
 // Resolver failures (ErrPublicTokenInvalid) short-circuit with 401 and
 // roll back the tx.
-func PublicTokenMiddleware(db *sql.DB, resolve PublicTokenResolver) gin.HandlerFunc {
+// Optional caches share JWT-route write invalidation through transaction end.
+func PublicTokenMiddleware(db *sql.DB, resolve PublicTokenResolver, caches ...*ReadCache) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tx, err := db.BeginTx(c.Request.Context(), nil)
 		if err != nil {
@@ -66,6 +67,13 @@ func PublicTokenMiddleware(db *sql.DB, resolve PublicTokenResolver) gin.HandlerF
 		// Stash for handler-side WithCtx and for getUserID(c) consistency.
 		c.Set(CtxKeyTx, tx)
 		c.Set("userID", uid)
+		// Token-authenticated captures mutate the same feeds/articles as JWT
+		// routes. Keep the invalidation fence until commit/rollback has finished.
+		for _, cache := range caches {
+			if cache != nil && c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions {
+				defer cache.beginWrite(uid)()
+			}
+		}
 
 		committed := false
 		defer func() {
