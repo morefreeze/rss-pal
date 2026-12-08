@@ -466,6 +466,10 @@ if deploy_runtime_services 2>&1 | tee -a "$LOG_FILE"; then
       API_PORT=$(grep -oP 'SERVER_PORT=\K\d+' "$PROJECT_DIR/.env" 2>/dev/null || echo "8080")
       HEALTH=$(curl -sf -o /dev/null -w "%{http_code}" "http://localhost:$API_PORT/api/health" 2>/dev/null || echo "000")
       if [ "$HEALTH" = "200" ] || [ "$HEALTH" = "401" ]; then
+        # Reclaim stale Docker images & build cache (older than 7 days) so repeated
+        # deploys do not fill the root disk. Never prunes volumes.
+        docker image prune -af --filter "until=168h" >/dev/null 2>&1 || true
+        docker builder prune -af --filter "until=168h" >/dev/null 2>&1 || true
         log "✅ Deploy successful! New commit: $(git rev-parse --short HEAD)"
         exit 0
       else
