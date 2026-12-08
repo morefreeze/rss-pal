@@ -10,7 +10,7 @@ import {
 } from '../src/api/articleDetailCache'
 import { ReaderActionContext } from '../src/reader/ReaderActionContext'
 import { saveDraftLinks } from '../src/utils/linkSetSelection'
-import type { Article, ArticleDetailResponse, ArticleListItem, ArticleShareListItem } from '../src/api/client'
+import type { Article, ArticleDetailResponse, ArticleListItem, ArticleShareListItem, SummaryTemplate } from '../src/api/client'
 
 const apiMocks = vi.hoisted(() => ({
   getArticleCaptureDrafts: vi.fn(async (): Promise<{drafts: Array<{url:string;title:string;addedAt:number}>; fetched_link_urls: string[]}> => ({drafts:[], fetched_link_urls:[]})),
@@ -24,7 +24,7 @@ const apiMocks = vi.hoisted(() => ({
   fetchContent: vi.fn(async (): Promise<{ content: string; content_changed?: boolean; published_at?: string | null; message?: string }> => ({ content: '' })),
   generateSummaryStream: vi.fn(),
   getArticle: vi.fn(),
-  getTemplates: vi.fn(async () => []),
+  getTemplates: vi.fn(async (): Promise<SummaryTemplate[]> => []),
   hideArticle: vi.fn(async () => undefined),
   likeArticle: vi.fn(async () => undefined),
   recordReadDuration: vi.fn(async () => undefined),
@@ -270,11 +270,12 @@ describe('ArticlePage immediate loading', () => {
 
   it('switches history locally and shares the selected version, including the latest snapshot', async () => {
     renderHistoryPage()
-    expect(screen.getByRole('button', { name: '默认模板 V2' }).getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByRole('option', { name: '默认模板 V2' }) as HTMLOptionElement).selected).toBe(true)
     expect(screen.getByText('History brief 2')).toBeTruthy()
     const fetchCount = apiMocks.getArticle.mock.calls.length
-    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
     expect(screen.getByText('History brief 1')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /生成/ })).toBeNull()
     expect(screen.queryByText('Cached brief')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '展开详细总结' }))
     expect(screen.getByText('History detailed 1')).toBeTruthy()
@@ -296,7 +297,7 @@ describe('ArticlePage immediate loading', () => {
     expect(vi.mocked(navigator.clipboard.writeText).mock.calls.at(-1)![0]).toContain('History brief 1')
     expect(vi.mocked(navigator.clipboard.writeText).mock.calls.at(-1)![0]).not.toContain('Cached brief')
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭', exact: true }))
-    fireEvent.click(screen.getByRole('button', { name: '默认模板 V2' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:422' } })
     expect(screen.getByText('History brief 2')).toBeTruthy()
     expect(screen.queryByText('History brief 1')).toBeNull()
   })
@@ -307,46 +308,59 @@ describe('ArticlePage immediate loading', () => {
     data.article.summary_detailed = ''
     renderHistoryPage(data)
     expect(screen.getByText('History brief 2')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
     expect(screen.getByText('History brief 1')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '默认模板 V2' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:422' } })
     expect(screen.getByText('History brief 2')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '展开详细总结' }))
     expect(screen.getByText('History detailed 2')).toBeTruthy()
   })
 
-  it.each([0, 1])('hides the history strip with %s entries', count => {
+  it.each([0, 1])('keeps the unified selector with %s history entries', count => {
     const data = detailWithHistory()
     data.summary_history = data.summary_history!.slice(0, count)
     renderHistoryPage(data)
-    expect(screen.queryByRole('group', { name: '总结历史版本' })).toBeNull()
-    expect(screen.getByText(count ? 'History brief 2' : 'Cached brief')).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: '总结模板与版本' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /生成/ }) === null).toBe(count === 1)
+    expect(screen.getByText(count ? 'History brief 2' : /暂无总结/)).toBeTruthy()
+    if (!count) expect((screen.getByRole('combobox', { name: '总结模板与版本' }) as HTMLSelectElement).value).toBe('default')
   })
 
   it('resets historical selection when navigating between articles', async () => {
     renderHistoryPage()
     putArticleDetail(detailWithHistory(43))
-    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
     fireEvent.click(screen.getByText('Next test article'))
     await waitFor(() => expect(apiMocks.getArticle).toHaveBeenCalledWith(43))
-    expect(screen.getByRole('button', { name: '默认模板 V2' }).getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByRole('option', { name: '默认模板 V2' }) as HTMLOptionElement).selected).toBe(true)
     expect(screen.getByText('History brief 2')).toBeTruthy()
   })
 
   it('shows live streaming content, then refreshes history and selects the newest version', async () => {
     renderHistoryPage()
-    fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
     const stream = deferred<void>()
     let callbacks!: Parameters<typeof import('../src/api/client').generateSummaryStream>[2]
     apiMocks.generateSummaryStream.mockImplementationOnce((_id, _template, handlers) => {
       callbacks = handlers
       return stream.promise
     })
+    expect(screen.queryByRole('button', { name: '重新生成' })).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'default' } })
     fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
-    expect(screen.queryByRole('group', { name: '总结历史版本' })).toBeNull()
+    expect((screen.getByRole('option', { name: '默认模板 V3 生成中' }) as HTMLOptionElement).selected).toBe(true)
+    expect((screen.getByRole('button', { name: '生成中', exact: true }) as HTMLButtonElement).disabled).toBe(true)
     act(() => callbacks.onBriefDelta?.('Live new brief'))
     expect(screen.getByText(/Live new brief/)).toBeTruthy()
     expect(screen.queryByText('History brief 1')).toBeNull()
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
+    expect(screen.getByText('History brief 1')).toBeTruthy()
+    expect(screen.queryByText(/Live new brief/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /生成/ })).toBeNull()
+    act(() => callbacks.onBriefDelta?.(' updated'))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'pending' } })
+    expect(screen.getByText(/Live new brief updated/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: '生成中', exact: true }) as HTMLButtonElement).disabled).toBe(true)
     const next = detailWithHistory()
     next.article.summary_brief = 'Saved new brief'
     next.summary_job = { state: 'done' }
@@ -358,8 +372,94 @@ describe('ArticlePage immediate loading', () => {
       stream.resolve()
     })
     expect(await screen.findByText('Saved new brief')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '默认模板 V3' }).getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByRole('button', { name: '默认模板 V1' }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByRole('option', { name: /生成中/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /生成/ })).toBeNull()
+    expect((screen.getByRole('option', { name: '默认模板 V3' }) as HTMLOptionElement).selected).toBe(true)
+    expect((screen.getByRole('option', { name: '默认模板 V1' }) as HTMLOptionElement).selected).toBe(false)
+  })
+
+  it('retains the pending version through detail refresh and cleans up when refresh fails', async () => {
+    renderHistoryPage()
+    const refresh = deferred<ArticleDetailResponse>()
+    const stream = deferred<void>()
+    let callbacks!: Parameters<typeof import('../src/api/client').generateSummaryStream>[2]
+    apiMocks.generateSummaryStream.mockImplementationOnce((_id, _template, handlers) => {
+      callbacks = handlers
+      return stream.promise
+    })
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'default' } })
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    apiMocks.getArticle.mockReturnValueOnce(refresh.promise)
+    await act(async () => {
+      callbacks.onBriefDone?.('Completed live summary')
+      callbacks.onDone?.()
+      stream.resolve()
+    })
+    expect((screen.getByRole('option', { name: '默认模板 V3 生成中' }) as HTMLOptionElement).selected).toBe(true)
+    expect(screen.getByText('Completed live summary')).toBeTruthy()
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
+    expect(screen.getByText('History brief 1')).toBeTruthy()
+    const next = detailWithHistory()
+    next.summary_history!.unshift({ ...next.summary_history![0], id: 423, version: 3, created_at: '2026-12-08T00:00:00Z', summary_brief: 'Persisted new version' })
+    await act(async () => refresh.resolve(next))
+    expect(screen.getByText('Persisted new version')).toBeTruthy()
+    expect((screen.getByRole('option', { name: '默认模板 V3' }) as HTMLOptionElement).selected).toBe(true)
+    expect(screen.queryByRole('option', { name: /生成中/ })).toBeNull()
+
+    apiMocks.generateSummaryStream.mockImplementationOnce(async (_id, _template, handlers) => handlers.onDone())
+    apiMocks.getArticle.mockRejectedValueOnce(new Error('Refresh unavailable'))
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'default' } })
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    expect(await screen.findByText('总结已生成，历史版本刷新失败，请刷新页面。')).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /生成中/ })).toBeNull()
+    expect((screen.getByRole('button', { name: '重新生成' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:423' } })
+    expect(screen.getByText('Persisted new version')).toBeTruthy()
+  })
+
+  it.each(['error', 'reject', 'abort'])('removes the temporary version after %s and restores a usable parent', async failure => {
+    renderHistoryPage()
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'default' } })
+    apiMocks.generateSummaryStream.mockImplementationOnce(async (_id, _template, handlers) => {
+      if (failure === 'reject') throw new Error('Stream failed')
+      if (failure === 'error') handlers.onError('Stream failed')
+      // An aborted transport may resolve without a terminal callback.
+    })
+    apiMocks.getArticle.mockResolvedValueOnce(detailWithHistory())
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    await waitFor(() => expect(screen.queryByRole('option', { name: /生成中/ })).toBeNull())
+    expect((screen.getByRole('combobox', { name: '总结模板与版本' }) as HTMLSelectElement).value).toBe('default')
+    expect((screen.getByRole('button', { name: '重新生成' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getAllByRole('option')).toHaveLength(3)
+  })
+
+  it('uses the selected custom template and its maximum version, even with gaps', async () => {
+    const data = detailWithHistory()
+    data.summary_history!.push({ ...data.summary_history![0], id: 450, template_id: 5, template_key: 'template:5', template_name: '深度分析', version: 5 })
+    apiMocks.getTemplates.mockResolvedValueOnce([{ id: 5, name: '深度分析' } as SummaryTemplate])
+    renderHistoryPage(data)
+    await screen.findByRole('option', { name: '深度分析', exact: true })
+    fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'template:5' } })
+    apiMocks.generateSummaryStream.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }))
+    expect(apiMocks.generateSummaryStream.mock.calls.at(-1)?.slice(0, 2)).toEqual([42, 5])
+    expect((screen.getByRole('option', { name: '深度分析 V6 生成中' }) as HTMLOptionElement).selected).toBe(true)
+  })
+
+  it('starts at version one for a template with no history and resets to default on a new empty article', async () => {
+    const data = detailWithHistory()
+    data.summary_history = []
+    renderHistoryPage(data)
+    expect(screen.getByText(/暂无总结/)).toBeTruthy()
+    apiMocks.generateSummaryStream.mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(screen.getByRole('button', { name: '生成总结' }))
+    expect((screen.getByRole('option', { name: '默认模板 V1 生成中' }) as HTMLOptionElement).selected).toBe(true)
+    putArticleDetail({ ...detail(43), summary_history: [] })
+    fireEvent.click(screen.getByText('Next test article'))
+    await waitFor(() => expect(apiMocks.getArticle).toHaveBeenCalledWith(43))
+    expect((screen.getByRole('combobox', { name: '总结模板与版本' }) as HTMLSelectElement).value).toBe('default')
+    expect(screen.queryByRole('option', { name: /生成中/ })).toBeNull()
+    expect((screen.getByRole('button', { name: '生成总结' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('resets to newest history after a background summary completes', async () => {
@@ -368,7 +468,7 @@ describe('ArticlePage immediate loading', () => {
       const running = detailWithHistory()
       running.summary_job = { state: 'running' }
       renderHistoryPage(running)
-      fireEvent.click(screen.getByRole('button', { name: '默认模板 V1' }))
+      fireEvent.change(screen.getByRole('combobox', { name: '总结模板与版本' }), { target: { value: 'history:421' } })
       const done = detailWithHistory()
       done.summary_job = { state: 'done' }
       done.article.summary_brief = 'Background new brief'
@@ -376,7 +476,7 @@ describe('ArticlePage immediate loading', () => {
       apiMocks.getArticle.mockResolvedValue(done)
       await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
       expect(screen.getByText('Background new brief')).toBeTruthy()
-      expect(screen.getByRole('button', { name: '默认模板 V3' }).getAttribute('aria-pressed')).toBe('true')
+      expect((screen.getByRole('option', { name: '默认模板 V3' }) as HTMLOptionElement).selected).toBe(true)
     } finally { vi.useRealTimers() }
   })
 
@@ -390,7 +490,7 @@ describe('ArticlePage immediate loading', () => {
     render(<MemoryRouter initialEntries={['/articles/42']}><Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes></MemoryRouter>)
     expect(screen.getByText('总结正在生成，完成后会自动更新。')).toBeTruthy()
     expect(screen.queryByText(/暂无总结/)).toBeNull()
-    expect((screen.getByRole('button', { name: '生成中...' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '生成中', exact: true }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('replays account progress on mount and page activation without scrolling', async () => {
@@ -554,7 +654,7 @@ describe('ArticlePage immediate loading', () => {
       <Routes><Route path="/articles/:id" element={<ArticlePage />} /></Routes>
     </MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: '重新生成' }))
-    expect((screen.getByRole('button', { name: '生成中...' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '生成中', exact: true }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByText('Next test article'))
     await screen.findByText('Next summary article')
     await act(async () => {

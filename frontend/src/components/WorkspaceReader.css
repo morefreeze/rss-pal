@@ -49,16 +49,8 @@
 .article-reader .summary-controls { flex-wrap: nowrap; align-items: center; gap: 8px; }
 .article-reader .article-summary-toggle { flex-shrink: 0; gap: 4px; }
 .article-summary-tools { display: flex; gap: 6px; align-items: center; min-width: 0; }
-.article-summary-tools select { width: 110px; min-width: 0; text-overflow: ellipsis; }
+.article-summary-tools select { width: 280px; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 .article-summary-tools button { white-space: nowrap; flex-shrink: 0; }
-.article-summary-history { display: flex; gap: 6px; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; padding: 3px 2px 7px; margin-bottom: 8px; }
-.article-summary-history .article-summary-history-option { flex: 0 0 auto; white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; min-height: 36px; background: var(--surface); color: var(--fg-muted); font-size: 12px; font-weight: 400; }
-.article-summary-history-option:hover { background: var(--surface-hover); color: var(--fg); }
-.article-summary-history .article-summary-history-option[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.article-summary-history-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (max-width: 767px) {
-  .article-summary-history .article-summary-history-option { min-height: 44px; }
-}
 .article-detailed-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 6px 0; border: 0; background: transparent; color: var(--fg-muted); font-size: 13px; }
 .article-detailed-toggle:hover { color: var(--accent); }
 .article-reader.workspace-article-reader > .card { margin-bottom: 18px; }
@@ -67,7 +59,7 @@
 .article-reader.workspace-article-reader .summary-controls + div { margin-top: 8px; }
 @media (max-width: 767px) {
   .article-reader .article-summary-tools { gap: 4px; flex: 1; justify-content: flex-end; }
-  .article-reader .article-summary-tools select { width: 96px; }
+  .article-reader .article-summary-tools select { width: 100%; height: 44px; }
   .article-reader .article-summary-tools button { padding-inline: 8px !important; }
   .article-reader.workspace-article-reader > .card > h2 { margin-top: 12px; }
 }

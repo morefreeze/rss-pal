@@ -35,7 +35,7 @@ import {
 import ReadingMeta from '../components/ReadingMeta'
 import MarkdownArticle, { findStandaloneVideoAnchorID } from '../components/MarkdownArticle'
 import SummaryMarkdown from '../components/SummaryMarkdown'
-import SummaryHistory from '../components/SummaryHistory'
+import { latestSummaryHistory, summarySelectionOptions, summaryTemplateKey, type PendingSummaryVersion } from '../utils/summaryHistory'
 import TweetCard from '../components/TweetCard'
 import ReadingLayout from '../components/ReadingLayout'
 import BackToTopButton from '../components/BackToTopButton'
@@ -257,7 +257,6 @@ function ArticlePageContent() {
 
   // Template selector state
   const [templates, setTemplates] = useState<SummaryTemplate[]>([])
-  const [selectedTemplateId, setSelectedTemplateId] = useState<number | undefined>(undefined)
 
   // Streaming summary state
   const [streamingBrief, setStreamingBrief] = useState('')
@@ -268,14 +267,27 @@ function ArticlePageContent() {
   const currentArticleIDRef = useRef(articleID)
   currentArticleIDRef.current = articleID
   const [summaryJob, setSummaryJob] = useState<ArticleDetailResponse['summary_job']>(initialDetail?.summary_job)
+  const [historyAvailable, setHistoryAvailable] = useState(initialDetail?.summary_history !== undefined)
   const [summaryHistory, setSummaryHistory] = useState<ArticleSummaryHistoryItem[]>(initialDetail?.summary_history ?? [])
-  const [summarySelection, setSummarySelection] = useState<{ articleId: number; id: number } | null>(null)
+  const [summarySelection, setSummarySelection] = useState<{ articleId: number; value: string } | null>(null)
+  const [pendingSummary, setPendingSummary] = useState<PendingSummaryVersion | null>(null)
+  const currentHistory = summaryHistory.filter(item => item.article_id === articleID)
+  const pendingVersion = pendingSummary?.articleId === articleID ? pendingSummary : null
+  const latestHistory = latestSummaryHistory(currentHistory)
+  const selectionValue = summarySelection?.articleId === articleID
+    ? summarySelection.value : latestHistory ? `history:${latestHistory.id}` : 'default'
+  const selectedHistory = currentHistory.find(item => `history:${item.id}` === selectionValue)
+  const viewingPending = selectionValue === 'pending' && !!pendingVersion
+  const selectingTemplate = selectionValue === 'default' || selectionValue.startsWith('template:')
+  const selectedTemplateId = selectionValue.startsWith('template:') ? Number(selectionValue.slice(9)) : undefined
+  const selectionOptions = summarySelectionOptions(currentHistory, templates, pendingVersion)
   // Keep rendering and sharing bound to the same immutable history snapshot.
-  const selectedHistory = (summarySelection?.articleId === articleID
-    ? summaryHistory.find(item => item.id === summarySelection.id && item.article_id === articleID)
-    : undefined) ?? summaryHistory.find(item => item.article_id === articleID)
-  const displayedSummary = selectedHistory ?? article
+  const displayedSummary = selectedHistory ?? (viewingPending
+    ? { summary_brief: streamingBrief, summary_detailed: streamingDetailed }
+    : !historyAvailable ? article : undefined)
   const selectedSummaryId = selectedHistory?.id
+  const hasSavedSummary = currentHistory.length > 0 || (!historyAvailable && !!(article?.summary_brief || article?.summary_detailed))
+  const generatingSummary = !!pendingVersion || streamPhase !== 'idle' || summaryJob?.state === 'running'
   const [summaryError, setSummaryError] = useState('')
   const [summaryDisclosure, setSummaryDisclosure] = useState<{ articleId: number; open: boolean } | null>(null)
   const summaryMustOpen = !!searchQuery || (article?.id === articleID && (streamPhase !== 'idle' || summaryJob?.state === 'running' || !!summaryError || summaryJob?.state === 'failed'))
@@ -529,6 +541,7 @@ function ArticlePageContent() {
   const applyDetailResponse = useCallback((data: ArticleDetailResponse, applyLinks = true) => {
     setArticle(data.article)
     setSummaryHistory(data.summary_history ?? [])
+    setHistoryAvailable(data.summary_history !== undefined)
     setSummaryJob(data.summary_job)
     setProgress(data.progress ?? null)
     // Clamp historical rows written before progress was bounded to 0..1.
@@ -598,6 +611,7 @@ function ArticlePageContent() {
   useLayoutEffect(() => {
     setSummaryDisclosure(null)
     setSummarySelection(null)
+    setPendingSummary(null)
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   }, [id])
 
@@ -725,6 +739,7 @@ function ArticlePageContent() {
           const data = await fetchDetailForPage(article.id)
           if (cancelled) return
           setSummaryHistory(data.summary_history ?? [])
+          setHistoryAvailable(data.summary_history !== undefined)
           setSummaryJob(data.summary_job)
           if (data.article.processing_state === 'ready' || data.article.processing_state === 'failed') {
             setArticle(data.article)
@@ -994,17 +1009,26 @@ function ArticlePageContent() {
   }, [flushProgress])
 
   const handleRegenerateWithTemplate = async () => {
-    if (!article || article.id !== articleID || streamAbortRef.current || summaryJob?.state === 'running') return
+    if (!article || article.id !== articleID || !selectingTemplate || generatingSummary || streamAbortRef.current) return
     setSummaryDisclosure({ articleId: articleID, open: true })
     const requestedID = article.id
     const generation = ++summaryGenerationRef.current
     const ctrl = new AbortController()
     streamAbortRef.current = ctrl
-    const isCurrent = () => !ctrl.signal.aborted && currentArticleIDRef.current === requestedID && streamAbortRef.current === ctrl
+    const isCurrent = () => !ctrl.signal.aborted && currentArticleIDRef.current === requestedID && summaryGenerationRef.current === generation
     setStreamingBrief('')
     setStreamingDetailed('')
     setSummaryError('')
     setStreamPhase('brief')
+    const templateKey = summaryTemplateKey(selectedTemplateId)
+    const previousVersion = Math.max(0, ...currentHistory.filter(item => item.template_key === templateKey).map(item => item.version))
+    setPendingSummary({
+      articleId: requestedID, templateKey,
+      templateName: templates.find(template => template.id === selectedTemplateId)?.name ?? '默认模板',
+      version: previousVersion + 1,
+    })
+    setSummarySelection({ articleId: requestedID, value: 'pending' })
+    let completed = false
     let finalBrief = ''
     let finalDetailed = ''
     try {
@@ -1019,10 +1043,7 @@ function ArticlePageContent() {
           invalidateArticleDetail(requestedID)
           setArticle(a => a?.id === requestedID ? { ...a, summary_brief: finalBrief, summary_detailed: finalDetailed } : a)
           setSummaryJob({ state: 'done' })
-          setSummarySelection(null)
-          // Until the refreshed history arrives, the previous first row is no
-          // longer the latest summary and must not label the new stream result.
-          setSummaryHistory([])
+          completed = true
         },
         onError: msg => {
           if (!isCurrent()) return
@@ -1030,22 +1051,43 @@ function ArticlePageContent() {
           toast.error('生成总结失败：' + msg)
         },
       }, ctrl.signal, { forceVision: true })
+    } catch (error) {
+      if (isCurrent()) setSummaryError(error instanceof Error ? error.message : '生成总结失败，请重试。')
     } finally {
       if (isCurrent()) {
         setStreamPhase('idle')
-        setStreamingBrief('')
-        setStreamingDetailed('')
-        // Reconcile with persisted state after disconnect, conflict or success.
+        if (!completed) {
+          streamAbortRef.current = null
+          setPendingSummary(null)
+          setSummarySelection(selection => selection?.value === 'pending'
+            ? { articleId: requestedID, value: templateKey } : selection)
+        }
+        // Keep the temporary version and completed stream visible until persisted
+        // history arrives. Other versions remain selectable throughout the refresh.
         invalidateArticleDetail(requestedID)
-        void fetchDetailForPage(requestedID).then(data => {
-          if (currentArticleIDRef.current !== requestedID || ctrl.signal.aborted || summaryGenerationRef.current !== generation) return
+        try {
+          const data = await fetchDetailForPage(requestedID)
+          if (!isCurrent() || summaryGenerationRef.current !== generation) return
           setSummaryJob(data.summary_job)
-          setSummaryHistory(data.summary_history ?? [])
-          if (data.summary_job?.state === 'done') setSummarySelection(null)
-          if (data.summary_job?.state === 'done') setSummaryError('')
+          const history = data.summary_history ?? []
+          setSummaryHistory(history)
+          setHistoryAvailable(data.summary_history !== undefined)
+          const saved = latestSummaryHistory(history.filter(item => item.template_key === templateKey && item.version > previousVersion))
+          if (saved) setSummarySelection({ articleId: requestedID, value: `history:${saved.id}` })
+          if (saved || data.summary_job?.state === 'done') setSummaryError('')
           setArticle(a => a?.id === requestedID ? { ...a, summary_brief: data.article.summary_brief, summary_detailed: data.article.summary_detailed } : a)
-        }).catch(() => {})
-        streamAbortRef.current = null
+        } catch {
+          if (isCurrent() && completed) setSummaryError('总结已生成，历史版本刷新失败，请刷新页面。')
+        } finally {
+          if (isCurrent()) {
+            setPendingSummary(null)
+            setSummarySelection(selection => selection?.value === 'pending'
+              ? { articleId: requestedID, value: templateKey } : selection)
+            setStreamingBrief('')
+            setStreamingDetailed('')
+            streamAbortRef.current = null
+          }
+        }
       }
     }
   }
@@ -1064,6 +1106,7 @@ function ArticlePageContent() {
         if (canceled || currentArticleIDRef.current !== articleID || summaryGenerationRef.current !== generation) return
         setSummaryJob(data.summary_job)
         setSummaryHistory(data.summary_history ?? [])
+        setHistoryAvailable(data.summary_history !== undefined)
         if (data.summary_job?.state === 'done') setSummarySelection(null)
         if (data.summary_job?.state === 'done') setSummaryError('')
         setArticle(a => a?.id === articleID ? { ...a, summary_brief: data.article.summary_brief, summary_detailed: data.article.summary_detailed } : a)
@@ -1353,8 +1396,8 @@ function ArticlePageContent() {
             word_count: article.word_count ?? 0,
             reading_minutes: article.reading_minutes ?? 0,
             content: article.content,
-            summary_brief: article.summary_brief,
-            summary_detailed: article.summary_detailed,
+            summary_brief: displayedSummary?.summary_brief ?? '',
+            summary_detailed: displayedSummary?.summary_detailed ?? '',
           }}
           fontSize={reader.fontSize}
           fontFamily={reader.fontFamily}
@@ -1614,38 +1657,31 @@ function ArticlePageContent() {
           </button>
           <div className="article-summary-tools">
             <select
-              aria-label="总结模板"
-              value={selectedTemplateId ?? ''}
-              onChange={e => setSelectedTemplateId(e.target.value ? Number(e.target.value) : undefined)}
+              aria-label="总结模板与版本"
+              value={selectionValue}
+              onChange={e => setSummarySelection({ articleId: articleID, value: e.target.value })}
               style={{ fontSize: 13, padding: '2px 6px' }}
             >
-              <option value="">默认模板</option>
-              {templates.map(t => (
-                <option key={t.id} value={t.id}>{t.name}{t.is_system ? '' : ' ★'}</option>
+              {selectionOptions.map(option => (
+                <option key={option.value} value={option.value} title={option.title}>{option.label}</option>
               ))}
             </select>
-            <button
-              className={article.summary_brief || article.summary_detailed ? 'secondary' : ''}
+            {(selectingTemplate || viewingPending) && <button
+              className={hasSavedSummary ? 'secondary' : ''}
               onClick={handleRegenerateWithTemplate}
-              disabled={streamPhase !== 'idle' || summaryJob?.state === 'running'}
+              disabled={generatingSummary}
               style={{ fontSize: 13, padding: '4px 12px' }}
             >
-              {streamPhase !== 'idle' || summaryJob?.state === 'running' ? '生成中...' : (article.summary_brief || article.summary_detailed) ? '重新生成' : '生成总结'}
-            </button>
+              {generatingSummary ? '生成中' : hasSavedSummary ? '重新生成' : '生成总结'}
+            </button>}
           </div>
         </div>
 
-        {summaryHistory.length >= 2 && streamPhase === 'idle' && <SummaryHistory
-          items={summaryHistory}
-          selectedId={selectedSummaryId}
-          onSelect={historyId => setSummarySelection({ articleId: articleID, id: historyId })}
-        />}
-
         <div id={`article-summary-${articleID}`} hidden={!summaryOpen}>
         {summaryOpen && <>
-        {streamPhase === 'idle' && summaryJob?.state === 'running' && <p role="status" className="text-muted text-sm">总结正在生成，完成后会自动更新。</p>}
+        {!selectedHistory && streamPhase === 'idle' && summaryJob?.state === 'running' && <p role="status" className="text-muted text-sm">总结正在生成，完成后会自动更新。</p>}
         {streamPhase === 'idle' && (summaryError || summaryJob?.state === 'failed') && <p role="alert" className="text-sm">{summaryError || summaryJob?.last_error || '上次生成失败，可以重试。'}</p>}
-        {streamPhase !== 'idle' ? (
+        {viewingPending ? (
           <div className="markdown-body">
             {streamingBrief && (
               <SummaryMarkdown source={streamingBrief + (streamPhase === 'brief' ? ' ▍' : '')} />
