@@ -195,7 +195,7 @@ rss-pal 跑全套服务（postgres + api + worker + frontend + rsshub + status-m
 
 #### F. 数据库与备份
 - [ ] **备份目录权限**：`/opt/rss-pal/backups/` 含全量数据库 dump。`chmod 700 /opt/rss-pal/backups` 且 owner 不要是其他用户。
-- [ ] **异地备份**：当前备份只在本机。Oracle Cloud 实例如果被删/坏盘，数据全没。每周拷一份到对象存储（OSS / S3 / 本地 NAS）。
+- [ ] **异地备份**：配置可选 `BACKUP_REMOTE_SYNC_CMD`，将每次全库 `.dump` 上传到对象存储或 NAS；默认仅本地保存。配置与恢复演练见[备份运维文档](docs/backup-operations.md)。
 - [ ] **`DB_SSLMODE=disable`** 是默认值；同主机连 postgres 无所谓，但如果 DB 拆到外部托管，必须改 `require`。
 - [ ] **不要把 `.env` / `backups/` 提交进 git**：`.gitignore` 已经包含，部署前 `git status` 再确认一次。
 

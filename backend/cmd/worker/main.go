@@ -207,7 +207,7 @@ func main() {
 		defer stopBriefing()
 	}
 
-	backupRunner := backup.NewRunner(db, cfg.Backup.Dir)
+	backupRunner := backup.NewRunner(cfg.Database, cfg.Backup)
 	stopBackup := backupRunner.ScheduleDaily(context.Background())
 	defer stopBackup()
 

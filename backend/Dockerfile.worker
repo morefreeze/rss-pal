@@ -26,7 +26,7 @@ FROM alpine:latest
 # Override for builds elsewhere: --build-arg ALPINE_MIRROR=dl-cdn.alpinelinux.org
 ARG ALPINE_MIRROR=mirrors.cloud.tencent.com
 RUN sed -i "s@https://dl-cdn.alpinelinux.org/alpine@https://${ALPINE_MIRROR}/alpine@g" /etc/apk/repositories \
-    && apk --no-cache add ca-certificates tzdata \
+    && apk --no-cache add ca-certificates tzdata postgresql-client \
     yt-dlp \
     poppler-utils \
     tesseract-ocr \

@@ -96,6 +96,10 @@ func (h *AdminHandler) RestoreBackup(c *gin.Context) {
 		return
 	}
 	lower := strings.ToLower(req.Name)
+	if strings.HasSuffix(lower, ".dump") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "full database .dump backups require offline pg_restore into a separate database; see docs/backup-operations.md"})
+		return
+	}
 	if !strings.HasSuffix(lower, ".tar.gz") && !strings.HasSuffix(lower, ".json") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name must end in .tar.gz or .json"})
 		return
@@ -149,6 +153,7 @@ func (h *AdminHandler) RestoreBackup(c *gin.Context) {
 }
 
 // DownloadBackup serves a backup as exactly one file:
+//   - .dump on disk            → served as-is (offline pg_restore)
 //   - .tar.gz on disk          → served as-is
 //   - .json on disk, no sibling → served as-is (legacy)
 //   - .json on disk, has sibling (legacy pair) → bundled on the fly as .tar.gz
@@ -181,7 +186,7 @@ func (h *AdminHandler) DownloadBackup(c *gin.Context) {
 	}
 	lower := strings.ToLower(name)
 	switch {
-	case strings.HasSuffix(lower, ".tar.gz"):
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".dump"):
 		path := filepath.Join(h.cfg.Backup.Dir, name)
 		if _, err := os.Stat(path); err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
@@ -192,7 +197,7 @@ func (h *AdminHandler) DownloadBackup(c *gin.Context) {
 	case strings.HasSuffix(lower, ".json"):
 		// fallthrough to legacy bundling below
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "name must end in .tar.gz or .json"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name must end in .dump, .tar.gz or .json"})
 		return
 	}
 
