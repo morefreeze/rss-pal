@@ -1041,22 +1041,85 @@ func UnreadDigest(ctx context.Context, db Querier, userID int, previous string) 
 	return
 }
 
-func (r *ArticleRepository) Search(query string, userID, limit int) ([]model.Article, error) {
-	q := "%" + strings.ReplaceAll(query, "%", "\\%") + "%"
-	sqlStr := `
+// Split cross-table OR into independently indexable candidate sets. UNION
+// removes articles matching both paths before the original sort and limit.
+// Each branch needs at most limit visible rows in the same order: this bounds
+// deduplication even when a feed name matches an entire subscription.
+// ILIKE is not leakproof in PG15, so RLS blocks trigram index conditions.
+// RLS requests use the original six-field scan. Choose the query separately
+// to avoid planning both paths (which can trigger expensive JIT compilation).
+// Keep explicit ownership in both branches and the final query; RLS remains
+// in force for request transactions and is never bypassed for index use.
+const articleSearchIndexedSQL = `
+        WITH matched_articles AS (
+            (SELECT a.id
+            FROM articles a JOIN feeds f ON f.id = a.feed_id
+            LEFT JOIN hidden_articles ha ON a.id = ha.article_id AND ha.user_id = $2
+            WHERE f.owner_id = $2
+              AND ha.id IS NULL
+              AND (a.title ILIKE $1 OR a.url ILIKE $1 OR a.summary_brief ILIKE $1 OR a.content ILIKE $1)
+            ORDER BY DATE_TRUNC('day', GREATEST(COALESCE(a.published_at, a.fetched_at), a.fetched_at - INTERVAL '7 days')) DESC,
+                     COALESCE(a.published_at, a.fetched_at) DESC
+            LIMIT $3)
+            UNION
+            (SELECT a.id
+            FROM feeds f JOIN articles a ON a.feed_id = f.id
+            LEFT JOIN hidden_articles ha ON a.id = ha.article_id AND ha.user_id = $2
+            WHERE f.owner_id = $2 AND (f.title ILIKE $1 OR f.url ILIKE $1)
+              AND ha.id IS NULL
+            ORDER BY DATE_TRUNC('day', GREATEST(COALESCE(a.published_at, a.fetched_at), a.fetched_at - INTERVAL '7 days')) DESC,
+                     COALESCE(a.published_at, a.fetched_at) DESC
+            LIMIT $3)
+        )
 		SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, f.title as feed_title,
 		       COALESCE(rp.is_completed, false) as is_read, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
-		FROM articles a
+		FROM matched_articles m
+		JOIN articles a ON a.id = m.id
 		JOIN feeds f ON a.feed_id = f.id
 		LEFT JOIN reading_progress rp ON a.id = rp.article_id AND rp.user_id = $2
 		LEFT JOIN hidden_articles ha ON a.id = ha.article_id AND ha.user_id = $2
 		WHERE (f.owner_id = $2)
 		  AND ha.id IS NULL
-		  AND (a.title ILIKE $1 OR a.url ILIKE $1 OR a.summary_brief ILIKE $1 OR a.content ILIKE $1 OR f.title ILIKE $1 OR f.url ILIKE $1)
 		ORDER BY DATE_TRUNC('day', GREATEST(COALESCE(a.published_at, a.fetched_at), a.fetched_at - INTERVAL '7 days')) DESC,
 		         COALESCE(a.published_at, a.fetched_at) DESC
 		LIMIT $3
 	`
+
+// Keep the original full query for RLS so its join and filter plan is retained.
+const articleSearchRLSSQL = `
+SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, f.title as feed_title,
+       COALESCE(rp.is_completed, false) as is_read, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
+FROM articles a
+JOIN feeds f ON a.feed_id = f.id
+LEFT JOIN reading_progress rp ON a.id = rp.article_id AND rp.user_id = $2
+LEFT JOIN hidden_articles ha ON a.id = ha.article_id AND ha.user_id = $2
+WHERE f.owner_id = $2 AND ha.id IS NULL
+  AND (a.title ILIKE $1 OR a.url ILIKE $1 OR a.summary_brief ILIKE $1 OR a.content ILIKE $1 OR f.title ILIKE $1 OR f.url ILIKE $1)
+ORDER BY DATE_TRUNC('day', GREATEST(COALESCE(a.published_at, a.fetched_at), a.fetched_at - INTERVAL '7 days')) DESC,
+         COALESCE(a.published_at, a.fetched_at) DESC
+LIMIT $3`
+
+// Check the executing role, not app.user_id or app.bypass_rls: even a
+// permissive policy still imposes the non-leakproof predicate barrier. Request
+// repositories are transaction-bound, so the check uses the request identity.
+func (r *ArticleRepository) searchSQL() (string, error) {
+	var rlsActive bool
+	if err := r.db.QueryRow(`SELECT row_security_active('articles') OR row_security_active('feeds')`).Scan(&rlsActive); err != nil {
+		return "", err
+	}
+	if rlsActive {
+		return articleSearchRLSSQL, nil
+	}
+	return articleSearchIndexedSQL, nil
+}
+
+func (r *ArticleRepository) Search(query string, userID, limit int) ([]model.Article, error) {
+	q := "%" + strings.ReplaceAll(query, "%", "\\%") + "%"
+
+	sqlStr, err := r.searchSQL()
+	if err != nil {
+		return nil, err
+	}
 	rows, err := r.db.Query(sqlStr, q, userID, limit)
 	if err != nil {
 		return nil, err
