@@ -3,6 +3,7 @@ package ai
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,14 @@ type anthropicNetworkError struct {
 func (e *anthropicNetworkError) Error() string   { return e.message }
 func (e *anthropicNetworkError) Transient() bool { return e.transient }
 func safeAnthropicError(message string, cause error) error {
+	// Preserve only safe context sentinels, never the upstream error text.
+	// A caller cancellation must remain distinguishable from a provider timeout.
+	if errors.Is(cause, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(cause, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
 	return &anthropicNetworkError{message: message, transient: networkFailure(cause)}
 }
 
@@ -272,7 +281,11 @@ func (s *anthropicStream) next() error {
 	var data strings.Builder
 	for {
 		if !s.scanner.Scan() {
-			return errors.New("anthropic stream ended before message_stop")
+			if err := s.scanner.Err(); err != nil {
+				return safeAnthropicError("anthropic stream read failed", err)
+			}
+			// Even a clean HTTP EOF is a truncated stream without message_stop.
+			return safeAnthropicError("anthropic stream ended before message_stop", io.ErrUnexpectedEOF)
 		}
 		line := s.scanner.Text()
 		if line == "" {
