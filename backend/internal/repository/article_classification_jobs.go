@@ -11,7 +11,7 @@ import (
 
 // ClaimClassification persists the attempt before calling AI, so crashes count
 // toward the cap too. The timestamp is also a five-minute lease (provider calls
-// have a 30-second deadline) and a fencing token for deferred failures/results.
+// have a 60-second deadline) and a fencing token for deferred failures/results.
 func (r *ArticleRepository) ClaimClassification(ctx context.Context, id int) (time.Time, error) {
 	var token time.Time
 	err := r.db.QueryRowContext(ctx, `UPDATE articles SET

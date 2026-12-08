@@ -13,7 +13,7 @@ import (
 
 const (
 	classifyBatchSize       = 50
-	classifyTimeout         = 30 * time.Second
+	classifyTimeout         = 60 * time.Second
 	topTagVocabularySize    = 100
 	autoTagLogSampleMaxTags = 3
 )

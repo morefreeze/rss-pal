@@ -782,11 +782,16 @@ func (s *Summarizer) GenerateUserInterestJSON(ctx context.Context, prompt string
 // callJSON is like call but asks the API to return a JSON object. Server-side
 // schema enforcement varies by provider; the parser must still validate.
 func (s *Summarizer) callJSON(ctx context.Context, prompt string, maxTokens int) (string, error) {
+	return s.callJSONWithSystem(ctx, systemGuardrail, prompt, maxTokens)
+}
+
+func (s *Summarizer) callJSONWithSystem(ctx context.Context, systemPrompt, prompt string, maxTokens int) (string, error) {
 	req := chatRequest{
-		Model:     s.model,
-		MaxTokens: maxTokens,
+		ReasoningEffort: s.summaryReasoningEffort(s.model),
+		Model:           s.model,
+		MaxTokens:       maxTokens,
 		Messages: []chatMessage{
-			{Role: "system", Content: systemGuardrail},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: prompt},
 		},
 		ResponseFormat: &responseFormat{Type: "json_object"},
@@ -808,7 +813,7 @@ func (s *Summarizer) callJSON(ctx context.Context, prompt string, maxTokens int)
 		if err == nil {
 			return result, nil
 		}
-		if taskbudget.IsDenied(err) {
+		if taskbudget.IsDenied(err) || isCompletionError(err) || ctx.Err() != nil {
 			return "", err
 		}
 		lastErr = err
