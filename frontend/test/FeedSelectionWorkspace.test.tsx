@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import ReadingWorkspace from '../src/workspace/ReadingWorkspace'
 import FeedListPage from '../src/pages/FeedListPage'
 
-const api = vi.hoisted(() => ({ getArticles: vi.fn(), getFeeds: vi.fn(), getTagSidebar: vi.fn() }))
+const api = vi.hoisted(() => ({ getArticles: vi.fn(), getFeeds: vi.fn(), getTagSidebar: vi.fn(), searchArticles: vi.fn() }))
 vi.mock('../src/api/client', async original => ({ ...await original<typeof import('../src/api/client')>(), ...api }))
 vi.mock('../src/api/feedCatalog', () => ({ listFeedCatalog: async () => [] }))
 vi.mock('../src/api/sourceDirectory', () => ({ getSourceDirectory: async () => null }))
@@ -37,6 +37,7 @@ beforeEach(() => {
   api.getFeeds.mockResolvedValue(feeds)
   api.getArticles.mockImplementation(async (params: { feed_id?: number; saved?: boolean }) => params.saved ? [] : rows.filter(row => !params.feed_id || row.feed_id === params.feed_id))
   api.getTagSidebar.mockResolvedValue({ total_count: 2, untagged_count: 2, tags: [] })
+  api.searchArticles.mockResolvedValue([])
 })
 async function expectFeed(id: number) {
   await waitFor(() => expect(screen.getByTestId('location').textContent).toBe(`/articles?feed_id=${id}`))
@@ -137,6 +138,24 @@ it('resets saved mode on reentry even when the cached feed URL has not changed',
   fireEvent.click(screen.getByRole('checkbox', { name: '已保存' }))
   await waitFor(() => expect(localStorage.getItem('savedOnly')).toBe('true'))
   fireEvent.click(screen.getByRole('link', { name: 'manage feeds' }))
+  await screen.findByRole('heading', { name: '订阅管理' })
+  expect(localStorage.getItem('savedOnly')).toBe('true')
   fireEvent.click(await screen.findByRole('link', { name: 'Source 1', exact: true }))
   await expectFeed(1)
+})
+it('preserves an explicit saved filter when searching and clearing q within the same subscription', async () => {
+  harness('/articles?feed_id=1')
+  await expectFeed(1)
+  const saved = screen.getByRole<HTMLInputElement>('checkbox', { name: '已保存' })
+  fireEvent.click(saved)
+  await waitFor(() => expect(api.getArticles).toHaveBeenLastCalledWith(expect.objectContaining({ feed_id: 1, saved: true })))
+  const search = screen.getByPlaceholderText('搜索文章... ( / 聚焦)')
+  fireEvent.change(search, { target: { value: 'needle' } })
+  await waitFor(() => expect(api.searchArticles).toHaveBeenCalledWith('needle', 30))
+  expect(saved.checked).toBe(true)
+  fireEvent.change(search, { target: { value: '' } })
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/articles?feed_id=1'))
+  expect(saved.checked).toBe(true)
+  expect(localStorage.getItem('savedOnly')).toBe('true')
+  expect(api.getArticles).toHaveBeenLastCalledWith(expect.objectContaining({ feed_id: 1, saved: true }))
 })

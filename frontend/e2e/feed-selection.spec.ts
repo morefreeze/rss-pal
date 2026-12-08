@@ -25,6 +25,40 @@ async function expectFeed(page: Page, id: number) {
   await expect(page.locator('.workspace-source-list button', { hasText: '已保存' })).toHaveAttribute('aria-pressed', 'false')
   await expect(page.locator('.workspace-source-list button', { hasText: feeds[id - 1].title })).toHaveAttribute('aria-pressed', 'true')
 }
+for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 800 }, { width: 390, height: 844 }]) {
+  test(`nested feed picker fits the list at ${viewport.width}px without horizontal scrolling`, async ({ page }, info) => {
+    await page.setViewportSize(viewport)
+    await page.goto('/articles')
+    await expect(page.getByRole('link', { name: rows[0].title, exact: true })).toBeVisible()
+    if (viewport.width >= 768) {
+      await page.getByRole('link', { name: rows[0].title, exact: true }).click()
+      await expect(page.getByRole('main', { name: '文章阅读器' })).toBeVisible()
+    }
+    const list = page.locator('.workspace-list:not([hidden])')
+    await list.getByRole('button', { name: '列表选项', exact: true }).click()
+    await list.getByRole('button', { name: /订阅筛选/ }).click()
+    const search = list.getByPlaceholder('搜索订阅...')
+    await expect(search).toBeFocused()
+    const geometry = await list.evaluate(element => {
+      const bounds = element.getBoundingClientRect()
+      const popover = element.querySelector('.feed-picker-popover')!.getBoundingClientRect()
+      const input = element.querySelector('.feed-picker-search')!.getBoundingClientRect()
+      return { listLeft: bounds.left + element.clientLeft, listRight: bounds.left + element.clientLeft + element.clientWidth,
+        popoverLeft: popover.left, popoverRight: popover.right, inputLeft: input.left, inputRight: input.right,
+        scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, scrollLeft: element.scrollLeft }
+    })
+    await info.attach(`picker-geometry-${viewport.width}`, { body: JSON.stringify(geometry, null, 2), contentType: 'application/json' })
+    expect(geometry.popoverLeft).toBeGreaterThanOrEqual(geometry.listLeft)
+    expect(geometry.popoverRight).toBeLessThanOrEqual(geometry.listRight)
+    expect(geometry.inputLeft).toBeGreaterThanOrEqual(geometry.popoverLeft)
+    expect(geometry.inputRight).toBeLessThanOrEqual(geometry.popoverRight)
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth)
+    expect(geometry.scrollLeft).toBe(0)
+    await search.fill('2')
+    await list.getByRole('option', { name: /订阅来源 2/ }).click()
+    await expectFeed(page, 2)
+  })
+}
 for (const target of ['card', 'title']) {
   test(`cached workspace filters after a subscription ${target} click and exits saved mode`, async ({ page }) => {
     await page.goto('/articles')

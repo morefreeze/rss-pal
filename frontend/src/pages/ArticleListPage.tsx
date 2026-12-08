@@ -494,10 +494,13 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
   }, [feeds, wantsClip, searchParams, navigate, workspace])
 
   const previousFeedParam = useRef(searchParams.get('feed_id'))
+  const previousWorkspaceActive = useRef(workspace?.isActive)
   useEffect(() => {
     const raw = searchParams.get('feed_id')
     const previous = previousFeedParam.current
     previousFeedParam.current = raw
+    const reactivated = workspace?.isActive === true && previousWorkspaceActive.current === false
+    previousWorkspaceActive.current = workspace?.isActive
     if (!raw) {
       if (previous && !wantsClip) {
         setSelectedFeed(null)
@@ -507,7 +510,9 @@ export default function ArticleListPage({ allowLegacyBriefing = true }: { allowL
     }
     const nextFeed = parseInt(raw, 10)
     if (!Number.isFinite(nextFeed) || nextFeed <= 0) return
-    setSavedOnly(false)
+    // q and other same-feed query changes must preserve an explicit saved
+    // filter. Only a new feed URL or returning to its cached list resets it.
+    if (raw !== previous || reactivated) setSavedOnly(false)
     if (nextFeed === selectedFeed) return
     setSelectedFeed(nextFeed)
     try { sessionStorage.setItem('selectedFeed', JSON.stringify(nextFeed)) } catch {}

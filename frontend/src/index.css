@@ -282,6 +282,9 @@ select.toolbar-control { padding-right: 28px; }
   background: var(--surface);
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
 }
+/* Compact lists can also be narrow desktop/tablet workspace columns.
+   Keep the nested picker inside its menu, independent of viewport width. */
+.article-list-toolbar--compact .feed-picker-popover { width: 100%; max-width: 100%; }
 .feed-picker-search {
   width: 100%;
   margin-bottom: 6px;
@@ -1351,7 +1354,6 @@ body.reading-mode-active:not(.reading-chrome-visible) .mobile-tab-bar {
     min-width: 0;
     max-width: 100%;
   }
-  .article-list-toolbar--compact .feed-picker-popover { width: 100%; max-width: 100%; }
   .article-list-toolbar--compact input.toolbar-control { font-size: 16px; }
   .article-list-toolbar--compact .toolbar-checkbox {
     flex: 0 0 auto;
