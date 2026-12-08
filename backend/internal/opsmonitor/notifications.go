@@ -173,6 +173,20 @@ func (s *SMTPChannel) Send(ctx context.Context, n Notice) error {
 func alertChannels() (map[string]AlertChannel, []string) {
 	channels := map[string]AlertChannel{}
 	issues := []string{}
+	app := &FeishuAppChannel{
+		AppID:         strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_APP_ID")),
+		AppSecret:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_APP_SECRET")),
+		ReceiveID:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_RECEIVE_ID")),
+		ReceiveIDType: envDefault("OPS_ALERT_FEISHU_RECEIVE_ID_TYPE", "open_id"),
+		BaseURL:       envDefault("OPS_ALERT_FEISHU_BASE_URL", "https://open.feishu.cn"),
+	}
+	if app.AppID != "" && app.AppSecret != "" && app.ReceiveID != "" {
+		if validFeishuAppConfig(app) {
+			channels["feishu_app"] = app
+		} else {
+			issues = append(issues, "invalid Feishu app configuration")
+		}
+	}
 	if endpoint := os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL"); endpoint != "" {
 		u, err := url.Parse(endpoint)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {

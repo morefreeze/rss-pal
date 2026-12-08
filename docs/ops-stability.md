@@ -45,8 +45,13 @@ Configure these in `.env`; Compose passes them to API and worker:
 | --- | --- |
 | `OPS_MONITOR_DISK_PATH` | `/backups` in Compose; must exist in both containers |
 | `OPS_ALERT_COOLDOWN` | `30m`, minimum `1m` |
-| `OPS_ALERT_FEISHU_WEBHOOK_URL` | empty disables Feishu; HTTPS required |
+| `OPS_ALERT_FEISHU_WEBHOOK_URL` | empty disables the Feishu webhook channel; HTTPS required |
 | `OPS_ALERT_FEISHU_SECRET` | optional custom-bot signing secret |
+| `OPS_ALERT_FEISHU_APP_ID` | self-built Feishu app ID; empty disables the app channel |
+| `OPS_ALERT_FEISHU_APP_SECRET` | app secret; required for the app channel |
+| `OPS_ALERT_FEISHU_RECEIVE_ID` | recipient ID, e.g. a user's `open_id`; required for the app channel |
+| `OPS_ALERT_FEISHU_RECEIVE_ID_TYPE` | `open_id` (default), `user_id`, `union_id`, `email`, or `chat_id` |
+| `OPS_ALERT_FEISHU_BASE_URL` | `https://open.feishu.cn`; use `https://open.larksuite.com` for Lark; loopback HTTP allowed for test stubs |
 | `OPS_ALERT_SMTP_HOST` | empty disables SMTP |
 | `OPS_ALERT_SMTP_PORT` | `587`; typically `465` for implicit TLS |
 | `OPS_ALERT_SMTP_USER` / `OPS_ALERT_SMTP_PASS` | optional SMTP authentication |
@@ -55,10 +60,23 @@ Configure these in `.env`; Compose passes them to API and worker:
 | `OPS_ALERT_SMTP_TLS_MODE` | `starttls` or `tls`; no plaintext fallback |
 
 Unconfigured channels are no-op. An invalid channel is logged and disabled
-without affecting service startup or the other channel. TLS certificates are
+without affecting service startup or the other channels. TLS certificates are
 verified. Feishu signs the empty message with HMAC-SHA256 using
 `timestamp + "\n" + secret` as key; both HTTP and bot response codes are checked.
 SMTP messages use UTF-8 MIME and base64 content, with bounded network deadlines.
+
+The `feishu_app` channel enables only when app ID, app secret and receive ID are
+all nonempty. It obtains a tenant access token, caches it in process memory with
+concurrent refresh protection, and refreshes before expiry. It sends JSON-encoded
+text through `/open-apis/im/v1/messages`, including both alerts and recoveries.
+HTTP status and API `code` must both indicate success. Errors contain only the
+request stage, HTTP status or API code, never response bodies or credentials;
+redirects are rejected. Base URLs must be HTTPS origins (no credentials, query,
+fragment or path prefix), except loopback HTTP for local stubs. Configure the
+app's bot capability, message permission and recipient availability in the
+Feishu/Lark developer console before use. Recipient IDs must belong to that app's
+tenant and match the configured ID type. Webhook (`feishu`), app (`feishu_app`)
+and SMTP (`smtp`) can all operate together with independent delivery state.
 
 Cooldown is per process, channel and alert code, and starts only on successful
 delivery. Failed/unattempted notifications retry on the next sampling cycle
