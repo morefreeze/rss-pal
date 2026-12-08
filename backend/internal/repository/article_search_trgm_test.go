@@ -1,15 +1,19 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bytedance/rss-pal/internal/repository/testdb"
+	"github.com/lib/pq"
 )
 
 // Keep the pre-084 query as a semantic and performance baseline.
@@ -251,6 +255,18 @@ ANALYZE articles; ANALYZE feeds;`); err != nil {
 			logPlan("after RLS "+pattern, tx, query, pattern)
 		})
 	}
+	// Also expose the existing Go pinyin fallback cost when the normal default
+	// limit is not filled; EXPLAIN of the main SQL does not measure that work.
+	for _, limit := range []int{10, 20} {
+		asApp(func(tx *sql.Tx) {
+			started := time.Now()
+			articles, err := (&ArticleRepository{db: tx}).Search("selectiveneedle", 1, limit)
+			if err != nil || len(articles) != 10 {
+				t.Fatalf("repository Search limit=%d rows=%d err=%v", limit, len(articles), err)
+			}
+			t.Logf("RLS repository Search limit=%d elapsed_ms=%.3f (includes role check and pinyin fallback)", limit, float64(time.Since(started).Microseconds())/1000)
+		})
+	}
 	var indexBytes int64
 	if err := db.QueryRow(`SELECT sum(pg_relation_size(indexrelid)) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
 WHERE c.relnamespace=current_schema()::regnamespace AND c.relname IN
@@ -259,6 +275,83 @@ WHERE c.relnamespace=current_schema()::regnamespace AND c.relname IN
 		t.Fatal(err)
 	}
 	t.Logf("084 index storage: %d bytes", indexBytes)
+	if os.Getenv("RUN_SEARCH_NESTED_PLAN_TEST") == "1" {
+		for _, pattern := range patterns[:2] {
+			testSearchDefinerNestedPlan(t, db, pattern)
+		}
+	}
+}
+
+// EXPLAIN of a SECURITY DEFINER call only exposes Function Scan. Capture
+// auto_explain's nested plan to prove the real privileged body executes GIN.
+// Instrumentation is configured by the fixture admin, then SET LOCAL ROLE
+// switches to rsspal_app and bypass is cleared before executing the request.
+// The ordinary before/after measurements above use a real rsspal_app login
+// without instrumentation; no role/database defaults are changed here.
+func testSearchDefinerNestedPlan(t *testing.T, db *sql.DB, pattern string) {
+	t.Helper()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var notices []string
+	if err := conn.Raw(func(c any) error {
+		pq.SetNoticeHandler(c.(driver.Conn), func(e *pq.Error) { notices = append(notices, e.Message) })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Raw(func(c any) error { pq.SetNoticeHandler(c.(driver.Conn), nil); return nil })
+	tx, err := conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`LOAD 'auto_explain';
+SET LOCAL auto_explain.log_min_duration=0;
+SET LOCAL auto_explain.log_analyze=on;
+SET LOCAL auto_explain.log_buffers=on;
+SET LOCAL auto_explain.log_nested_statements=on;
+SET LOCAL auto_explain.log_format=json;
+SET LOCAL auto_explain.log_level=notice;
+SET LOCAL ROLE rsspal_app;
+SELECT set_config('app.bypass_rls','false',true),set_config('app.user_id','1',true);`); err != nil {
+		t.Fatal(err)
+	}
+	var role string
+	var rls bool
+	if err := tx.QueryRow(`SELECT current_user, row_security_active('articles')`).Scan(&role, &rls); err != nil || role != "rsspal_app" || !rls {
+		t.Fatalf("instrumented role=%q RLS=%v err=%v", role, rls, err)
+	}
+	var outer string
+	if err := tx.QueryRow("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+articleSearchRLSSQL, pattern, 1, 10).Scan(&outer); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, notice := range notices {
+		_, raw, ok := strings.Cut(notice, "plan:\n")
+		if !ok {
+			continue
+		}
+		var plan struct {
+			Query string `json:"Query Text"`
+		}
+		if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan.Query, "WITH matched AS") {
+			continue
+		}
+		if !searchPlanUsedIndex(t, "["+raw+"]", "idx_articles_search_trgm") {
+			t.Fatal("definer body did not execute the GIN index")
+		}
+		found = true
+		t.Logf("nested RLS %s: %s", pattern, raw)
+	}
+	if !found {
+		t.Fatal("no nested definer execution plan was captured")
+	}
 }
 
 func searchPlanUsedIndex(t *testing.T, plan, name string) bool {

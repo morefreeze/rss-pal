@@ -1046,8 +1046,8 @@ func UnreadDigest(ctx context.Context, db Querier, userID int, previous string) 
 // Each branch needs at most limit visible rows in the same order: this bounds
 // deduplication even when a feed name matches an entire subscription.
 // ILIKE is not leakproof in PG15, so RLS blocks trigram index conditions.
-// RLS requests use the original six-field scan. Choose the query separately
-// to avoid planning both paths (which can trigger expensive JIT compilation).
+// RLS requests use a narrowly scoped ID-only definer function below. Choose
+// the query separately to avoid planning both paths and triggering JIT.
 // Keep explicit ownership in both branches and the final query; RLS remains
 // in force for request transactions and is never bypassed for index use.
 const articleSearchIndexedSQL = `
@@ -1085,8 +1085,24 @@ const articleSearchIndexedSQL = `
 		LIMIT $3
 	`
 
-// Keep the original full query for RLS so its join and filter plan is retained.
+// The definer function derives ownership from app.user_id, never $2. Bodies,
+// overlays and explicit caller ownership are checked again under request RLS.
 const articleSearchRLSSQL = `
+SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, f.title as feed_title,
+       COALESCE(rp.is_completed, false) as is_read, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
+FROM search_current_user_article_ids($1, $3) matched
+JOIN articles a ON a.id = matched.article_id
+JOIN feeds f ON a.feed_id = f.id
+LEFT JOIN reading_progress rp ON a.id = rp.article_id AND rp.user_id = $2
+LEFT JOIN hidden_articles ha ON a.id = ha.article_id AND ha.user_id = $2
+WHERE f.owner_id = $2 AND ha.id IS NULL
+ORDER BY DATE_TRUNC('day', GREATEST(COALESCE(a.published_at, a.fetched_at), a.fetched_at - INTERVAL '7 days')) DESC,
+         COALESCE(a.published_at, a.fetched_at) DESC
+LIMIT $3`
+
+// A policy bypass flag still has the PG15 predicate barrier; preserve the
+// original explicit-user SQL for these sessions rather than expanding it.
+const articleSearchBypassSQL = `
 SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, f.title as feed_title,
        COALESCE(rp.is_completed, false) as is_read, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
 FROM articles a
@@ -1099,15 +1115,19 @@ ORDER BY DATE_TRUNC('day', GREATEST(COALESCE(a.published_at, a.fetched_at), a.fe
          COALESCE(a.published_at, a.fetched_at) DESC
 LIMIT $3`
 
-// Check the executing role, not app.user_id or app.bypass_rls: even a
-// permissive policy still imposes the non-leakproof predicate barrier. Request
-// repositories are transaction-bound, so the check uses the request identity.
+// Request repositories are transaction-bound. RLS users use session-derived
+// candidates; privileged and explicit bypass callers retain their existing
+// explicit-user query. Never cache this decision across pooled transactions.
 func (r *ArticleRepository) searchSQL() (string, error) {
-	var rlsActive bool
-	if err := r.db.QueryRow(`SELECT row_security_active('articles') OR row_security_active('feeds')`).Scan(&rlsActive); err != nil {
+	var rlsActive, bypass bool
+	if err := r.db.QueryRow(`SELECT row_security_active('articles') OR row_security_active('feeds'),
+COALESCE(current_setting('app.bypass_rls', true), '') = 'true'`).Scan(&rlsActive, &bypass); err != nil {
 		return "", err
 	}
 	if rlsActive {
+		if bypass {
+			return articleSearchBypassSQL, nil
+		}
 		return articleSearchRLSSQL, nil
 	}
 	return articleSearchIndexedSQL, nil

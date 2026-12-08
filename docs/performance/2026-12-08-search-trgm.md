@@ -1,5 +1,7 @@
 # Perf-A1: search indexes and PostgreSQL tuning
 
+This is the historical report for `fc2dc72`. The subsequent [RLS definer follow-up](2026-12-08-search-trgm-rls.md) replaces the RLS fallback described here and records the new security checks and measurements.
+
 ## Delivered behavior
 
 Changed files:
