@@ -114,6 +114,9 @@ func main() {
 	}
 
 	summarizer := ai.NewSummarizerWithModel(cfg.Claude.APIKey, cfg.Claude.BaseURL, cfg.Claude.Model)
+	if err := summarizer.ConfigureFailover(cfg.AI.Failover); err != nil {
+		log.Fatal(err)
+	}
 	summarizer.SetVisionModel(cfg.AI.Vision.Model)
 	summarizer.SetArticleResolver(articleAI.Resolve)
 	summarizerService := service.NewSummarizerService(summarizer)

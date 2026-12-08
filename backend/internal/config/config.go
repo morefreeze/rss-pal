@@ -71,7 +71,8 @@ type ClaudeConfig struct {
 }
 
 type AIConfig struct {
-	Vision VisionConfig
+	Vision   VisionConfig
+	Failover FailoverConfig
 }
 
 // VisionConfig groups everything the vision-summary path needs.
@@ -180,6 +181,7 @@ func Load() *Config {
 			Model:   getEnv("CLAUDE_MODEL", "glm-5.3"),
 		},
 		AI: AIConfig{
+			Failover: loadFailover(),
 			Vision: VisionConfig{
 				Model:           getEnv("AI_VISION_MODEL", "glm-5v-turbo"),
 				MaxImages:       getEnvInt("AI_VISION_MAX_IMAGES", 6),

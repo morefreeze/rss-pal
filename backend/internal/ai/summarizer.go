@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/bytedance/rss-pal/internal/aiusage"
+	"github.com/bytedance/rss-pal/internal/config"
 	"github.com/bytedance/rss-pal/internal/model"
 	"github.com/bytedance/rss-pal/internal/taskbudget"
 	"io"
@@ -21,6 +22,7 @@ import (
 const DefaultModel = "glm-5.3"
 
 type Summarizer struct {
+	resilience              *resilience
 	lastSummaryRequest      *model.SummaryGenerationStage
 	generation              *model.SummaryGeneration
 	defaultSummaryReasoning bool
@@ -47,9 +49,10 @@ func NewSummarizerWithModel(apiKey, baseURL, model string) *Summarizer {
 		model = DefaultModel
 	}
 	return &Summarizer{
+		resilience:    newResilience(),
 		admission:     currentAdmission(),
 		usageRecorder: currentUsageRecorder(),
-		apiKey:        apiKey,
+		apiKey:        strings.Join(config.SplitAPIKeys(apiKey), ","),
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		model:         model,
 		httpClient:    &http.Client{Timeout: 3 * time.Minute},
@@ -172,7 +175,7 @@ func (s *Summarizer) call(ctx context.Context, prompt string, maxTokens int) (st
 			s.recordSummaryRequest(body)
 			return result, nil
 		}
-		if taskbudget.IsDenied(err) || isCompletionError(err) {
+		if taskbudget.IsDenied(err) || isCompletionError(err) || isAvailabilityError(err) {
 			return "", err
 		}
 		lastErr = err
@@ -813,7 +816,7 @@ func (s *Summarizer) callJSONWithSystem(ctx context.Context, systemPrompt, promp
 		if err == nil {
 			return result, nil
 		}
-		if taskbudget.IsDenied(err) || isCompletionError(err) || ctx.Err() != nil {
+		if taskbudget.IsDenied(err) || isCompletionError(err) || isAvailabilityError(err) || ctx.Err() != nil {
 			return "", err
 		}
 		lastErr = err

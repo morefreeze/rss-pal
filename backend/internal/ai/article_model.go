@@ -3,6 +3,8 @@ package ai
 import (
 	"context"
 	"github.com/bytedance/rss-pal/internal/airouting"
+	"github.com/bytedance/rss-pal/internal/config"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -31,7 +33,7 @@ func (s *Summarizer) forArticle(ctx context.Context, content string) *Summarizer
 		if err == nil {
 			selected.model = target.Model
 			selected.baseURL = target.BaseURL
-			selected.apiKey = target.APIKey
+			selected.apiKey = strings.Join(config.SplitAPIKeys(target.APIKey), ",")
 			selected.providerProtocol = target.Protocol
 			// Preserve the existing vision model only with its original credentials
 			// and endpoint. Never send it to another company.

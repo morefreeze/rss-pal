@@ -26,7 +26,7 @@ type anthropicNetworkError struct {
 func (e *anthropicNetworkError) Error() string   { return e.message }
 func (e *anthropicNetworkError) Transient() bool { return e.transient }
 func safeAnthropicError(message string, cause error) error {
-	return &anthropicNetworkError{message: message, transient: isTransientNetErr(cause)}
+	return &anthropicNetworkError{message: message, transient: networkFailure(cause)}
 }
 
 func readAnthropicPayload(r io.Reader) ([]byte, error) {

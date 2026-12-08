@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/bytedance/rss-pal/internal/config"
 )
 
 // Keep error classification through errors.Is/As while making the printable
@@ -29,7 +31,13 @@ func (s *Summarizer) redactStreamError(err error) error {
 	message := err.Error()
 	// The selected article client owns the actual routed credentials. Redact
 	// here, before its error is handed back to the shared service/API client.
-	for _, secret := range []string{s.baseURL, s.apiKey} {
+	secrets := append([]string{s.baseURL, s.apiKey}, config.SplitAPIKeys(s.apiKey)...)
+	if s.resilience != nil && s.resilience.config.Enabled() {
+		c := s.resilience.config
+		secrets = append(secrets, c.BaseURL, c.APIKey)
+		secrets = append(secrets, config.SplitAPIKeys(c.APIKey)...)
+	}
+	for _, secret := range secrets {
 		if secret != "" {
 			message = strings.ReplaceAll(message, secret, "[redacted]")
 		}
@@ -108,8 +116,9 @@ func checkFinishReason(reason string) error {
 // doCall retries a token-limited nonstream response once from scratch. Nothing
 // from the incomplete attempt is returned or persisted. Each HTTP body closes
 // before the next admission, so concurrency leases are never held over retries.
-func (s *Summarizer) doCall(ctx context.Context, body []byte, maxTokens int) (string, error) {
-	result, err := s.doCallOnce(ctx, body, maxTokens)
+func (s *Summarizer) doCall(ctx context.Context, body []byte, maxTokens int) (result string, err error) {
+	defer func() { err = s.redactStreamError(err) }()
+	result, err = s.doCallOnce(ctx, body, maxTokens)
 	var incomplete *completionError
 	if !errors.As(err, &incomplete) || incomplete.reason != "length" || maxTokens >= 16000 {
 		return result, err
