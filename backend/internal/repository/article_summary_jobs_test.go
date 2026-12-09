@@ -254,3 +254,44 @@ func TestLocalSummaryCASRejectsChangedPriorSummary(t *testing.T) {
 		t.Fatalf("summary=%q err=%v", brief, err)
 	}
 }
+
+func TestCancelSummaryReleasesLeaseWithoutConsumingAttempts(t *testing.T) {
+	repo, db, _, id := seedLinkSetParent(t)
+	token, err := repo.ClaimSummary(context.Background(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CancelSummary(id, "wrong-token"); err != nil {
+		t.Fatal(err)
+	}
+	// Wrong token must not release the active lease.
+	var state string
+	var attempts int
+	if err := db.QueryRow(`SELECT state,attempts FROM article_summary_jobs WHERE article_id=$1`, id).Scan(&state, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if state != "running" || attempts != 1 {
+		t.Fatalf("wrong token mutated running job: state=%q attempts=%d", state, attempts)
+	}
+
+	if err := repo.CancelSummary(id, token); err != nil {
+		t.Fatal(err)
+	}
+	var lastErr string
+	if err := db.QueryRow(`SELECT state,attempts,last_error FROM article_summary_jobs WHERE article_id=$1`, id).Scan(&state, &attempts, &lastErr); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || attempts != 0 || lastErr != "总结已中断，请重试" {
+		t.Fatalf("cancel state=%q attempts=%d lastErr=%q", state, attempts, lastErr)
+	}
+	// Verify opsmonitor 1h failure query excludes attempts=0 client cancels.
+	var counted int
+	if err := db.QueryRow(`SELECT count(*) FROM article_summary_jobs WHERE article_id=$1 AND (state='done' OR attempts > 0)`, id).Scan(&counted); err != nil || counted != 0 {
+		t.Fatalf("client cancel counted as AI failure: counted=%d err=%v", counted, err)
+	}
+	// Immediate re-claim must succeed since lease is released and retry_at is now.
+	nextToken, err := repo.ClaimSummary(context.Background(), id, true)
+	if err != nil || nextToken == "" || nextToken == token {
+		t.Fatalf("reclaim after cancel failed: token=%q err=%v", nextToken, err)
+	}
+}

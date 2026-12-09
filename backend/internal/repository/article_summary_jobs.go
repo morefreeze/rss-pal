@@ -180,3 +180,21 @@ func (r *ArticleRepository) FailSummary(id int, token string, cause error) error
 	}
 	return nil
 }
+
+// CancelSummary releases a running summary lease when the caller actively
+// disconnects before completion. Unlike provider errors or timeouts, a client
+// cancel does not consume retry attempts or inflate AI failure-rate alerts.
+func (r *ArticleRepository) CancelSummary(id int, token string) error {
+	if r.summaryDB == nil {
+		return errors.New("summary job store unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error='总结已中断，请重试',lease_expires_at=NULL,
+ attempts=GREATEST(attempts-1,0),retry_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token)
+	if err != nil {
+		return fmt.Errorf("cancel summary: %w", err)
+	}
+	return nil
+}

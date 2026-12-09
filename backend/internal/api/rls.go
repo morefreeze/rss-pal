@@ -35,7 +35,8 @@ func RLSTxMiddleware(db *sql.DB) gin.HandlerFunc {
 		}
 		isAdmin := c.GetBool("isAdmin")
 
-		tx, err := db.BeginTx(c.Request.Context(), nil)
+		reqCtx := c.Request.Context()
+		tx, err := db.BeginTx(reqCtx, nil)
 		if err != nil {
 			log.Printf("rls: BeginTx: %v", err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "tx begin"})
@@ -92,6 +93,11 @@ func RLSTxMiddleware(db *sql.DB) gin.HandlerFunc {
 			return
 		}
 		if err := tx.Commit(); err != nil {
+			if reqCtx.Err() != nil {
+				log.Printf("rls: tx rolled back after client disconnect (%d): %v", c.Writer.Status(), reqCtx.Err())
+				rejectCommittedJSON(c)
+				return
+			}
 			log.Printf("CRITICAL: rls: tx.Commit failed after %d response: %v", c.Writer.Status(), err)
 			_ = c.Error(err)
 			rejectCommittedJSON(c)
