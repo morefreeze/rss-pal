@@ -52,7 +52,7 @@ Configure these in `.env`; Compose passes them to API and worker:
 | `OPS_ALERT_FEISHU_RECEIVE_ID` | fallback recipient ID, e.g. a user's `open_id`; used when no dynamic `/setting` group is saved |
 | `OPS_ALERT_FEISHU_RECEIVE_ID_TYPE` | `open_id` (default), `user_id`, `union_id`, `email`, or `chat_id` |
 | `OPS_ALERT_FEISHU_BASE_URL` | `https://open.feishu.cn`; use `https://open.larksuite.com` for Lark; loopback HTTP allowed for test stubs |
-| `OPS_ALERT_FEISHU_ADMIN_OPEN_IDS` | optional comma-separated Feishu `open_id` allowlist for `/setting` (auto-includes `OPS_ALERT_FEISHU_RECEIVE_ID` when its type is `open_id`) |
+| `OPS_ALERT_FEISHU_ADMIN_OPEN_IDS` | optional comma-separated Feishu `open_id` allowlist for `/setting`; leave empty to rely on the Feishu app's visibility scope |
 | `OPS_ALERT_FEISHU_BOT_ENABLED` | `true` (default); set `false` to disable the API's Feishu WebSocket `/setting` bot |
 | `OPS_ALERT_SMTP_HOST` | empty disables SMTP |
 | `OPS_ALERT_SMTP_PORT` | `587`; typically `465` for implicit TLS |
@@ -79,15 +79,16 @@ temporarily unavailable.
 
 When `OPS_ALERT_FEISHU_BOT_ENABLED` is true (default), the API process opens a
 Feishu WebSocket long connection (`im.message.receive_v1` and
-`card.action.trigger`). Authorized admins can DM `/setting` to the bot to fetch
-its joined group chats (`GET /open-apis/im/v1/chats`), pick a target group (or
-revert to `.env` default) via an interactive Card JSON 2.0 selector, refresh the
-group list, and send a live test alert. Group chat `/setting` messages and
-non-admin requests are rejected. Configure the app's bot capability,
-long-connection event/callback subscriptions (`im.message.receive_v1`,
-`card.action.trigger`), and permissions (`im:message:send_as_bot`,
-`im:message.p2p_msg:readonly`, `im:chat:readonly`) in the Feishu/Lark developer
-console before use.
+`card.action.trigger`). Users within the Feishu app's visibility scope can DM
+`/setting` to the bot to fetch its joined group chats
+(`GET /open-apis/im/v1/chats`), pick a target group (or revert to `.env`
+default) via an interactive Card JSON 2.0 selector, refresh the group list, and
+send a live test alert. Group chat `/setting` messages are ignored, and setting
+`OPS_ALERT_FEISHU_ADMIN_OPEN_IDS` optionally narrows access to specific
+`open_id`s. Configure the app's bot capability, long-connection event/callback
+subscriptions (`im.message.receive_v1`, `card.action.trigger`), and permissions
+(`im:message:send_as_bot`, `im:message.p2p_msg:readonly`, `im:chat:readonly`) in
+the Feishu/Lark developer console before use.
 
 HTTP status and API `code` must both indicate success. Errors contain only the
 request stage, HTTP status or API code, never response bodies or credentials;

@@ -41,15 +41,10 @@ type FeishuAlertBot struct {
 	seen    map[string]time.Time
 }
 
-func parseFeishuAdminOpenIDs(rawAdmins, defaultReceiveID, defaultReceiveIDType string) map[string]struct{} {
+func parseFeishuAdminOpenIDs(rawAdmins string) map[string]struct{} {
 	admins := map[string]struct{}{}
 	for _, part := range strings.Split(rawAdmins, ",") {
 		if id := strings.TrimSpace(part); id != "" {
-			admins[id] = struct{}{}
-		}
-	}
-	if strings.TrimSpace(defaultReceiveIDType) == "open_id" {
-		if id := strings.TrimSpace(defaultReceiveID); id != "" {
 			admins[id] = struct{}{}
 		}
 	}
@@ -64,8 +59,13 @@ func (b *FeishuAlertBot) now() time.Time {
 }
 
 func (b *FeishuAlertBot) isAdmin(openID string) bool {
+	if len(b.AdminOpenIDs) == 0 {
+		// Rely on the Feishu app's own visibility scope unless an explicit
+		// OPS_ALERT_FEISHU_ADMIN_OPEN_IDS allowlist is configured.
+		return true
+	}
 	openID = strings.TrimSpace(openID)
-	if openID == "" || len(b.AdminOpenIDs) == 0 {
+	if openID == "" {
 		return false
 	}
 	_, ok := b.AdminOpenIDs[openID]
@@ -151,11 +151,7 @@ func (b *FeishuAlertBot) HandleMessageEvent(ctx context.Context, event *larkim.P
 		openID = derefString(sender.SenderId.OpenId)
 	}
 	if !b.isAdmin(openID) {
-		reply := "无权限修改告警发送设置。"
-		if len(b.AdminOpenIDs) == 0 {
-			reply = "尚未配置允许修改告警设置的管理员（请配置 OPS_ALERT_FEISHU_ADMIN_OPEN_IDS）。"
-		}
-		return b.Channel.SendText(ctx, "chat_id", chatID, reply)
+		return b.Channel.SendText(ctx, "chat_id", chatID, "无权限修改告警发送设置。")
 	}
 	card, _ := b.renderSettingCard(ctx, "")
 	return b.Channel.SendCard(ctx, "chat_id", chatID, card)
@@ -168,12 +164,8 @@ func (b *FeishuAlertBot) HandleCardAction(ctx context.Context, event *callback.C
 	}
 	openID := strings.TrimSpace(event.Event.Operator.OpenID)
 	if !b.isAdmin(openID) {
-		msg := "无权限修改告警发送设置"
-		if len(b.AdminOpenIDs) == 0 {
-			msg = "未配置告警设置管理员，操作已拒绝"
-		}
 		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: "error", Content: msg},
+			Toast: &callback.Toast{Type: "error", Content: "无权限修改告警发送设置"},
 		}, nil
 	}
 
@@ -607,16 +599,9 @@ func StartFeishuAlertBot(db *sql.DB) func() {
 		TargetStore:   store,
 	}
 	bot := &FeishuAlertBot{
-		Channel: channel,
-		Store:   store,
-		AdminOpenIDs: parseFeishuAdminOpenIDs(
-			os.Getenv("OPS_ALERT_FEISHU_ADMIN_OPEN_IDS"),
-			defaultReceiveID,
-			defaultReceiveIDType,
-		),
-	}
-	if len(bot.AdminOpenIDs) == 0 {
-		log.Print("feishu alert bot: no admin open_id configured (set OPS_ALERT_FEISHU_ADMIN_OPEN_IDS or open_id OPS_ALERT_FEISHU_RECEIVE_ID)")
+		Channel:      channel,
+		Store:        store,
+		AdminOpenIDs: parseFeishuAdminOpenIDs(os.Getenv("OPS_ALERT_FEISHU_ADMIN_OPEN_IDS")),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -636,6 +621,9 @@ func StartFeishuAlertBot(db *sql.DB) func() {
 					log.Printf("feishu alert bot message handling failed: %v", err)
 				}
 			}()
+			return nil
+		}).
+		OnP2MessageReadV1(func(context.Context, *larkim.P2MessageReadV1) error {
 			return nil
 		}).
 		OnP2CardActionTrigger(func(cbCtx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {

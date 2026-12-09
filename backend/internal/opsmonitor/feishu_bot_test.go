@@ -270,7 +270,7 @@ func TestFeishuAlertBotSettingCommandAndCardCallbacks(t *testing.T) {
 	bot := &FeishuAlertBot{
 		Channel:      ch,
 		Store:        store,
-		AdminOpenIDs: parseFeishuAdminOpenIDs("ou_admin_2", "ou_admin", "open_id"),
+		AdminOpenIDs: parseFeishuAdminOpenIDs("ou_admin, ou_admin_2"),
 		Now:          func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) },
 	}
 
@@ -419,5 +419,69 @@ func TestFeishuBotCardOmitsEmptySelectAndRedactsSecret(t *testing.T) {
 
 	if got := redactFeishuWSLog("super-secret-value", "failed with super-secret-value"); strings.Contains(got, "super-secret-value") || !strings.Contains(got, "[REDACTED]") {
 		t.Fatalf("secret not redacted: %q", got)
+	}
+}
+
+func TestFeishuBotAllowsAnyVisibleUserWhenAdminAllowlistEmpty(t *testing.T) {
+	var sent []recordedFeishuMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"tok","expire":7200}`)
+		case "/open-apis/im/v1/chats":
+			fmt.Fprint(w, `{"code":0,"data":{"has_more":false,"items":[{"chat_id":"oc_team","name":"告警群","chat_status":"normal","chat_mode":"group"}]}}`)
+		case "/open-apis/im/v1/messages":
+			var body struct {
+				ReceiveID string `json:"receive_id"`
+				MsgType   string `json:"msg_type"`
+				Content   string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sent = append(sent, recordedFeishuMessage{
+				ReceiveIDType: r.URL.Query().Get("receive_id_type"),
+				ReceiveID:     body.ReceiveID,
+				MsgType:       body.MsgType,
+				Content:       body.Content,
+			})
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := &memoryFeishuTargetStore{}
+	ch := &FeishuAppChannel{
+		AppID:         "cli_test",
+		AppSecret:     "sec",
+		ReceiveID:     "ops@example.com",
+		ReceiveIDType: "email",
+		BaseURL:       srv.URL,
+		TargetStore:   store,
+	}
+	bot := &FeishuAlertBot{
+		Channel:      ch,
+		Store:        store,
+		AdminOpenIDs: parseFeishuAdminOpenIDs(""),
+	}
+
+	if err := bot.HandleMessageEvent(context.Background(), makeMessageEvent("om_open_1", "oc_p2p", "p2p", "user", "ou_visible_user", "/setting")); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].MsgType != "interactive" {
+		t.Fatalf("expected interactive card without admin allowlist, got %+v", sent)
+	}
+
+	resp, err := bot.HandleCardAction(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_visible_user"},
+			Action:   &callback.CallBackAction{Value: map[string]any{"action": feishuActionSelectTarget}, Option: "chat:oc_team"},
+		},
+	})
+	if err != nil || resp == nil || resp.Toast == nil || resp.Toast.Type != "success" {
+		t.Fatalf("expected card selection to succeed without allowlist, got %+v, err=%v", resp, err)
+	}
+	if stored, _ := store.Load(context.Background()); stored.ReceiveID != "oc_team" {
+		t.Fatalf("expected oc_team saved, got %+v", stored)
 	}
 }
