@@ -72,6 +72,7 @@
 
   function render() {
     const root = document.getElementById("review-root");
+    root.classList.remove("review-loading");
     if (!currentItem) {
       root.innerHTML = `<section class="panel"><div class="empty-cell">未找到该待审批稿件。</div></section>`;
       return;

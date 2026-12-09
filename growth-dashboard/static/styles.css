@@ -1270,6 +1270,12 @@ h3 {
   max-width: 1020px;
 }
 
+.review-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .review-loading {
   text-align: center;
   color: var(--muted);
