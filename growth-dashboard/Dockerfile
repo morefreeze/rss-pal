@@ -6,7 +6,7 @@ RUN sed -i "s/dl-cdn.alpinelinux.org/${ALPINE_MIRROR}/g" /etc/apk/repositories \
 
 WORKDIR /app
 
-COPY server.py db_client.py ops_parser.py ./
+COPY server.py db_client.py ops_parser.py publish_queue.py ./
 COPY static ./static
 
 ENV DASHBOARD_PORT=9987 \

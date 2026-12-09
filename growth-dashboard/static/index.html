@@ -72,6 +72,32 @@
         </div>
       </section>
 
+      <section class="panel queue-panel" aria-label="计划发布队列">
+        <div class="panel-head queue-panel-head">
+          <div>
+            <div class="queue-title-row">
+              <h2>计划发布队列（未来 3 天）</h2>
+              <span class="queue-summary-pill" id="queue-summary-pill">待 Review 0 · 已批准 0</span>
+            </div>
+            <p class="muted" id="queue-caption">
+              提前备好未来 3 天运营稿与预设发送时间；到点前等你 Review，到期未审将自动发起独立只读 Reviewer 盲审，获 APPROVE 后发布
+            </p>
+          </div>
+          <div class="queue-controls">
+            <div class="segmented segmented-compact" role="tablist" aria-label="计划稿筛选" id="queue-filter">
+              <button type="button" class="segmented-item is-active" data-qstatus="upcoming" role="tab" aria-selected="true">待发队列</button>
+              <button type="button" class="segmented-item" data-qstatus="pending_review" role="tab" aria-selected="false">待我 Review</button>
+              <button type="button" class="segmented-item" data-qstatus="approved" role="tab" aria-selected="false">已批准</button>
+              <button type="button" class="segmented-item" data-qstatus="rejected" role="tab" aria-selected="false">已驳回</button>
+              <button type="button" class="segmented-item" data-qstatus="published" role="tab" aria-selected="false">已发布</button>
+              <button type="button" class="segmented-item" data-qstatus="all" role="tab" aria-selected="false">全部</button>
+            </div>
+            <button type="button" class="btn-secondary" id="queue-new-btn">+ 新建计划稿</button>
+          </div>
+        </div>
+        <div class="queue-list" id="queue-list"></div>
+      </section>
+
       <section class="split-grid" aria-label="漏斗与趋势分析">
         <article class="panel">
           <div class="panel-head">
@@ -208,6 +234,64 @@
         </article>
       </section>
     </main>
+
+    <div class="modal-backdrop is-hidden" id="queue-modal" role="dialog" aria-modal="true" aria-labelledby="queue-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="queue-modal-title">编辑计划发布稿</h3>
+          <button type="button" class="modal-close" id="queue-modal-close" aria-label="关闭">×</button>
+        </div>
+        <form id="queue-form" class="modal-form">
+          <input type="hidden" id="qf-id" />
+          <div class="form-row-2">
+            <label class="form-field">
+              <span>发布平台</span>
+              <select id="qf-platform" required>
+                <option value="xiaohongshu">小红书</option>
+                <option value="x">X (Twitter)</option>
+                <option value="jike">即刻</option>
+                <option value="wechat">微信公众号（到点写入草稿箱待扫码）</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>预设发布时间（北京时间）</span>
+              <input type="datetime-local" id="qf-scheduled" required />
+            </label>
+          </div>
+          <label class="form-field">
+            <span>标题（小红书 ≤20 字 / 公众号 ≤64 字；X 与即刻可作主题摘要）</span>
+            <input type="text" id="qf-title" placeholder="输入清晰标题或主题..." />
+          </label>
+          <label class="form-field">
+            <span>正文内容</span>
+            <textarea id="qf-body" rows="8" required placeholder="输入完整发布正文..."></textarea>
+          </label>
+          <div class="form-row-2">
+            <label class="form-field">
+              <span>话题标签（逗号分隔，可选）</span>
+              <input type="text" id="qf-topics" placeholder="效率方法, AI学习, 阅读习惯" />
+            </label>
+            <label class="form-field">
+              <span>运营排期备注（可选）</span>
+              <input type="text" id="qf-strategy" placeholder="切角说明、目标人群或互动钩子..." />
+            </label>
+          </div>
+          <div class="form-error is-hidden" id="qf-error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn-ghost" id="queue-modal-cancel">取消</button>
+            <button type="submit" class="btn-primary" id="qf-submit">保存计划稿</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal-backdrop is-hidden" id="lightbox-modal" role="dialog" aria-modal="true" aria-label="图片预览">
+      <div class="lightbox-card">
+        <button type="button" class="lightbox-close" id="lightbox-close" aria-label="关闭">×</button>
+        <img id="lightbox-img" src="" alt="配图预览" />
+        <div class="lightbox-caption" id="lightbox-caption"></div>
+      </div>
+    </div>
 
     <script src="/app.js"></script>
   </body>

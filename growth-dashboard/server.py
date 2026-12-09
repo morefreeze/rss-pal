@@ -14,6 +14,14 @@ from urllib.parse import parse_qs, urlparse
 
 from db_client import ProdDBClient
 from ops_parser import load_ops_state
+from publish_queue import (
+    ASSETS_DIRNAME,
+    create_queue_item,
+    delete_queue_item,
+    load_queue,
+    review_queue_item,
+    update_queue_item,
+)
 
 CST = timezone(timedelta(hours=8))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -76,6 +84,7 @@ def assemble_dashboard_payload(
 ) -> dict[str, Any]:
     now_cst = datetime.now(CST)
     ops = load_ops_state(orca_dir, now_cst=now_cst)
+    publish_queue = load_queue(orca_dir, now_cst=now_cst)
     db_result = db_client.get_metrics(force_refresh=force_refresh)
 
     db_data = db_result.get("data")
@@ -131,6 +140,7 @@ def assemble_dashboard_payload(
             "history": ops["history"],
             "actions": ops["actions"],
         },
+        "publish_queue": publish_queue,
     }
 
 
@@ -175,6 +185,52 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
             self.end_headers()
             self.wfile.write(data)
 
+        def _read_json_body(self) -> dict[str, Any]:
+            raw_len = self.headers.get("Content-Length")
+            try:
+                length = int(raw_len) if raw_len else 0
+            except ValueError:
+                raise ValueError("无效的 Content-Length")
+            if length < 0 or length > 2 * 1024 * 1024:
+                raise ValueError("请求体大小超出限制")
+            if length == 0:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                parsed_body = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"JSON 解析失败: {exc}")
+            if not isinstance(parsed_body, dict):
+                raise ValueError("请求体必须为 JSON 对象")
+            return parsed_body
+
+        def _serve_queue_asset(self, rel_path: str) -> None:
+            clean = posixpath.normpath(rel_path).lstrip("/")
+            if not clean or clean in (".", "..") or clean.startswith("../") or "/../" in f"/{clean}/":
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            assets_root = os.path.abspath(os.path.join(orca_dir, ASSETS_DIRNAME))
+            full_path = os.path.abspath(os.path.join(assets_root, clean))
+            if not full_path.startswith(assets_root + os.sep):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            ext = os.path.splitext(full_path)[1].lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            if not os.path.isfile(full_path):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            ctype, _ = mimetypes.guess_type(full_path)
+            with open(full_path, "rb") as f:
+                data = f.read()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/api/health":
@@ -194,6 +250,12 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                 payload = assemble_dashboard_payload(db_client, orca_dir, force_refresh=force)
                 self._send_json(payload)
                 return
+            if parsed.path == "/api/queue":
+                self._send_json(load_queue(orca_dir))
+                return
+            if parsed.path.startswith("/api/queue-assets/"):
+                self._serve_queue_asset(parsed.path[len("/api/queue-assets/"):])
+                return
             self._serve_static(parsed.path)
 
         def do_POST(self) -> None:
@@ -201,6 +263,73 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
             if parsed.path == "/api/refresh":
                 payload = assemble_dashboard_payload(db_client, orca_dir, force_refresh=True)
                 self._send_json(payload)
+                return
+            if parsed.path == "/api/queue":
+                try:
+                    body = self._read_json_body()
+                    item = create_queue_item(orca_dir, body)
+                    self._send_json({"ok": True, "item": item, "queue": load_queue(orca_dir)}, status=HTTPStatus.CREATED)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                except OSError as exc:
+                    self._send_json({"ok": False, "error": f"写入队列失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            if parsed.path.startswith("/api/queue/") and parsed.path.endswith("/review"):
+                item_id = parsed.path[len("/api/queue/"):-len("/review")].strip("/")
+                try:
+                    body = self._read_json_body()
+                    item = review_queue_item(
+                        orca_dir,
+                        item_id,
+                        decision=str(body.get("decision") or ""),
+                        note=str(body.get("note") or ""),
+                    )
+                    self._send_json({"ok": True, "item": item, "queue": load_queue(orca_dir)})
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                except OSError as exc:
+                    self._send_json({"ok": False, "error": f"写入队列失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+        def do_PATCH(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/queue/"):
+                item_id = parsed.path[len("/api/queue/"):].strip("/")
+                if not item_id or "/" in item_id:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                try:
+                    body = self._read_json_body()
+                    item = update_queue_item(orca_dir, item_id, body)
+                    self._send_json({"ok": True, "item": item, "queue": load_queue(orca_dir)})
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                except OSError as exc:
+                    self._send_json({"ok": False, "error": f"写入队列失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+        def do_DELETE(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/queue/"):
+                item_id = parsed.path[len("/api/queue/"):].strip("/")
+                if not item_id or "/" in item_id:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                try:
+                    removed = delete_queue_item(orca_dir, item_id)
+                    self._send_json({"ok": True, "deleted": removed, "queue": load_queue(orca_dir)})
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                except OSError as exc:
+                    self._send_json({"ok": False, "error": f"写入队列失败: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
             self.send_error(HTTPStatus.NOT_FOUND)
 

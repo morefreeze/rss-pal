@@ -6,6 +6,7 @@
     windowKey: "7d",
     chartTab: "traffic",
     platformFilter: "all",
+    queueFilter: "upcoming",
     loadedAtMs: Date.now(),
   };
 
@@ -507,10 +508,259 @@
     }
   }
 
+  const PLATFORM_LABELS = {
+    xiaohongshu: "小红书",
+    x: "X",
+    jike: "即刻",
+    wechat: "微信公众号",
+  };
+
+  function queueStatusMeta(item) {
+    const st = item.status || "pending_review";
+    if (st === "pending_review") {
+      return item.is_due
+        ? { label: "已到点 · 待 Reviewer 盲审", cls: "state-warn" }
+        : { label: "待你 Review", cls: "state-warn" };
+    }
+    if (st === "approved") {
+      return item.is_due
+        ? { label: "已批准 · 等待发帖执行", cls: "state-ok" }
+        : { label: "人工已批准", cls: "state-ok" };
+    }
+    if (st === "ai_reviewing") return { label: "独立 Reviewer 审核中", cls: "state-warn" };
+    if (st === "ai_approved") return { label: "Reviewer 批准 · 待发", cls: "state-ok" };
+    if (st === "rejected") return { label: "已人工驳回", cls: "state-danger" };
+    if (st === "ai_rejected") return { label: "Reviewer 拦截", cls: "state-danger" };
+    if (st === "published") return { label: "已发布", cls: "state-ok" };
+    if (st === "awaiting_qr") return { label: "已存草稿 · 待扫码", cls: "state-warn" };
+    if (st === "failed") return { label: "发布失败", cls: "state-danger" };
+    return { label: st, cls: "state-neutral" };
+  }
+
+  function renderPublishQueue(payload) {
+    const pq = (payload && payload.publish_queue) || { counts: {}, items: [] };
+    const counts = pq.counts || {};
+    const pill = document.getElementById("queue-summary-pill");
+    if (pill) {
+      const parts = [`待 Review ${counts.pending_review ?? 0}`, `已批准 ${counts.approved ?? 0}`];
+      if ((counts.due_now ?? 0) > 0) parts.push(`已到点 ${counts.due_now}`);
+      if ((counts.published ?? 0) > 0) parts.push(`已发 ${counts.published}`);
+      pill.textContent = parts.join(" · ");
+    }
+
+    const items = pq.items || [];
+    const filter = state.queueFilter;
+    const filtered = items.filter((it) => {
+      const st = it.status || "pending_review";
+      if (filter === "all") return true;
+      if (filter === "upcoming") return !["published", "awaiting_qr"].includes(st);
+      if (filter === "approved") return st === "approved" || st === "ai_approved";
+      if (filter === "rejected") return st === "rejected" || st === "ai_rejected";
+      if (filter === "published") return st === "published" || st === "awaiting_qr";
+      return st === filter;
+    });
+
+    const listEl = document.getElementById("queue-list");
+    if (!listEl) return;
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="empty-cell" style="grid-column:1/-1">当前筛选下暂无计划发布稿件，可点击右上角「+ 新建计划稿」或等待下次自动备稿。</div>`;
+      return;
+    }
+
+    const elapsed = elapsedSinceLoadSec();
+    listEl.innerHTML = filtered
+      .map((it) => {
+        const meta = queueStatusMeta(it);
+        const pfLabel = PLATFORM_LABELS[it.platform] || it.platform;
+        const remSec = it.remaining_seconds !== null && it.remaining_seconds !== undefined
+          ? Math.max(0, it.remaining_seconds - elapsed)
+          : null;
+        const countdownText = ["published", "awaiting_qr"].includes(it.status)
+          ? ""
+          : remSec === 0
+            ? "（已到预设时间）"
+            : remSec !== null
+              ? `（还剩 ${formatDuration(remSec)}）`
+              : "";
+
+        const cardCls = [
+          "queue-card",
+          it.is_due ? "is-due" : "",
+          it.status === "approved" || it.status === "ai_approved" ? "is-approved" : "",
+          it.status === "rejected" || it.status === "ai_rejected" ? "is-rejected" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const topicsHtml = (it.topics || []).length
+          ? `<div class="q-topics">${it.topics.map((t) => `<span class="q-topic">#${esc(t)}</span>`).join("")}</div>`
+          : "";
+
+        const thumbsHtml = (it.image_urls || []).length
+          ? `<div class="q-thumbs${it.image_urls.length === 1 ? " is-single" : ""}">${it.image_urls
+              .map(
+                (u, idx) =>
+                  `<button type="button" class="q-thumb" data-lightbox-src="${esc(u)}" data-lightbox-cap="${esc(
+                    `${it.title || pfLabel} · 配图 ${idx + 1}/${it.image_urls.length}`
+                  )}"><img src="${esc(u)}" alt="配图 ${idx + 1}" loading="lazy" /></button>`
+              )
+              .join("")}</div>`
+          : "";
+
+        const warnings = it.compliance_warnings || [];
+        const lintHtml = warnings.length
+          ? `<div class="q-meta-box is-warn"><strong>合规预检提示：</strong>${esc(warnings.join("；"))}</div>`
+          : `<div class="q-meta-box is-ok">合规预检通过（无外链/违禁导流词）</div>`;
+
+        const hr = it.human_review || {};
+        const hrHtml = hr.reviewed_at
+          ? `<div class="q-meta-box ${hr.decision === "rejected" ? "is-danger" : "is-ok"}"><strong>人工 Review（${esc(
+              hr.reviewed_at
+            )}）：</strong>${hr.decision === "approved" ? "已批准发布" : "已驳回/暂缓"}${
+              hr.note ? ` — ${esc(hr.note)}` : ""
+            }</div>`
+          : "";
+
+        const ar = it.ai_review || {};
+        const arHtml = ar.reviewed_at
+          ? `<div class="q-meta-box ${ar.decision === "APPROVE" ? "is-ok" : "is-danger"}"><strong>独立 Reviewer（${esc(
+              ar.reviewer || "readonly-reviewer"
+            )} · ${esc(ar.reviewed_at)}）：${esc(ar.decision || "")}</strong>${
+              ar.summary ? ` — ${esc(ar.summary)}` : ""
+            }</div>`
+          : "";
+
+        const pr = it.publish_result || {};
+        const prHtml = pr.published_at || pr.error
+          ? `<div class="q-meta-box ${pr.error ? "is-danger" : "is-ok"}">${
+              pr.error
+                ? `<strong>发布失败：</strong>${esc(pr.error)}`
+                : `<strong>已于 ${esc(pr.published_at)} 发布</strong>${
+                    pr.audit_status ? ` · ${esc(pr.audit_status)}` : ""
+                  }${
+                    pr.url
+                      ? ` · <a class="text-link" href="${esc(pr.url)}" target="_blank" rel="noreferrer">查看原文</a>`
+                      : ""
+                  }`
+            }</div>`
+          : "";
+
+        const strategyHtml = it.strategy_note
+          ? `<div class="muted" style="font-size:12px">排期说明：${esc(it.strategy_note)}</div>`
+          : "";
+
+        const isFinal = ["published", "ai_reviewing"].includes(it.status);
+        const actionsHtml = isFinal
+          ? `<div class="q-actions"><span class="muted" style="font-size:12px">ID: ${esc(it.id)}</span></div>`
+          : `
+            <div class="q-actions">
+              <div class="q-actions-left">
+                ${
+                  it.status !== "approved"
+                    ? `<button type="button" class="btn-approve" data-qact="approve" data-qid="${esc(it.id)}">批准发布</button>`
+                    : `<button type="button" class="btn-ghost" data-qact="pending" data-qid="${esc(it.id)}">撤回待审</button>`
+                }
+                ${
+                  it.status !== "rejected"
+                    ? `<button type="button" class="btn-reject" data-qact="reject" data-qid="${esc(it.id)}">驳回 / 暂缓</button>`
+                    : `<button type="button" class="btn-ghost" data-qact="pending" data-qid="${esc(it.id)}">重新待审</button>`
+                }
+              </div>
+              <div class="q-actions-right">
+                <button type="button" class="btn-ghost" data-qact="edit" data-qid="${esc(it.id)}">编辑 / 改时间</button>
+                <button type="button" class="btn-ghost" data-qact="delete" data-qid="${esc(it.id)}">删除</button>
+              </div>
+            </div>
+          `;
+
+        return `
+          <article class="${cardCls}" data-qid="${esc(it.id)}">
+            <div class="q-top">
+              <div class="q-badges">
+                <span class="q-platform pf-${esc(it.platform)}">${esc(pfLabel)}</span>
+                <span class="state-tag ${meta.cls}">${esc(meta.label)}</span>
+              </div>
+              <div class="q-time">${esc(it.scheduled_at)} CST<span class="q-countdown">${esc(countdownText)}</span></div>
+            </div>
+            ${it.title ? `<div class="q-title">${esc(it.title)}</div>` : ""}
+            <div class="q-body">${esc(it.body)}</div>
+            ${topicsHtml}
+            ${thumbsHtml}
+            ${strategyHtml}
+            ${lintHtml}
+            ${hrHtml}
+            ${arHtml}
+            ${prHtml}
+            ${actionsHtml}
+          </article>
+        `;
+      })
+      .join("");
+  }
+
+  function openQueueModal(item) {
+    const modal = document.getElementById("queue-modal");
+    const errEl = document.getElementById("qf-error");
+    errEl.classList.add("is-hidden");
+    errEl.textContent = "";
+    const isEdit = Boolean(item);
+    document.getElementById("queue-modal-title").textContent = isEdit ? "编辑计划发布稿" : "新建计划发布稿（未来 3 天）";
+    document.getElementById("qf-id").value = isEdit ? item.id : "";
+    document.getElementById("qf-platform").value = isEdit ? item.platform : "xiaohongshu";
+    if (isEdit && item.scheduled_at) {
+      document.getElementById("qf-scheduled").value = item.scheduled_at.replace(" ", "T").slice(0, 16);
+    } else {
+      const def = new Date(Date.now() + 24 * 3600 * 1000);
+      const pad = (n) => String(n).padStart(2, "0");
+      document.getElementById("qf-scheduled").value =
+        `${def.getFullYear()}-${pad(def.getMonth() + 1)}-${pad(def.getDate())}T10:30`;
+    }
+    document.getElementById("qf-title").value = isEdit ? item.title || "" : "";
+    document.getElementById("qf-body").value = isEdit ? item.body || "" : "";
+    document.getElementById("qf-topics").value = isEdit ? (item.topics || []).join(", ") : "";
+    document.getElementById("qf-strategy").value = isEdit ? item.strategy_note || "" : "";
+    modal.classList.remove("is-hidden");
+  }
+
+  function closeQueueModal() {
+    document.getElementById("queue-modal").classList.add("is-hidden");
+  }
+
+  async function submitQueueReview(itemId, decision, note) {
+    const resp = await fetch(`/api/queue/${encodeURIComponent(itemId)}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, note: note || "" }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    if (state.payload) {
+      state.payload.publish_queue = data.queue;
+      state.loadedAtMs = Date.now();
+      renderPublishQueue(state.payload);
+    }
+  }
+
+  async function submitQueueDelete(itemId) {
+    const resp = await fetch(`/api/queue/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    if (state.payload) {
+      state.payload.publish_queue = data.queue;
+      state.loadedAtMs = Date.now();
+      renderPublishQueue(state.payload);
+    }
+  }
+
   function renderAll() {
     if (!state.payload) return;
     renderAlerts(state.payload);
     renderGoalAndKPIs(state.payload);
+    renderPublishQueue(state.payload);
     renderFunnel(state.payload);
     renderChart(state.payload);
     renderCooldowns(state.payload);
@@ -568,6 +818,118 @@
     if (state.payload) renderActionsAndUsers(state.payload);
   });
 
+  bindSegmented("queue-filter", "qstatus", (val) => {
+    state.queueFilter = val;
+    if (state.payload) renderPublishQueue(state.payload);
+  });
+
+  document.getElementById("queue-new-btn").addEventListener("click", () => {
+    openQueueModal(null);
+  });
+
+  document.getElementById("queue-modal-close").addEventListener("click", closeQueueModal);
+  document.getElementById("queue-modal-cancel").addEventListener("click", closeQueueModal);
+  document.getElementById("queue-modal").addEventListener("click", (e) => {
+    if (e.target.id === "queue-modal") closeQueueModal();
+  });
+
+  document.getElementById("queue-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById("qf-error");
+    const submitBtn = document.getElementById("qf-submit");
+    errEl.classList.add("is-hidden");
+    const itemId = document.getElementById("qf-id").value.trim();
+    const body = {
+      platform: document.getElementById("qf-platform").value,
+      scheduled_at: document.getElementById("qf-scheduled").value.replace("T", " "),
+      title: document.getElementById("qf-title").value.trim(),
+      body: document.getElementById("qf-body").value.trim(),
+      topics: document.getElementById("qf-topics").value.trim(),
+      strategy_note: document.getElementById("qf-strategy").value.trim(),
+      reopen: true,
+    };
+    submitBtn.disabled = true;
+    try {
+      const url = itemId ? `/api/queue/${encodeURIComponent(itemId)}` : "/api/queue";
+      const resp = await fetch(url, {
+        method: itemId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      if (state.payload) {
+        state.payload.publish_queue = data.queue;
+        state.loadedAtMs = Date.now();
+        renderPublishQueue(state.payload);
+      }
+      closeQueueModal();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("is-hidden");
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  document.getElementById("queue-list").addEventListener("click", async (e) => {
+    const thumb = e.target.closest("button[data-lightbox-src]");
+    if (thumb) {
+      document.getElementById("lightbox-img").src = thumb.getAttribute("data-lightbox-src");
+      document.getElementById("lightbox-caption").textContent = thumb.getAttribute("data-lightbox-cap") || "";
+      document.getElementById("lightbox-modal").classList.remove("is-hidden");
+      return;
+    }
+    const btn = e.target.closest("button[data-qact]");
+    if (!btn) return;
+    const act = btn.getAttribute("data-qact");
+    const qid = btn.getAttribute("data-qid");
+    const items = (state.payload && state.payload.publish_queue && state.payload.publish_queue.items) || [];
+    const item = items.find((x) => x.id === qid);
+
+    try {
+      if (act === "edit" && item) {
+        openQueueModal(item);
+        return;
+      }
+      if (act === "approve") {
+        btn.disabled = true;
+        await submitQueueReview(qid, "approved", "");
+        return;
+      }
+      if (act === "pending") {
+        btn.disabled = true;
+        await submitQueueReview(qid, "pending", "");
+        return;
+      }
+      if (act === "reject") {
+        const note = window.prompt("可选：填写驳回/修改意见（留空则直接暂缓不发）", (item && item.human_review && item.human_review.note) || "");
+        if (note === null) return;
+        btn.disabled = true;
+        await submitQueueReview(qid, "rejected", note);
+        return;
+      }
+      if (act === "delete") {
+        if (!window.confirm(`确认删除计划稿「${(item && (item.title || item.id)) || qid}」？`)) return;
+        btn.disabled = true;
+        await submitQueueDelete(qid);
+      }
+    } catch (err) {
+      window.alert(`操作失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("lightbox-close").addEventListener("click", () => {
+    document.getElementById("lightbox-modal").classList.add("is-hidden");
+  });
+  document.getElementById("lightbox-modal").addEventListener("click", (e) => {
+    if (e.target.id === "lightbox-modal") {
+      document.getElementById("lightbox-modal").classList.add("is-hidden");
+    }
+  });
+
   document.getElementById("refresh-btn").addEventListener("click", () => {
     loadDashboard(true);
   });
@@ -575,6 +937,7 @@
   setInterval(() => {
     if (state.payload) {
       renderCooldowns(state.payload);
+      renderPublishQueue(state.payload);
     }
   }, 15000);
 

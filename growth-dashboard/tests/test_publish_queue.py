@@ -1,0 +1,160 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
+
+from publish_queue import (
+    ASSETS_DIRNAME,
+    create_queue_item,
+    delete_queue_item,
+    get_due_items,
+    lint_queue_item,
+    load_queue,
+    review_queue_item,
+    update_queue_item,
+)
+from server import create_handler
+from test_server import FakeDBClient
+
+CST = timezone(timedelta(hours=8))
+
+
+class PublishQueueUnitTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.now = datetime(2026, 12, 9, 12, 0, tzinfo=CST)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_crud_and_review_state_transitions(self) -> None:
+        created = create_queue_item(
+            self.tmpdir.name,
+            {
+                "platform": "xiaohongshu",
+                "title": "AI总结防吃灰3步法",
+                "body": "每天只要 10 分钟，先做 30 秒初筛再精读 1 篇好长文。",
+                "topics": ["效率方法", "AI学习"],
+                "images": ["xhs-v7/01.png"],
+                "scheduled_at": "2026-12-09 11:30",
+            },
+            now_cst=self.now,
+        )
+        self.assertEqual(created["status"], "pending_review")
+        self.assertTrue(created["is_due"])
+        self.assertEqual(created["compliance_warnings"], [])
+        self.assertEqual(created["image_urls"], ["/api/queue-assets/xhs-v7/01.png"])
+
+        # Due list includes pending_review item past scheduled_at
+        self.assertEqual(len(get_due_items(self.tmpdir.name, now_cst=self.now)), 1)
+
+        # Reject removes it from due list
+        rejected = review_queue_item(
+            self.tmpdir.name, created["id"], decision="rejected", note="换更强的封面", now_cst=self.now
+        )
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertFalse(rejected["is_due"])
+        self.assertEqual(rejected["human_review"]["note"], "换更强的封面")
+        self.assertEqual(len(get_due_items(self.tmpdir.name, now_cst=self.now)), 0)
+
+        # Edit with reopen restores pending_review
+        edited = update_queue_item(
+            self.tmpdir.name,
+            created["id"],
+            {"title": "为什么90%总结看完就忘", "scheduled_at": "2026-12-10 10:30", "reopen": True},
+            now_cst=self.now,
+        )
+        self.assertEqual(edited["status"], "pending_review")
+        self.assertEqual(edited["scheduled_at"], "2026-12-10 10:30")
+        self.assertFalse(edited["is_due"])
+
+        # Approve transitions to approved
+        approved = review_queue_item(self.tmpdir.name, created["id"], decision="approved", now_cst=self.now)
+        self.assertEqual(approved["status"], "approved")
+        self.assertEqual(load_queue(self.tmpdir.name, now_cst=self.now)["counts"]["approved"], 1)
+
+        # Delete removes unpublished item
+        delete_queue_item(self.tmpdir.name, created["id"], now_cst=self.now)
+        self.assertEqual(load_queue(self.tmpdir.name, now_cst=self.now)["counts"]["total"], 0)
+
+    def test_xiaohongshu_compliance_linter(self) -> None:
+        warnings = lint_queue_item(
+            {
+                "platform": "xiaohongshu",
+                "title": "这是一个故意写得非常非常长超过了二十个字的标题测试",
+                "body": "免费注册请访问 rss.morefreeze.top 或 selfh.st，别用微信收藏夹。",
+                "images": [],
+            }
+        )
+        self.assertGreaterEqual(len(warnings), 4)
+
+
+class PublishQueueHTTPTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        with open(os.path.join(self.tmpdir.name, "growth-ops-log.md"), "w", encoding="utf-8") as f:
+            f.write("> 目标：0 → 100（从 2026-12-05 基线 `total_users = 12` 起算，目标 `112`）。\n")
+        assets_dir = os.path.join(self.tmpdir.name, ASSETS_DIRNAME, "demo")
+        os.makedirs(assets_dir, exist_ok=True)
+        with open(os.path.join(assets_dir, "card.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\nfake")
+
+        self.db_client = FakeDBClient()
+        handler = create_handler(self.db_client, self.tmpdir.name)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmpdir.cleanup()
+
+    def _req(self, path: str, method: str = "GET", body: dict | None = None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_queue_endpoints_and_asset_serving(self) -> None:
+        status, res = self._req(
+            "/api/queue",
+            method="POST",
+            body={
+                "platform": "jike",
+                "title": "公测第 5 天复盘",
+                "body": "分享最近的阅读工作流迭代。",
+                "scheduled_at": "2026-12-09 22:30",
+            },
+        )
+        self.assertEqual(status, 201)
+        item_id = res["item"]["id"]
+
+        status, rev = self._req(f"/api/queue/{item_id}/review", method="POST", body={"decision": "approved"})
+        self.assertEqual(status, 200)
+        self.assertEqual(rev["item"]["status"], "approved")
+
+        status, dash = self._req("/api/dashboard")
+        self.assertEqual(status, 200)
+        self.assertEqual(dash["publish_queue"]["counts"]["approved"], 1)
+
+        # Asset serving works for valid png
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/queue-assets/demo/card.png") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(resp.read().startswith(b"\x89PNG"))
+
+        # Path traversal is rejected
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/queue-assets/../../etc/passwd")
+        self.assertIn(ctx.exception.code, (403, 404))
+
+
+if __name__ == "__main__":
+    unittest.main()

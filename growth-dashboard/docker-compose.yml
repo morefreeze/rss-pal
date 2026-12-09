@@ -20,7 +20,7 @@ services:
       PROD_PG_DB: ${PROD_PG_DB:-rsspal}
       DB_CACHE_TTL_SECONDS: ${DB_CACHE_TTL_SECONDS:-120}
     volumes:
-      - ../.orca-workflow:/data/orca:ro
+      - ../.orca-workflow:/data/orca:rw
       - ${SSH_KEY_PATH:-~/.ssh/rss-pal-new}:/run/secrets/ssh_key:ro
       - ${SSH_KNOWN_HOSTS_PATH:-~/.ssh/known_hosts}:/run/secrets/known_hosts:ro
     logging:
