@@ -56,3 +56,11 @@ export interface MonitoringResponse {
 }
 export const getAdminMonitoring = (hours: number, beforeID?: number, signal?: AbortSignal) =>
   api.get<MonitoringResponse>('/admin/monitoring', { params: { hours, before_id: beforeID, limit: 50 }, signal }).then(r => r.data)
+
+export interface ResetAIRetriesResponse {
+  task: 'classification' | 'summary'
+  reset_count: number
+}
+
+export const resetAdminMonitoringAIRetries = (task: 'classification' | 'summary', articleID?: number) =>
+  api.post<ResetAIRetriesResponse>('/admin/monitoring/ai-retries/reset', articleID ? { task, article_id: articleID } : { task }).then(r => r.data)

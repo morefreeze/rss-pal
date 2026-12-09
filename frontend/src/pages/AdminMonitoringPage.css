@@ -20,6 +20,10 @@
 .monitor-table-wrap table { border-collapse:collapse; width:100%; font-size:14px; }
 .monitor-table-wrap th,.monitor-table-wrap td { padding:10px 12px; border-bottom:1px solid var(--border); text-align:left; white-space:nowrap; }
 .monitor-table-wrap th { background:var(--surface); position:sticky; top:0; }
+.monitor-ai-terminal { display:inline-flex; align-items:center; gap:10px; }
+.monitor-inline-btn { padding:4px 10px; font-size:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--fg); cursor:pointer; }
+.monitor-inline-btn:hover:not(:disabled) { background:var(--surface-hover); }
+.monitor-inline-btn:disabled { opacity:0.6; cursor:not-allowed; }
 .monitor-queue { padding:12px 0; border-bottom:1px solid var(--border); }
 .monitor-queue h4,.monitor-queue p { margin:6px 0; }
 .monitor-trend { position:relative; display:flex; height:110px; align-items:stretch; gap:1px; margin:18px 0; border-bottom:1px solid var(--border); }
