@@ -171,6 +171,10 @@ func (s *SMTPChannel) Send(ctx context.Context, n Notice) error {
 
 // Configuration errors disable only the affected channel, never service startup.
 func alertChannels() (map[string]AlertChannel, []string) {
+	return alertChannelsWithTargetStore(nil)
+}
+
+func alertChannelsWithTargetStore(store FeishuTargetStore) (map[string]AlertChannel, []string) {
 	channels := map[string]AlertChannel{}
 	issues := []string{}
 	app := &FeishuAppChannel{
@@ -179,8 +183,9 @@ func alertChannels() (map[string]AlertChannel, []string) {
 		ReceiveID:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_RECEIVE_ID")),
 		ReceiveIDType: envDefault("OPS_ALERT_FEISHU_RECEIVE_ID_TYPE", "open_id"),
 		BaseURL:       envDefault("OPS_ALERT_FEISHU_BASE_URL", "https://open.feishu.cn"),
+		TargetStore:   store,
 	}
-	if app.AppID != "" && app.AppSecret != "" && app.ReceiveID != "" {
+	if app.AppID != "" && app.AppSecret != "" && (app.ReceiveID != "" || store != nil) {
 		if validFeishuAppConfig(app) {
 			channels["feishu_app"] = app
 		} else {

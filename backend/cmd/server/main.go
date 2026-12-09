@@ -70,6 +70,8 @@ func main() {
 	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db)
 	stopStability := opsmonitor.StartStabilityMonitor("api", db, monitorService)
 	defer stopStability()
+	stopFeishuBot := opsmonitor.StartFeishuAlertBot(adminDB)
+	defer stopFeishuBot()
 	monitorRecorder := opsmonitor.NewRecorder(adminDB)
 	defer monitorRecorder.Close()
 	httpServer := newHTTPServer(cfg.Server)

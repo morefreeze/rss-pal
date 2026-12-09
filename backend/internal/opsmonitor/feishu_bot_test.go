@@ -1,0 +1,423 @@
+package opsmonitor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+)
+
+type memoryFeishuTargetStore struct {
+	mu      sync.Mutex
+	target  FeishuTarget
+	loadErr error
+	saveErr error
+}
+
+func (m *memoryFeishuTargetStore) Load(context.Context) (FeishuTarget, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loadErr != nil {
+		return FeishuTarget{}, m.loadErr
+	}
+	return m.target, nil
+}
+
+func (m *memoryFeishuTargetStore) Save(_ context.Context, target FeishuTarget) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.target = target
+	m.target.UpdatedAt = time.Now()
+	return nil
+}
+
+func (m *memoryFeishuTargetStore) Clear(_ context.Context, updatedBy string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.target = FeishuTarget{UpdatedBy: updatedBy, UpdatedAt: time.Now()}
+	return nil
+}
+
+type recordedFeishuMessage struct {
+	ReceiveIDType string
+	ReceiveID     string
+	MsgType       string
+	Content       string
+}
+
+func strPtr(s string) *string { return &s }
+
+func makeMessageEvent(msgID, chatID, chatType, senderType, openID, text string) *larkim.P2MessageReceiveV1 {
+	content, _ := json.Marshal(map[string]string{"text": text})
+	return &larkim.P2MessageReceiveV1{
+		Event: &larkim.P2MessageReceiveV1Data{
+			Sender: &larkim.EventSender{
+				SenderType: strPtr(senderType),
+				SenderId:   &larkim.UserId{OpenId: strPtr(openID)},
+			},
+			Message: &larkim.EventMessage{
+				MessageId:   strPtr(msgID),
+				ChatId:      strPtr(chatID),
+				ChatType:    strPtr(chatType),
+				MessageType: strPtr("text"),
+				Content:     strPtr(string(content)),
+			},
+		},
+	}
+}
+
+func TestFeishuAppListJoinedChatsPaginationAndFiltering(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"token-never-log","expire":7200}`)
+		case "/open-apis/im/v1/chats":
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer token-never-log" {
+				t.Errorf("unexpected chats request: %s %s", r.Method, r.Header.Get("Authorization"))
+			}
+			switch r.URL.Query().Get("page_token") {
+			case "":
+				fmt.Fprint(w, `{"code":0,"data":{"has_more":true,"page_token":"p2","items":[
+					{"chat_id":"oc_z","name":"运维告警群","chat_status":"normal","chat_mode":"group"},
+					{"chat_id":"oc_p2p","name":"私聊","chat_status":"normal","chat_mode":"p2p"},
+					{"chat_id":"oc_old","name":"已解散群","chat_status":"dissolved","chat_mode":"group"}
+				]}}`)
+			case "p2":
+				fmt.Fprint(w, `{"code":0,"data":{"has_more":false,"items":[
+					{"chat_id":"oc_a","name":"AI处理群","chat_status":"normal","chat_mode":"group"},
+					{"chat_id":"oc_unnamed","name":"","chat_status":"normal","chat_mode":"group"}
+				]}}`)
+			default:
+				t.Errorf("unexpected page_token %q", r.URL.Query().Get("page_token"))
+				fmt.Fprint(w, `{"code":1}`)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ch := &FeishuAppChannel{
+		AppID:     "cli_test",
+		AppSecret: "secret-never-log",
+		BaseURL:   srv.URL,
+	}
+	chats, err := ch.ListJoinedChats(context.Background())
+	if err != nil {
+		t.Fatalf("ListJoinedChats failed: %v", err)
+	}
+	if len(chats) != 3 {
+		t.Fatalf("expected 3 active group chats, got %+v", chats)
+	}
+	if chats[0].ChatID != "oc_a" || chats[0].Name != "AI处理群" ||
+		chats[1].ChatID != "oc_unnamed" || chats[1].Name != "未命名群聊" ||
+		chats[2].ChatID != "oc_z" || chats[2].Name != "运维告警群" {
+		t.Fatalf("unexpected chat order/normalization: %+v", chats)
+	}
+}
+
+func TestFeishuAppDynamicTargetResolutionAndFallback(t *testing.T) {
+	var mu sync.Mutex
+	var sent []recordedFeishuMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"tok","expire":7200}`)
+		case "/open-apis/im/v1/messages":
+			var body struct {
+				ReceiveID string `json:"receive_id"`
+				MsgType   string `json:"msg_type"`
+				Content   string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			sent = append(sent, recordedFeishuMessage{
+				ReceiveIDType: r.URL.Query().Get("receive_id_type"),
+				ReceiveID:     body.ReceiveID,
+				MsgType:       body.MsgType,
+				Content:       body.Content,
+			})
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := &memoryFeishuTargetStore{}
+	ch := &FeishuAppChannel{
+		AppID:         "cli_test",
+		AppSecret:     "sec",
+		ReceiveID:     "ou_default_admin",
+		ReceiveIDType: "open_id",
+		BaseURL:       srv.URL,
+		TargetStore:   store,
+	}
+
+	// 1. No DB override -> falls back to env open_id.
+	if err := ch.Send(context.Background(), Notice{Process: "api", Alert: Alert{Code: "disk_free"}, At: time.Now()}); err != nil {
+		t.Fatalf("send fallback: %v", err)
+	}
+
+	// 2. DB override saved -> sends to group chat_id immediately without restart.
+	if err := store.Save(context.Background(), FeishuTarget{ReceiveIDType: "chat_id", ReceiveID: "oc_alert_group", TargetName: "告警群"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.Send(context.Background(), Notice{Process: "worker", Alert: Alert{Code: "memory_usage"}, At: time.Now()}); err != nil {
+		t.Fatalf("send override: %v", err)
+	}
+
+	// 3. Transient DB outage -> gracefully falls back to env default so DB alerts still deliver.
+	store.mu.Lock()
+	store.loadErr = errors.New("db connection exhausted")
+	store.mu.Unlock()
+	if err := ch.Send(context.Background(), Notice{Process: "api", Alert: Alert{Code: "db_pool"}, At: time.Now()}); err != nil {
+		t.Fatalf("send during db outage: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(sent))
+	}
+	if sent[0].ReceiveIDType != "open_id" || sent[0].ReceiveID != "ou_default_admin" {
+		t.Fatalf("message 0 went to %+v", sent[0])
+	}
+	if sent[1].ReceiveIDType != "chat_id" || sent[1].ReceiveID != "oc_alert_group" {
+		t.Fatalf("message 1 went to %+v", sent[1])
+	}
+	if sent[2].ReceiveIDType != "open_id" || sent[2].ReceiveID != "ou_default_admin" {
+		t.Fatalf("message 2 went to %+v", sent[2])
+	}
+}
+
+func TestFeishuAlertBotSettingCommandAndCardCallbacks(t *testing.T) {
+	var mu sync.Mutex
+	var sent []recordedFeishuMessage
+	joinedChats := []map[string]string{
+		{"chat_id": "oc_group_1", "name": "运维告警群", "chat_status": "normal", "chat_mode": "group"},
+		{"chat_id": "oc_group_2", "name": "Bot联动群", "chat_status": "normal", "chat_mode": "group"},
+	}
+	failChats := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"tok","expire":7200}`)
+		case "/open-apis/im/v1/chats":
+			mu.Lock()
+			shouldFail := failChats
+			items := append([]map[string]string(nil), joinedChats...)
+			mu.Unlock()
+			if shouldFail {
+				fmt.Fprint(w, `{"code":99991672}`)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"has_more": false,
+					"items":    items,
+				},
+			})
+		case "/open-apis/im/v1/messages":
+			var body struct {
+				ReceiveID string `json:"receive_id"`
+				MsgType   string `json:"msg_type"`
+				Content   string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			sent = append(sent, recordedFeishuMessage{
+				ReceiveIDType: r.URL.Query().Get("receive_id_type"),
+				ReceiveID:     body.ReceiveID,
+				MsgType:       body.MsgType,
+				Content:       body.Content,
+			})
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := &memoryFeishuTargetStore{}
+	ch := &FeishuAppChannel{
+		AppID:         "cli_test",
+		AppSecret:     "secret-never-log",
+		ReceiveID:     "ou_admin",
+		ReceiveIDType: "open_id",
+		BaseURL:       srv.URL,
+		TargetStore:   store,
+	}
+	bot := &FeishuAlertBot{
+		Channel:      ch,
+		Store:        store,
+		AdminOpenIDs: parseFeishuAdminOpenIDs("ou_admin_2", "ou_admin", "open_id"),
+		Now:          func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) },
+	}
+
+	// 1. Group /setting and bot-sent /setting and ordinary text are ignored.
+	if err := bot.HandleMessageEvent(context.Background(), makeMessageEvent("om_grp", "oc_group_1", "group", "user", "ou_admin", "/setting")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bot.HandleMessageEvent(context.Background(), makeMessageEvent("om_bot", "oc_p2p", "p2p", "bot", "ou_admin", "/setting")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bot.HandleMessageEvent(context.Background(), makeMessageEvent("om_txt", "oc_p2p", "p2p", "user", "ou_admin", "hello")); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 0 {
+		t.Fatalf("expected 0 replies for ignored messages, got %d", len(sent))
+	}
+
+	// 2. Unauthorized user gets plain refusal text.
+	if err := bot.HandleMessageEvent(context.Background(), makeMessageEvent("om_unauth", "oc_p2p_other", "p2p", "user", "ou_stranger", "/setting")); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0].MsgType != "text" || !strings.Contains(sent[0].Content, "无权限") {
+		t.Fatalf("expected unauthorized refusal text, got %+v", sent)
+	}
+
+	// 3. Authorized admin p2p /setting receives interactive Card JSON 2.0, and duplicate message_id is ignored.
+	ev := makeMessageEvent("om_setting_1", "oc_p2p_admin", "p2p", "user", "ou_admin", " /SETTING ")
+	if err := bot.HandleMessageEvent(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := bot.HandleMessageEvent(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 2 || sent[1].MsgType != "interactive" || sent[1].ReceiveID != "oc_p2p_admin" {
+		t.Fatalf("expected one interactive card, got %+v", sent)
+	}
+	var card map[string]any
+	if err := json.Unmarshal([]byte(sent[1].Content), &card); err != nil {
+		t.Fatalf("invalid card json: %v", err)
+	}
+	if card["schema"] != "2.0" {
+		t.Fatalf("expected card schema 2.0, got %v", card["schema"])
+	}
+
+	// 4. Unauthorized card callback is rejected without modifying store.
+	unauthResp, err := bot.HandleCardAction(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_stranger"},
+			Action:   &callback.CallBackAction{Value: map[string]any{"action": feishuActionSelectTarget}, Option: "chat:oc_group_2"},
+		},
+	})
+	if err != nil || unauthResp == nil || unauthResp.Toast == nil || unauthResp.Toast.Type != "error" || unauthResp.Card != nil {
+		t.Fatalf("expected error toast without card update for unauthorized click, got %+v, err=%v", unauthResp, err)
+	}
+	if stored, _ := store.Load(context.Background()); stored.Configured() {
+		t.Fatalf("unauthorized click mutated store: %+v", stored)
+	}
+
+	// 5. Forged chat_id not in joined chats is rejected.
+	forgedResp, err := bot.HandleCardAction(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_admin"},
+			Action:   &callback.CallBackAction{Value: map[string]any{"action": feishuActionSelectTarget}, Option: "chat:oc_not_joined"},
+		},
+	})
+	if err != nil || forgedResp == nil || forgedResp.Toast == nil || forgedResp.Toast.Type != "warning" {
+		t.Fatalf("expected warning toast for unjoined chat, got %+v, err=%v", forgedResp, err)
+	}
+	if stored, _ := store.Load(context.Background()); stored.Configured() {
+		t.Fatalf("unjoined chat should not be saved: %+v", stored)
+	}
+
+	// 6. Selecting joined group oc_group_2 persists target and updates card.
+	selectResp, err := bot.HandleCardAction(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_admin_2"},
+			Action:   &callback.CallBackAction{Value: map[string]any{"action": feishuActionSelectTarget}, Option: "chat:oc_group_2"},
+		},
+	})
+	if err != nil || selectResp == nil || selectResp.Toast == nil || selectResp.Toast.Type != "success" || selectResp.Card == nil || selectResp.Card.Type != "raw" {
+		t.Fatalf("expected success toast and raw card update, got %+v, err=%v", selectResp, err)
+	}
+	stored, _ := store.Load(context.Background())
+	if stored.ReceiveIDType != "chat_id" || stored.ReceiveID != "oc_group_2" || stored.TargetName != "Bot联动群" || stored.UpdatedBy != "ou_admin_2" {
+		t.Fatalf("unexpected persisted target: %+v", stored)
+	}
+
+	// 7. Clicking send_test delivers plain text notice to selected group oc_group_2.
+	testResp, err := bot.HandleCardAction(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_admin"},
+			Action:   &callback.CallBackAction{Value: map[string]any{"action": feishuActionSendTest}},
+		},
+	})
+	if err != nil || testResp == nil || testResp.Toast == nil || testResp.Toast.Type != "success" {
+		t.Fatalf("expected test send success, got %+v, err=%v", testResp, err)
+	}
+	if len(sent) != 3 || sent[2].ReceiveIDType != "chat_id" || sent[2].ReceiveID != "oc_group_2" || sent[2].MsgType != "text" || !strings.Contains(sent[2].Content, "feishu_setting_test") {
+		t.Fatalf("unexpected test message delivery: %+v", sent[len(sent)-1])
+	}
+
+	// 8. Selecting "default" clears DB override and reverts to env fallback.
+	defaultResp, err := bot.HandleCardAction(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_admin"},
+			Action:   &callback.CallBackAction{Value: map[string]any{"action": feishuActionSelectTarget}, Option: feishuOptionDefault},
+		},
+	})
+	if err != nil || defaultResp == nil || defaultResp.Toast == nil || defaultResp.Toast.Type != "success" {
+		t.Fatalf("expected default switch success, got %+v, err=%v", defaultResp, err)
+	}
+	if stored, _ := store.Load(context.Background()); stored.Configured() {
+		t.Fatalf("expected cleared override, got %+v", stored)
+	}
+
+	// 9. When chat list API fails (e.g. missing im:chat:readonly), /setting still replies with an actionable card.
+	mu.Lock()
+	failChats = true
+	mu.Unlock()
+	if err := bot.HandleMessageEvent(context.Background(), makeMessageEvent("om_setting_2", "oc_p2p_admin", "p2p", "user", "ou_admin", "/setting")); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 4 || sent[3].MsgType != "interactive" || !strings.Contains(sent[3].Content, "im:chat:readonly") {
+		t.Fatalf("expected actionable error card on chat list failure, got %+v", sent[len(sent)-1])
+	}
+}
+
+func TestFeishuBotCardOmitsEmptySelectAndRedactsSecret(t *testing.T) {
+	store := &memoryFeishuTargetStore{}
+	ch := &FeishuAppChannel{
+		AppID:       "cli_test",
+		AppSecret:   "super-secret-value",
+		BaseURL:     "https://open.feishu.cn",
+		TargetStore: store,
+	}
+	bot := &FeishuAlertBot{Channel: ch, Store: store}
+
+	card := bot.buildSettingCard(context.Background(), nil, nil, "")
+	raw, _ := json.Marshal(card)
+	if strings.Contains(string(raw), `"select_static"`) {
+		t.Fatalf("card should not emit empty select_static: %s", raw)
+	}
+	if !strings.Contains(string(raw), "暂未加入任何群聊") {
+		t.Fatalf("expected empty-group guidance in card: %s", raw)
+	}
+
+	if got := redactFeishuWSLog("super-secret-value", "failed with super-secret-value"); strings.Contains(got, "super-secret-value") || !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("secret not redacted: %q", got)
+	}
+}
