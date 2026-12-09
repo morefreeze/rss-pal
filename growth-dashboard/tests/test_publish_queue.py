@@ -145,6 +145,21 @@ class PublishQueueHTTPTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(dash["publish_queue"]["counts"]["approved"], 1)
 
+        # Single item detail API & dedicated new-tab review page
+        status, single = self._req(f"/api/queue/{item_id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(single["item"]["id"], item_id)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx_404:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/queue/nonexistent-id")
+        self.assertEqual(ctx_404.exception.code, 404)
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/review/{item_id}") as resp:
+            self.assertEqual(resp.status, 200)
+            review_html = resp.read().decode("utf-8")
+            self.assertIn("稿件审批详情", review_html)
+            self.assertIn("/review.js", review_html)
+
         # Asset serving works for valid png
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/queue-assets/demo/card.png") as resp:
             self.assertEqual(resp.status, 200)

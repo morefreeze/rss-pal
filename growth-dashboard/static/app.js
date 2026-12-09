@@ -649,9 +649,15 @@
           ? `<div class="muted" style="font-size:12px">排期说明：${esc(it.strategy_note)}</div>`
           : "";
 
+        const reviewHref = `/review/${encodeURIComponent(it.id)}`;
         const isFinal = ["published", "ai_reviewing"].includes(it.status);
         const actionsHtml = isFinal
-          ? `<div class="q-actions"><span class="muted" style="font-size:12px">ID: ${esc(it.id)}</span></div>`
+          ? `
+            <div class="q-actions">
+              <span class="muted" style="font-size:12px">ID: ${esc(it.id)}</span>
+              <a class="btn-open-tab" href="${reviewHref}" target="_blank" rel="noopener">新标签页查看 ↗</a>
+            </div>
+          `
           : `
             <div class="q-actions">
               <div class="q-actions-left">
@@ -667,6 +673,7 @@
                 }
               </div>
               <div class="q-actions-right">
+                <a class="btn-open-tab" href="${reviewHref}" target="_blank" rel="noopener">新标签页审阅 ↗</a>
                 <button type="button" class="btn-ghost" data-qact="edit" data-qid="${esc(it.id)}">编辑 / 改时间</button>
                 <button type="button" class="btn-ghost" data-qact="delete" data-qid="${esc(it.id)}">删除</button>
               </div>
@@ -682,7 +689,13 @@
               </div>
               <div class="q-time">${esc(it.scheduled_at)} CST<span class="q-countdown">${esc(countdownText)}</span></div>
             </div>
-            ${it.title ? `<div class="q-title">${esc(it.title)}</div>` : ""}
+            ${
+              it.title
+                ? `<div class="q-title"><a class="q-title-link" href="${reviewHref}" target="_blank" rel="noopener">${esc(
+                    it.title
+                  )} <span class="q-ext-arrow" aria-hidden="true">↗</span></a></div>`
+                : ""
+            }
             <div class="q-body">${esc(it.body)}</div>
             ${topicsHtml}
             ${thumbsHtml}

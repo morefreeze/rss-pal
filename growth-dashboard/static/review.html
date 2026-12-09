@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>稿件审批详情 · RSS Pal Growth Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <a href="/" class="brand-home-link">
+            <span class="brand-mark" aria-hidden="true">R</span>
+            <span class="brand-title">RSS Pal Growth Console</span>
+          </a>
+          <span class="brand-sub" id="review-breadcrumb">计划稿件审批详情</span>
+        </div>
+        <div class="topbar-controls">
+          <a href="/" class="btn-secondary" style="text-decoration:none">← 返回增长驾驶舱</a>
+          <button type="button" class="btn-primary" id="review-reload-btn">刷新状态</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="shell review-shell">
+      <div class="alert-banner is-hidden" id="review-alert" role="alert"></div>
+      <div id="review-root" class="review-loading">正在加载待审批稿件...</div>
+    </main>
+
+    <div class="modal-backdrop is-hidden" id="lightbox-modal" role="dialog" aria-modal="true" aria-label="配图预览">
+      <div class="lightbox-card">
+        <button type="button" class="lightbox-close" id="lightbox-close" aria-label="关闭">×</button>
+        <img id="lightbox-img" src="" alt="配图预览" />
+        <div class="lightbox-caption" id="lightbox-caption"></div>
+      </div>
+    </div>
+
+    <script src="/review.js"></script>
+  </body>
+</html>

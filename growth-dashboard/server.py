@@ -18,6 +18,7 @@ from publish_queue import (
     ASSETS_DIRNAME,
     create_queue_item,
     delete_queue_item,
+    get_queue_item,
     load_queue,
     review_queue_item,
     update_queue_item,
@@ -253,8 +254,26 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
             if parsed.path == "/api/queue":
                 self._send_json(load_queue(orca_dir))
                 return
+            if parsed.path.startswith("/api/queue/"):
+                item_id = parsed.path[len("/api/queue/"):].strip("/")
+                if item_id and "/" not in item_id:
+                    try:
+                        item = get_queue_item(orca_dir, item_id)
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "item": item,
+                                "server_time_cst": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
+                            }
+                        )
+                    except KeyError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                    return
             if parsed.path.startswith("/api/queue-assets/"):
                 self._serve_queue_asset(parsed.path[len("/api/queue-assets/"):])
+                return
+            if parsed.path == "/review" or parsed.path.startswith("/review/"):
+                self._serve_static("review.html")
                 return
             self._serve_static(parsed.path)
 

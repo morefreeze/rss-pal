@@ -409,6 +409,16 @@ def delete_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = No
     return removed
 
 
+def get_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+    target = next((it for it in doc.get("items", []) if isinstance(it, dict) and it.get("id") == item_id), None)
+    if target is None:
+        raise KeyError(f"未找到计划稿: {item_id}")
+    return _enrich_item(target, now)
+
+
 def get_due_items(orca_dir: str, now_cst: datetime | None = None) -> list[dict[str, Any]]:
     data = load_queue(orca_dir, now_cst=now_cst)
     return [it for it in data["items"] if it.get("is_due")]
