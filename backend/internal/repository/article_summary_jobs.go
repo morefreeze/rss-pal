@@ -173,12 +173,47 @@ func (r *ArticleRepository) FailSummary(id int, token string, cause error) error
 	defer cancel()
 	_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error=$3,lease_expires_at=NULL,
  attempts=GREATEST(attempts-CASE WHEN $5 THEN 1 ELSE 0 END,0),
- retry_at=CASE WHEN NOT $5 AND attempts >= $6 THEN NULL ELSE GREATEST(clock_timestamp()+ interval '1 minute' * power(2,LEAST(GREATEST(attempts-1,0),8)),COALESCE($4::timestamptz,clock_timestamp())) END,updated_at=clock_timestamp()
+ retry_at=CASE
+  WHEN NOT $5 AND attempts >= $6 THEN NULL
+  WHEN $5 THEN GREATEST(clock_timestamp()+interval '5 minutes',COALESCE($4::timestamptz,clock_timestamp()+interval '5 minutes'))
+  ELSE GREATEST(clock_timestamp()+CASE WHEN attempts >= 2 THEN interval '30 minutes' ELSE interval '5 minutes' END,COALESCE($4::timestamptz,clock_timestamp()))
+ END,updated_at=clock_timestamp()
  WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token, message, retry, limited, MaxAutomaticAIAttempts)
 	if err != nil {
 		return fmt.Errorf("record summary failure: %w", err)
 	}
 	return nil
+}
+
+// ResetSummaryRetries resets retry state for a single failed or lease-expired
+// summary job so the worker re-attempts it.
+func (r *ArticleRepository) ResetSummaryRetries(ctx context.Context, id int) (int64, error) {
+	if r.summaryDB == nil {
+		return 0, errors.New("summary job store unavailable")
+	}
+	result, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
+ SET state='failed',attempts=0,lease_expires_at=NULL,retry_at=clock_timestamp(),last_error='',updated_at=clock_timestamp()
+ WHERE article_id=$1 AND state IN ('failed','running') AND (state='failed' OR lease_expires_at<=clock_timestamp())`, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// ResetTerminalSummaryRetries clears retry exhaustion across all terminal-failed
+// summary jobs so the worker re-attempts them. Matches the opsmonitor
+// ai_terminal_summary predicate.
+func (r *ArticleRepository) ResetTerminalSummaryRetries(ctx context.Context) (int64, error) {
+	if r.summaryDB == nil {
+		return 0, errors.New("summary job store unavailable")
+	}
+	result, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
+ SET state='failed',attempts=0,lease_expires_at=NULL,retry_at=clock_timestamp(),last_error='',updated_at=clock_timestamp()
+ WHERE attempts >= $1 AND state IN ('failed','running') AND (state='failed' OR lease_expires_at<=clock_timestamp())`, MaxAutomaticAIAttempts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // CancelSummary releases a running summary lease when the caller actively
