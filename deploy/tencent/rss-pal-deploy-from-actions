@@ -16,7 +16,36 @@ if ! flock -n 9; then
   exit 1
 fi
 
-if systemctl is-active --quiet mihomo.service; then
+MIHOMO_CONFIG="${MIHOMO_CONFIG:-/etc/mihomo/config.yaml}"
+
+mihomo_transparent_proxy_active() {
+  if ! systemctl is-active --quiet mihomo.service; then
+    return 1
+  fi
+  if command -v ip >/dev/null 2>&1 && ip link show dev Mihomo >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ ! -r "$MIHOMO_CONFIG" ]; then
+    # Fail closed when Mihomo is active and its config cannot be verified.
+    return 0
+  fi
+  # Explicit non-transparent port-proxy mode requires tun.enable: false and no
+  # non-zero redir-port/tproxy-port listeners.
+  if awk '
+    BEGIN { in_tun = 0; tun_false = 0; tun_other = 0; transparent_port = 0 }
+    /^(redir-port|tproxy-port):[[:space:]]*[1-9][0-9]*([[:space:]]*(#.*)?)?$/ { transparent_port = 1; next }
+    /^tun:[[:space:]]*(#.*)?$/ { in_tun = 1; next }
+    in_tun && /^[^[:space:]#]/ { in_tun = 0 }
+    in_tun && /^[[:space:]]+enable:[[:space:]]*false([[:space:]]*(#.*)?)?$/ { tun_false = 1; next }
+    in_tun && /^[[:space:]]+enable:[[:space:]]*/ { tun_other = 1; next }
+    END { exit !(tun_false == 1 && tun_other == 0 && transparent_port == 0) }
+  ' "$MIHOMO_CONFIG"; then
+    return 1
+  fi
+  return 0
+}
+
+if mihomo_transparent_proxy_active; then
   echo "Mihomo transparent proxy is active; refusing non-direct deployment" >&2
   exit 1
 fi
