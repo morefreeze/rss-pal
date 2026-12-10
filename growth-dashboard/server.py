@@ -152,14 +152,72 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
             ts = datetime.now(CST).strftime("%H:%M:%S")
             print(f"[{ts}] {self.address_string()} {format % args}", flush=True)
 
+        def _cors_origin(self) -> str | None:
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin in ("https://share.orca.dev", "http://127.0.0.1:9987", "http://localhost:9987"):
+                return origin
+            return None
+
+        def _send_cors_headers(self) -> None:
+            origin = self._cors_origin()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                if self.headers.get("Access-Control-Request-Private-Network") == "true":
+                    self.send_header("Access-Control-Allow-Private-Network", "true")
+
         def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
+            self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _serve_review_page(self, item_id: str) -> None:
+            full_path = os.path.abspath(os.path.join(static_dir, "review.html"))
+            if not os.path.isfile(full_path):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            with open(full_path, "r", encoding="utf-8") as f:
+                html_doc = f.read()
+            bootstrap: dict[str, Any] = {"item_id": item_id, "item": None, "error": None}
+            if item_id:
+                try:
+                    bootstrap["item"] = get_queue_item(orca_dir, item_id)
+                except KeyError as exc:
+                    bootstrap["error"] = str(exc)
+            safe_json = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
+            inject = f"<script>window.__REVIEW_BOOTSTRAP__ = {safe_json};</script>\n    <script src=\"/review.js\"></script>"
+            html_doc = html_doc.replace('<script src="/review.js"></script>', inject, 1)
+            data = html_doc.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_HEAD(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/api/health", "/api/queue") or parsed.path.startswith("/review/"):
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _serve_static(self, rel_path: str) -> None:
             clean = posixpath.normpath(rel_path).lstrip("/")
@@ -234,6 +292,11 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
+            if parsed.path == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if parsed.path == "/api/health":
                 self._send_json(
                     {
@@ -273,7 +336,8 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                 self._serve_queue_asset(parsed.path[len("/api/queue-assets/"):])
                 return
             if parsed.path == "/review" or parsed.path.startswith("/review/"):
-                self._serve_static("review.html")
+                item_id = parsed.path[len("/review/"):].strip("/") if parsed.path.startswith("/review/") else ""
+                self._serve_review_page(item_id)
                 return
             self._serve_static(parsed.path)
 

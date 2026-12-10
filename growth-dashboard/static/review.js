@@ -453,5 +453,16 @@
     }
   });
 
-  loadItem();
+  const boot = window.__REVIEW_BOOTSTRAP__;
+  if (boot && boot.item) {
+    currentItem = boot.item;
+    loadedAtMs = Date.now();
+    render();
+  } else if (boot && boot.error) {
+    showAlert(`加载稿件失败：${boot.error}`, false);
+    currentItem = null;
+    render();
+  } else {
+    loadItem();
+  }
 })();

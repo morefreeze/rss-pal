@@ -158,7 +158,23 @@ class PublishQueueHTTPTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             review_html = resp.read().decode("utf-8")
             self.assertIn("稿件审批详情", review_html)
-            self.assertIn("/review.js", review_html)
+            self.assertIn("window.__REVIEW_BOOTSTRAP__", review_html)
+            self.assertIn(item_id, review_html)
+            self.assertNotIn("fonts.googleapis.com", review_html)
+
+        # CORS preflight for Orca Artifact origin
+        opt_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/queue/{item_id}/review",
+            method="OPTIONS",
+            headers={
+                "Origin": "https://share.orca.dev",
+                "Access-Control-Request-Private-Network": "true",
+            },
+        )
+        with urllib.request.urlopen(opt_req) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "https://share.orca.dev")
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
 
         # Asset serving works for valid png
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/queue-assets/demo/card.png") as resp:
