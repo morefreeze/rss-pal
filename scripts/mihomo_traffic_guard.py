@@ -540,6 +540,21 @@ def default_state(bounds: dict[str, tuple[str, dt.datetime]]) -> dict[str, Any]:
         "last_alert_unlock_at": None,
         "last_alert_windows": [],
         "last_alert_attempt_at": None,
+        "limits": {
+            "hourly": DEFAULT_HOURLY_LIMIT_BYTES,
+            "daily": DEFAULT_DAILY_LIMIT_BYTES,
+            "monthly": DEFAULT_MONTHLY_LIMIT_BYTES,
+        },
+        "timezone": "Asia/Shanghai",
+        "monthly_reset_day": 25,
+        "monthly_reset_hour": 0,
+        "monthly_reset_minute": 0,
+        "normal_mode": "rule",
+        "degraded_mode": "direct",
+        "current_mode": "",
+        "active_proxied_connections": 0,
+        "poll_ok": True,
+        "last_error": "",
         "updated_at": None,
     }
 
@@ -570,6 +585,21 @@ def load_state(path: str | Path, bounds: dict[str, tuple[str, dt.datetime]]) -> 
         base["last_alert_unlock_at"] = data.get("last_alert_unlock_at")
         base["last_alert_windows"] = [str(w) for w in (data.get("last_alert_windows") or []) if w in WINDOW_LABELS]
         base["last_alert_attempt_at"] = data.get("last_alert_attempt_at")
+        if isinstance(data.get("limits"), dict):
+            base["limits"] = {
+                w: max(1, int(data["limits"].get(w) or base["limits"][w]))
+                for w in ("hourly", "daily", "monthly")
+            }
+        base["timezone"] = str(data.get("timezone") or base["timezone"])
+        base["monthly_reset_day"] = int(data.get("monthly_reset_day") or base["monthly_reset_day"])
+        base["monthly_reset_hour"] = int(data.get("monthly_reset_hour") if data.get("monthly_reset_hour") is not None else base["monthly_reset_hour"])
+        base["monthly_reset_minute"] = int(data.get("monthly_reset_minute") if data.get("monthly_reset_minute") is not None else base["monthly_reset_minute"])
+        base["normal_mode"] = str(data.get("normal_mode") or base["normal_mode"])
+        base["degraded_mode"] = str(data.get("degraded_mode") or base["degraded_mode"])
+        base["current_mode"] = str(data.get("current_mode") or "")
+        base["active_proxied_connections"] = max(0, int(data.get("active_proxied_connections") or 0))
+        base["poll_ok"] = bool(data.get("poll_ok", True))
+        base["last_error"] = str(data.get("last_error") or "")
         base["updated_at"] = data.get("updated_at")
         return base
     except Exception:
@@ -582,7 +612,9 @@ def save_state_atomic(path: str | Path, state: dict[str, Any]) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".state.", suffix=".tmp", dir=str(p.parent))
     try:
-        os.fchmod(fd, 0o600)
+        # state.json contains only sanitized byte counters and timestamps (no secrets),
+        # so 0644 allows read-only container bind-mount inspection by the Lark bot.
+        os.fchmod(fd, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(state, fh, ensure_ascii=False, indent=2, sort_keys=True)
             fh.write("\n")
@@ -726,6 +758,7 @@ class TrafficGuard:
         action = "noop"
         closed_count = 0
         alert_sent = False
+        current_mode = self.mihomo.get_mode()
 
         if exceeded:
             unlock_dt = max(bounds[w][1] for w in exceeded)
@@ -735,9 +768,9 @@ class TrafficGuard:
             prev_alert_windows = list(self.state.get("last_alert_windows") or [])
 
             # Always enforce degraded mode if not already set (e.g. Mihomo restarted).
-            current_mode = self.mihomo.get_mode()
             if current_mode != self.config.degraded_mode:
                 self.mihomo.set_mode(self.config.degraded_mode)
+                current_mode = self.config.degraded_mode
                 action = "degraded"
 
             for cid in active_proxied_ids:
@@ -775,9 +808,9 @@ class TrafficGuard:
                 action = "enforced_degraded"
         elif self.state["degraded"]:
             # All exceeded windows have rolled over -> restore normal mode.
-            current_mode = self.mihomo.get_mode()
             if current_mode != self.config.normal_mode:
                 self.mihomo.set_mode(self.config.normal_mode)
+                current_mode = self.config.normal_mode
             self.state["degraded"] = False
             self.state["exceeded_windows"] = []
             self.state["unlock_at"] = None
@@ -788,6 +821,17 @@ class TrafficGuard:
             msg = self._build_recovery_alert(now_utc, bounds)
             alert_sent = self._send_alert(msg)
 
+        self.state["limits"] = dict(limits)
+        self.state["timezone"] = self.config.timezone
+        self.state["monthly_reset_day"] = self.config.monthly_reset_day
+        self.state["monthly_reset_hour"] = self.config.monthly_reset_hour
+        self.state["monthly_reset_minute"] = self.config.monthly_reset_minute
+        self.state["normal_mode"] = self.config.normal_mode
+        self.state["degraded_mode"] = self.config.degraded_mode
+        self.state["current_mode"] = current_mode
+        self.state["active_proxied_connections"] = max(0, len(active_proxied_ids) - closed_count)
+        self.state["poll_ok"] = True
+        self.state["last_error"] = ""
         self.state["updated_at"] = now_utc.isoformat()
         save_state_atomic(self.config.state_file, self.state)
 
@@ -801,6 +845,24 @@ class TrafficGuard:
             "alert_sent": alert_sent,
             "windows": self.state["windows"],
         }
+
+    def record_poll_error(self, err_msg: str) -> None:
+        """Persist sanitized poll failure status so external status readers see it."""
+        now_utc = self.now_fn()
+        self.state["limits"] = dict(self.config.limits)
+        self.state["timezone"] = self.config.timezone
+        self.state["monthly_reset_day"] = self.config.monthly_reset_day
+        self.state["monthly_reset_hour"] = self.config.monthly_reset_hour
+        self.state["monthly_reset_minute"] = self.config.monthly_reset_minute
+        self.state["normal_mode"] = self.config.normal_mode
+        self.state["degraded_mode"] = self.config.degraded_mode
+        self.state["poll_ok"] = False
+        self.state["last_error"] = str(err_msg or "poll failed")[:200]
+        self.state["updated_at"] = now_utc.isoformat()
+        try:
+            save_state_atomic(self.config.state_file, self.state)
+        except Exception as exc:
+            LOG.error("failed to persist poll error state: %s", exc)
 
 
 def build_guard_from_env() -> TrafficGuard:
@@ -917,6 +979,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
         except Exception as exc:
             LOG.error("guard poll cycle failed: %s", exc)
+            guard.record_poll_error(str(exc))
         # Interruptible sleep
         deadline = time.monotonic() + guard.config.poll_interval_seconds
         while not stop and time.monotonic() < deadline:

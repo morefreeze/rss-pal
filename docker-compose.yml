@@ -246,6 +246,7 @@ services:
       RSSHUB_BASE_URL: http://rsshub:1200
       YOUTUBE_POT_PROVIDER_URL: http://youtube-pot:4416
       ENGLIFE_SESSION_KEY: ${ENGLIFE_SESSION_KEY:-}
+      MIHOMO_GUARD_STATE_FILE: ${MIHOMO_GUARD_STATE_FILE:-/var/lib/mihomo-guard/state.json}
       BACKUP_DIR: /backups
     depends_on:
       postgres:
@@ -308,6 +309,7 @@ services:
       EXPLORE_FETCH_CONCURRENCY: ${EXPLORE_FETCH_CONCURRENCY:-5}
       RSSHUB_BASE_URL: http://rsshub:1200
       ENGLIFE_SESSION_KEY: ${ENGLIFE_SESSION_KEY:-}
+      MIHOMO_GUARD_STATE_FILE: ${MIHOMO_GUARD_STATE_FILE:-/var/lib/mihomo-guard/state.json}
       BACKUP_DIR: /backups
     depends_on:
       postgres:

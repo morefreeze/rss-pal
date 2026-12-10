@@ -220,6 +220,25 @@ class TrafficGuardStateMachineTests(unittest.TestCase):
         self.assertTrue(res3["alert_sent"])
         self.assertEqual(len(notifier.messages), 1)
 
+    def test_state_persists_readable_telemetry_and_poll_errors(self):
+        mihomo = FakeMihomoClient(mode="rule")
+        guard = self._make_guard(hourly=500, daily=1000, monthly=2000, mihomo=mihomo)
+        mihomo.connections = [{"id": "c1", "upload": 10, "download": 40, "chains": ["日本01", "星链机场"]}]
+        guard.step()
+
+        mode = os.stat(self.state_file).st_mode & 0o777
+        self.assertEqual(mode, 0o644)
+        saved = json.loads(Path(self.state_file).read_text(encoding="utf-8"))
+        self.assertEqual(saved["current_mode"], "rule")
+        self.assertEqual(saved["active_proxied_connections"], 1)
+        self.assertTrue(saved["poll_ok"])
+        self.assertEqual(saved["limits"]["monthly"], 2000)
+
+        guard.record_poll_error("Mihomo API GET /connections request failed")
+        saved_err = json.loads(Path(self.state_file).read_text(encoding="utf-8"))
+        self.assertFalse(saved_err["poll_ok"])
+        self.assertIn("GET /connections", saved_err["last_error"])
+
 
 class FeishuNotifierHTTPTests(unittest.TestCase):
     def test_feishu_token_and_message_delivery_with_dynamic_target(self):

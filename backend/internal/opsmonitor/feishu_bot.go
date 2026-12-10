@@ -29,13 +29,14 @@ const (
 	feishuDedupMaxEntries    = 512
 )
 
-// FeishuAlertBot handles p2p /setting commands and interactive card callbacks
-// over Feishu's WebSocket long connection to configure where alerts are sent.
+// FeishuAlertBot handles /setting and /mihomo commands and interactive card
+// callbacks over Feishu's WebSocket long connection.
 type FeishuAlertBot struct {
-	Channel      *FeishuAppChannel
-	Store        FeishuTargetStore
-	AdminOpenIDs map[string]struct{}
-	Now          func() time.Time
+	Channel              *FeishuAppChannel
+	Store                FeishuTargetStore
+	AdminOpenIDs         map[string]struct{}
+	MihomoGuardStateFile string
+	Now                  func() time.Time
 
 	dedupMu sync.Mutex
 	seen    map[string]time.Time
@@ -121,18 +122,24 @@ func stringValue(v any) string {
 	return strings.TrimSpace(s)
 }
 
-// HandleMessageEvent processes im.message.receive_v1 events. Only p2p /setting
-// messages from human users are acted upon; group chatter is ignored.
+// HandleMessageEvent processes im.message.receive_v1 events:
+// - p2p /setting opens the interactive alert routing card.
+// - p2p or group /mihomo (including @bot /mihomo) returns the live Mihomo quota status card.
 func (b *FeishuAlertBot) HandleMessageEvent(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
 	if b == nil || b.Channel == nil || event == nil || event.Event == nil || event.Event.Message == nil || event.Event.Sender == nil {
 		return nil
 	}
 	msg := event.Event.Message
 	sender := event.Event.Sender
-	if derefString(sender.SenderType) != "user" || derefString(msg.ChatType) != "p2p" || derefString(msg.MessageType) != "text" {
+	if derefString(sender.SenderType) != "user" || derefString(msg.MessageType) != "text" {
 		return nil
 	}
-	if !isFeishuSettingCommand(derefString(msg.Content)) {
+	chatType := derefString(msg.ChatType)
+	content := derefString(msg.Content)
+
+	isSetting := chatType == "p2p" && isFeishuSettingCommand(content)
+	isMihomo := (chatType == "p2p" || chatType == "group") && isFeishuMihomoCommand(content)
+	if !isSetting && !isMihomo {
 		return nil
 	}
 	dedupKey := derefString(msg.MessageId)
@@ -151,10 +158,24 @@ func (b *FeishuAlertBot) HandleMessageEvent(ctx context.Context, event *larkim.P
 		openID = derefString(sender.SenderId.OpenId)
 	}
 	if !b.isAdmin(openID) {
+		if isMihomo {
+			return b.Channel.SendText(ctx, "chat_id", chatID, "无权限查询 Mihomo 限流状态。")
+		}
 		return b.Channel.SendText(ctx, "chat_id", chatID, "无权限修改告警发送设置。")
+	}
+	if isMihomo {
+		card := BuildMihomoStatusCard(b.mihomoStatePath(), b.now())
+		return b.Channel.SendCard(ctx, "chat_id", chatID, card)
 	}
 	card, _ := b.renderSettingCard(ctx, "")
 	return b.Channel.SendCard(ctx, "chat_id", chatID, card)
+}
+
+func (b *FeishuAlertBot) mihomoStatePath() string {
+	if b != nil && strings.TrimSpace(b.MihomoGuardStateFile) != "" {
+		return strings.TrimSpace(b.MihomoGuardStateFile)
+	}
+	return defaultMihomoGuardStateFile
 }
 
 // HandleCardAction processes card.action.trigger callbacks from the /setting card.
@@ -190,6 +211,12 @@ func (b *FeishuAlertBot) HandleCardAction(ctx context.Context, event *callback.C
 		}, nil
 	case feishuActionSendTest:
 		return b.handleSendTest(actionCtx), nil
+	case feishuActionMihomoRefresh:
+		card := BuildMihomoStatusCard(b.mihomoStatePath(), b.now())
+		return &callback.CardActionTriggerResponse{
+			Toast: &callback.Toast{Type: "info", Content: "已刷新 Mihomo 限流状态"},
+			Card:  &callback.Card{Type: "raw", Data: card},
+		}, nil
 	default:
 		return &callback.CardActionTriggerResponse{
 			Toast: &callback.Toast{Type: "warning", Content: "不支持的操作"},
@@ -599,9 +626,10 @@ func StartFeishuAlertBot(db *sql.DB) func() {
 		TargetStore:   store,
 	}
 	bot := &FeishuAlertBot{
-		Channel:      channel,
-		Store:        store,
-		AdminOpenIDs: parseFeishuAdminOpenIDs(os.Getenv("OPS_ALERT_FEISHU_ADMIN_OPEN_IDS")),
+		Channel:              channel,
+		Store:                store,
+		AdminOpenIDs:         parseFeishuAdminOpenIDs(os.Getenv("OPS_ALERT_FEISHU_ADMIN_OPEN_IDS")),
+		MihomoGuardStateFile: envDefault("MIHOMO_GUARD_STATE_FILE", defaultMihomoGuardStateFile),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
