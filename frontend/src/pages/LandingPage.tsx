@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState, type FormEvent } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import FeedbackModal from '../components/FeedbackModal'
 import axios from 'axios'
 import SummaryMarkdown from '../components/SummaryMarkdown'
 import { landingSamples } from '../data/landingSamples'
@@ -25,6 +26,23 @@ const TRY_PRESETS = [
 ]
 
 export default function LandingPage() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [feedbackOpen, setFeedbackOpen] = useState(() => new URLSearchParams(location.search).get('feedback') === '1')
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('feedback') === '1') setFeedbackOpen(true)
+  }, [location.search])
+  const closeFeedback = () => {
+    setFeedbackOpen(false)
+    const params = new URLSearchParams(location.search)
+    if (params.has('feedback')) {
+      params.delete('feedback')
+      const search = params.toString()
+      const destination = `${location.pathname}${search ? `?${search}` : ''}${location.hash}`
+      window.history.replaceState(window.history.state, '', destination)
+      navigate(destination, { replace: true })
+    }
+  }
   const [sampleIndex, setSampleIndex] = useState(0)
   const [view, setView] = useState<'summary' | 'original'>('summary')
   const [tryURL, setTryURL] = useState('')
@@ -202,7 +220,8 @@ export default function LandingPage() {
           <li><span>03</span><h3>读进去，也留下来</h3><p>干净阅读、摘录想法，再一键分享给朋友或随时 OPML 导出。</p></li>
         </ol></section>
       </main>
-      <footer className="landing-footer landing-container"><span className="landing-brand"><img src="/favicon.svg" width="24" height="24" alt="" />RSS Pal</span><p>把注意力，留给值得读的内容。</p><nav aria-label="页脚导航"><Link to="/packs">精选合集</Link><a href="/privacy.html">隐私政策</a><a href="/status">服务状态</a><Link to="/login">登录</Link><Link to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>注册</Link></nav></footer>
+      <footer className="landing-footer landing-container"><span className="landing-brand"><img src="/favicon.svg" width="24" height="24" alt="" />RSS Pal</span><p>把注意力，留给值得读的内容。</p><nav aria-label="页脚导航"><button type="button" className="btn-ghost" onClick={() => setFeedbackOpen(true)}>意见反馈</button><Link to="/packs">精选合集</Link><a href="/privacy.html">隐私政策</a><a href="/status">服务状态</a><Link to="/login">登录</Link><Link to="/register" onClick={() => emitFunnel('cta_click', 'landing')}>注册</Link></nav></footer>
+      <FeedbackModal open={feedbackOpen} onClose={closeFeedback} />
     </div>
   )
 }

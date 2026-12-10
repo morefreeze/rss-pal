@@ -12,6 +12,9 @@ import IPhoneShortcutInstall from '../components/IPhoneShortcutInstall'
 import ShortcutConnection from '../components/ShortcutConnection'
 import AccountLoginMethods from '../components/AccountLoginMethods'
 import MobilePushSettings from '../components/MobilePushSettings'
+import FeedbackModal from '../components/FeedbackModal'
+import FeedbackAttachmentImage from '../components/FeedbackAttachmentImage'
+import { listMyFeedback, feedbackCategoryLabels, feedbackStatusLabels, type UserFeedbackDTO } from '../api/feedback'
 
 const STYLE_OPTIONS = [
   { value: 'bullets', label: '要点列表' },
@@ -705,18 +708,56 @@ function ExtensionSection() {
   )
 }
 
-type TabId = 'appearance' | 'account' | 'ai' | 'tools'
+function MyFeedbackSection() {
+  const [items, setItems] = useState<UserFeedbackDTO[]>([])
+  const [total, setTotal] = useState(0)
+  const [offset, setOffset] = useState(0)
+  const [revision, setRevision] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    let active = true
+    setLoading(true); setError('')
+    listMyFeedback({ limit: 20, offset }).then(result => {
+      if (!active) return
+      setItems(current => offset === 0 ? result.items : [...current, ...result.items.filter(item => !current.some(existing => existing.id === item.id))])
+      setTotal(result.total)
+    }).catch(() => { if (active) setError('加载反馈失败，请稍后重试') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [offset, revision])
+  return <section className="feedback-history" aria-label="我的反馈">
+    <div className="feedback-history-header"><h3>我的反馈</h3><button className="btn-primary" onClick={() => setOpen(true)}>提交反馈</button></div>
+    <p className="text-muted">在这里查看处理进度与管理员回复。</p>
+    {error && <div className="feedback-error" role="alert">{error} <button className="btn-ghost" onClick={() => setRevision(value => value + 1)}>重试</button></div>}
+    {!loading && !error && items.length === 0 && <p className="card">还没有提交过反馈，欢迎告诉我们你的建议。</p>}
+    {items.map(item => <article className="card" key={item.id}>
+      <h3>#{item.id} {item.title || '未填写标题'}</h3>
+      <div className="feedback-meta"><span className={`feedback-badge feedback-status-${item.status}`}>{feedbackStatusLabels[item.status]}</span><span className="feedback-badge">{feedbackCategoryLabels[item.category]}</span><time className="text-muted text-sm" dateTime={item.created_at}>{new Date(item.created_at).toLocaleString('zh-CN')}</time></div>
+      <p className="feedback-content">{item.content}</p>
+      <div className="feedback-images">{item.attachments.map(attachment => <FeedbackAttachmentImage key={attachment.id} feedbackId={item.id} attachment={attachment} />)}</div>
+      {item.admin_reply && <aside className="feedback-reply"><h4>管理员回复</h4><p className="feedback-content">{item.admin_reply}</p>{item.replied_at && <time className="text-muted text-sm" dateTime={item.replied_at}>{new Date(item.replied_at).toLocaleString('zh-CN')}</time>}</aside>}
+    </article>)}
+    {loading && <p role="status">正在加载反馈…</p>}
+    {!error && items.length < total && <button className="btn-ghost feedback-load-more" disabled={loading} onClick={() => setOffset(items.length)}>加载更多</button>}
+    <FeedbackModal open={open} anonymous={false} onClose={() => setOpen(false)} onSubmitted={() => { setOffset(0); setRevision(value => value + 1) }} />
+  </section>
+}
+
+type TabId = 'appearance' | 'account' | 'ai' | 'tools' | 'feedback'
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'appearance', label: '外观' },
   { id: 'account',    label: '账号' },
   { id: 'ai',         label: 'AI' },
   { id: 'tools',      label: '工具' },
+  { id: 'feedback',   label: '意见反馈' },
 ]
 
 function readTabFromHash(): TabId {
   const h = window.location.hash.replace(/^#/, '')
-  if (h === 'appearance' || h === 'account' || h === 'ai' || h === 'tools') return h
+  if (h === 'appearance' || h === 'account' || h === 'ai' || h === 'tools' || h === 'feedback') return h
   return 'appearance'
 }
 
@@ -1019,7 +1060,7 @@ export default function SettingsPage({ user, onUserUpdate }: SettingsPageProps) 
     })
   }
 
-  if (loading) return <div className="card">Loading...</div>
+  if (loading && tab !== 'feedback') return <div className="card">Loading...</div>
 
   const systemTemplates = templates.filter(t => t.is_system)
   const userTemplates = templates.filter(t => !t.is_system)
@@ -1030,6 +1071,7 @@ export default function SettingsPage({ user, onUserUpdate }: SettingsPageProps) 
     <div>
       <h2 className="mb-2">设置</h2>
       <SettingsTabs tab={tab} onTab={setTab} />
+      {tab === 'feedback' && <MyFeedbackSection key={user?.id} />}
 
       {tab === 'appearance' && (
         <AppearanceTab readerSettings={readerSettings} />

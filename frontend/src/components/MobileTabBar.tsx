@@ -22,9 +22,10 @@ interface Props {
   allowPreviews?: boolean
   unreadCount: number
   onLogout: () => void
+  onOpenFeedback?: () => void
 }
 
-export default function MobileTabBar({ unreadCount, onLogout, isAdmin = false, allowPreviews = isAdmin, user, destinations = {} }: Props) {
+export default function MobileTabBar({ unreadCount, onLogout, onOpenFeedback, isAdmin = false, allowPreviews = isAdmin, user, destinations = {} }: Props) {
   const [moreOpen, setMoreOpen] = useState(false)
   const location = useLocation()
   const isClipView = location.pathname === '/articles'
@@ -111,7 +112,7 @@ export default function MobileTabBar({ unreadCount, onLogout, isAdmin = false, a
           <span>更多</span>
         </button>
       </nav>
-      <MoreSheet user={user} isAdmin={isAdmin} open={moreOpen} onClose={() => setMoreOpen(false)} onLogout={onLogout} />
+      <MoreSheet user={user} isAdmin={isAdmin} open={moreOpen} onClose={() => setMoreOpen(false)} onLogout={onLogout} onOpenFeedback={onOpenFeedback} />
     </>
   )
 }

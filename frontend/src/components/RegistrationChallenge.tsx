@@ -42,7 +42,7 @@ function loadTurnstile(): Promise<void> {
   return scriptLoading
 }
 
-export default function RegistrationChallenge({siteKey, onVerify}: {siteKey: string; onVerify: (token: string) => void}) {
+export default function RegistrationChallenge({siteKey, onVerify, action = 'signup'}: {siteKey: string; onVerify: (token: string) => void; action?: string}) {
   const container = useRef<HTMLDivElement>(null)
   const [error, setError] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -55,7 +55,7 @@ export default function RegistrationChallenge({siteKey, onVerify}: {siteKey: str
       if (disposed || !container.current || !window.turnstile) return
       widget = window.turnstile.render(container.current, {
         sitekey: siteKey,
-        action: 'signup',
+        action,
         callback: token => { if (!disposed) { setError(false); onVerify(token) } },
         'expired-callback': () => { if (!disposed) onVerify('') },
         'error-callback': () => { if (!disposed) { onVerify(''); setError(true) } },
@@ -65,10 +65,10 @@ export default function RegistrationChallenge({siteKey, onVerify}: {siteKey: str
       disposed = true
       if (widget !== undefined) window.turnstile?.remove(widget)
     }
-  }, [siteKey, onVerify, attempt])
+  }, [siteKey, onVerify, attempt, action])
 
   return <div className="mb-2">
-    <div ref={container} aria-label="注册人机验证" />
+    <div ref={container} aria-label={action === 'feedback' ? '反馈人机验证' : '注册人机验证'} />
     {error && <div role="alert" className="text-sm">
       人机验证加载失败，请检查网络后重试。
       <button type="button" className="secondary" onClick={() => setAttempt(value => value + 1)}>重新验证</button>
