@@ -3,6 +3,7 @@ package rss
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -181,6 +182,8 @@ func articlesWithinMain(main *goquery.Selection) *goquery.Selection {
 
 func NewContentFetcher() *ContentFetcher {
 	client := httpx.NewClient(30 * time.Second)
+	reader := newZAIReader(os.Getenv("ZAI_READER_API_KEY"), os.Getenv("ZAI_READER_MCP_URL"), client)
+	reader.cooldown = sharedZAIReaderCooldown(reader.endpoint, reader.apiKey)
 	return &ContentFetcher{
 		client:             client,
 		directSourceClient: httpx.NewDirectBufferedGETClient(articleDirectTimeout),
@@ -189,7 +192,7 @@ func NewContentFetcher() *ContentFetcher {
 		hnRecoveryClient:   httpx.NewDirectBufferedGETClient(30 * time.Second),
 		jinaAPIKey:         os.Getenv("JINA_API_KEY"),
 		jinaBaseURL:        defaultJinaReaderBaseURL,
-		reader:             newZAIReader(os.Getenv("ZAI_READER_API_KEY"), os.Getenv("ZAI_READER_MCP_URL"), client),
+		reader:             reader,
 	}
 }
 
@@ -231,7 +234,7 @@ func (f *ContentFetcher) fetchContentWithMetadata(ctx context.Context, url strin
 	if canonical, ok := HackerNewsItemURL(url); ok {
 		return f.fetchHackerNews(ctx, canonical)
 	}
-	readerAvailable := f.reader != nil && f.reader.apiKey != ""
+	readerAvailable := f.reader != nil && f.reader.isAvailable()
 	stagesLeft := 2 // Direct extraction and the always-available anonymous Jina fallback.
 	if readerAvailable {
 		stagesLeft++
@@ -265,7 +268,9 @@ func (f *ContentFetcher) fetchContentWithMetadata(ctx context.Context, url strin
 			}
 			return readerResult, nil
 		}
-		log.Printf("Z.ai Reader fallback failed for %s: %v", url, readerErr)
+		if !errors.Is(readerErr, errZAIReaderCooling) {
+			log.Printf("Z.ai Reader fallback failed for %s: %v", url, readerErr)
+		}
 	}
 
 	// Reader is unavailable or failed — retain Jina as the final fallback.
