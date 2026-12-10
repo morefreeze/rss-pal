@@ -11,6 +11,7 @@ import {
 } from '../api/accountAuth'
 import { authErrorMessage } from '../utils/authError'
 import { completeQQOAuthPopup } from '../utils/qqOAuthPopup'
+import FeedbackModal from '../components/FeedbackModal'
 export default function AccountAuthComplete({
   onLogin,
 }: {
@@ -24,6 +25,7 @@ export default function AccountAuthComplete({
     flow: readAccountFlow(),
   }))
   const [error, setError] = useState('')
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   useEffect(() => {
     let disposed = false
     // Strip the short-lived credential from history before subsequent navigation.
@@ -82,10 +84,12 @@ export default function AccountAuthComplete({
           <Link to={initial.flow?.binding ? '/settings#account' : '/login'}>
             返回并重试
           </Link>
+          <button type="button" className="btn-ghost" onClick={() => setFeedbackOpen(true)}>联系支持</button>
         </>
       ) : (
         <p role="status">正在安全完成验证…</p>
       )}
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} defaultCategory="bug" />
     </div>
   )
 }

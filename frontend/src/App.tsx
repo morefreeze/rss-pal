@@ -19,6 +19,7 @@ import StatsPage from './pages/StatsPage'
 import SettingsPage from './pages/SettingsPage'
 import EnglifeIntegrationPage from './pages/EnglifeIntegrationPage'
 import AdminFeedCatalogPage from './pages/AdminFeedCatalogPage'
+import AdminFeedbackPage from './pages/AdminFeedbackPage'
 import AdminMonitoringPage from './pages/AdminMonitoringPage'
 import AdminAIPage from './pages/AdminAIPage'
 import SharePage from './pages/SharePage'
@@ -103,11 +104,11 @@ export function AppRoutes({
   checkingPreviewRole?: boolean
   allowPreviews?: boolean
 }) {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   if (checkingPreviewRole && isPreviewPath(pathname)) return null
   return (
     <Routes>
-      <Route path="/" element={isLoggedIn() ? <Navigate to="/articles" replace /> : <LandingPage />} />
+      <Route path="/" element={isLoggedIn() && new URLSearchParams(search).get('feedback') !== '1' ? <Navigate to="/articles" replace /> : <LandingPage />} />
       <Route path="/packs" element={<StarterPacksPage />} />
       <Route path="/packs/:slug" element={<StarterPacksPage />} />
       <Route path="/packs/*" element={<StarterPacksPage />} />
@@ -143,6 +144,7 @@ export function AppRoutes({
           <Route index element={<Navigate to="feed-catalog" replace />} />
           <Route path="feed-catalog" element={<AdminFeedCatalogPage user={user} />} />
           <Route path="monitoring" element={<AdminMonitoringPage user={user} />} />
+          <Route path="feedback" element={<AdminFeedbackPage user={user} />} />
           <Route path="status" element={<AdminStatusPage />} />
           <Route path="integrations/englife" element={<EnglifeIntegrationPage user={user} />} />
           <Route path="ai" element={<AdminAIPage user={user} />} />

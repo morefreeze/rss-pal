@@ -5,6 +5,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { getUnreadCount, getServerHealth } from '../api/client'
 import Toaster from './Toaster'
+import FeedbackModal from './FeedbackModal'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import MiniPlayer from './MiniPlayer'
 import MobileTabBar from './MobileTabBar'
@@ -60,7 +61,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/stats',              icon: 'chart', label: '统计' },
 ]
 
-function UserMenu({ user, onLogout }: { user: DisplayAccount; onLogout: () => void }) {
+function UserMenu({ user, onLogout, onOpenFeedback }: { user: DisplayAccount; onLogout: () => void; onOpenFeedback: () => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -136,6 +137,7 @@ function UserMenu({ user, onLogout }: { user: DisplayAccount; onLogout: () => vo
           <Link role="menuitem" className="user-menu-item" to="/settings" onClick={() => setOpen(false)}>
             设置
           </Link>
+          <button role="menuitem" className="user-menu-item" type="button" onClick={() => { setOpen(false); onOpenFeedback() }}><UiIcon name="feedback" /> 意见反馈</button>
           <button
             role="menuitem"
             className="user-menu-item"
@@ -233,6 +235,7 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
   const player = usePlayer()
   const location = useLocation()
   const [backendVersion, setBackendVersion] = useState('-')
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   useEffect(() => { getServerHealth().then(health => setBackendVersion(health.version || '-')).catch(() => setBackendVersion('?')) }, [])
   const isAdmin = user?.is_admin === true
   const workspaceRoute = resolveWorkspaceRoute(location.pathname, location.search, location.state, allowPreviews)
@@ -271,14 +274,15 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
     return () => { document.body.style.removeProperty('--bottom-chrome'); document.body.style.removeProperty('--mobile-tabs-offset'); document.body.style.removeProperty('--shell-scroll-clearance') }
   }, [showTabs, player.articleId])
   const navigation = <nav className="workspace-nav" aria-label="主导航">{navItems.slice(0, 4).filter(item => allowPreviews || !isPreviewPath(item.to)).map(item => <Link key={item.to} to={moduleDestination(item.to, destinations)} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav>
-  const account = <><details className="workspace-more"><summary title="更多"><UiIcon name="more" /><span className="workspace-nav-label">更多</span></summary><nav className="workspace-nav" aria-label="更多导航">{navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav></details>{user && <UserMenu user={user} onLogout={onLogout} />}</>
+  const account = <><details className="workspace-more"><summary title="更多"><UiIcon name="more" /><span className="workspace-nav-label">更多</span></summary><nav className="workspace-nav" aria-label="更多导航">{navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav></details>{user && <UserMenu user={user} onLogout={onLogout} onOpenFeedback={() => setFeedbackOpen(true)} />}</>
   return <>
     <div className={showTabs ? 'app-layout mobile-app-shell' : 'app-layout'}>
       <ReadingWorkspace key={`${user?.id}:${allowPreviews}`} allowPreviews={allowPreviews} navigation={navigation} account={account} footer={<VersionFooter backend={backendVersion} />}><Outlet /></ReadingWorkspace>
-      {showTabs && <MobileTabBar destinations={destinations} user={user} unreadCount={unreadCount} onLogout={onLogout} isAdmin={isAdmin} allowPreviews={allowPreviews} />}
+      {showTabs && <MobileTabBar destinations={destinations} user={user} unreadCount={unreadCount} onLogout={onLogout} onOpenFeedback={() => setFeedbackOpen(true)} isAdmin={isAdmin} allowPreviews={allowPreviews} />}
     </div>
     <PostReadPushNudge key={user?.id} userID={user?.id} />
     <Toaster />
+    <FeedbackModal key={user?.id} open={feedbackOpen} anonymous={false} onClose={() => setFeedbackOpen(false)} />
     <MiniPlayer />
   </>
 }

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import FeedbackModal from './FeedbackModal'
 import { emitFunnel } from '../utils/funnel'
 import MarkdownArticle from './MarkdownArticle'
 import { parsePublicationDate } from '../utils/publicationDate'
@@ -187,6 +188,8 @@ function PublicMedia({ article, sourceURL }: ArticleProps & { sourceURL: string 
 }
 
 export default function PublicArticleReader({ article, shareURL, shareRef }: Props) {
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const isShortShareHost = window.location.hostname.toLowerCase().replace(/\.+$/, '') === 'r.morefreeze.top'
   const reported = useRef(false)
   useEffect(() => {
     if (!reported.current && window.location.hostname === 'r.morefreeze.top') {
@@ -283,12 +286,14 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
       </article>
 
       <footer className="public-reader-footer">
+        {isShortShareHost ? <a href={`${MAIN_SITE_ORIGIN}/?feedback=1`}>意见反馈</a> : <button type="button" className="btn-ghost" onClick={() => setFeedbackOpen(true)}>意见反馈</button>}
         <span className="text-muted">由 RSS Pal 提供</span>
         <div className="public-reader-ctas">
           <a href={useURL} onClick={() => emitFunnel('cta_click', 'share')}>使用 RSS Pal</a>
           {primaryIntent.kind === 'subscribe' && <a href={registerURL} onClick={() => emitFunnel('cta_click', 'share')}>订阅原始来源</a>}
         </div>
       </footer>
+      {!isShortShareHost && <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />}
     </main>
   )
 }

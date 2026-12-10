@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import AccountDisplay, { type DisplayAccount } from './AccountDisplay'
 
-type SheetItem = { icon: UiIconName; label: string; to?: string; action?: 'logout' }
+type SheetItem = { icon: UiIconName; label: string; to?: string; action?: 'logout' | 'feedback' }
 
 const ITEMS: SheetItem[] = [
   { icon: 'history', label: '历史记录', to: '/history' },
@@ -11,6 +11,7 @@ const ITEMS: SheetItem[] = [
   { icon: 'spark', label: '兴趣',     to: '/interests' },
   { icon: 'chart', label: '统计',     to: '/stats' },
   { icon: 'settings', label: '设置',     to: '/settings' },
+  { icon: 'feedback', label: '意见反馈', action: 'feedback' },
   { icon: 'logout', label: '登出',     action: 'logout' },
 ]
 
@@ -20,9 +21,10 @@ interface Props {
   open: boolean
   onClose: () => void
   onLogout: () => void
+  onOpenFeedback?: () => void
 }
 
-export default function MoreSheet({ open, onClose, onLogout, isAdmin = false, user }: Props) {
+export default function MoreSheet({ open, onClose, onLogout, onOpenFeedback, isAdmin = false, user }: Props) {
   const navigate = useNavigate()
   const dialog = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
@@ -48,11 +50,13 @@ export default function MoreSheet({ open, onClose, onLogout, isAdmin = false, us
 
   if (!open) return null
 
-  const items: SheetItem[] = isAdmin ? [{ icon: 'shield', label: '后台管理', to: '/admin' }, ...ITEMS] : ITEMS
+  const availableItems = ITEMS.filter(item => item.action !== 'feedback' || onOpenFeedback)
+  const items: SheetItem[] = isAdmin ? [{ icon: 'shield', label: '后台管理', to: '/admin' }, ...availableItems] : availableItems
 
   const onItem = (item: SheetItem) => {
     onClose()
     if (item.action === 'logout') { onLogout(); return }
+    if (item.action === 'feedback') { onOpenFeedback?.(); return }
     if (item.to) navigate(item.to)
   }
 

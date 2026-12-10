@@ -7,6 +7,7 @@ import VerifiedAccountAccess from '../components/VerifiedAccountAccess'
 import UiIcon from '../components/UiIcon'
 import { getAuthMethods, type AuthMethods } from '../api/accountAuth'
 import { authErrorMessage } from '../utils/authError'
+import FeedbackModal from '../components/FeedbackModal'
 import './LoginPage.css'
 
 interface LoginPageProps {
@@ -14,6 +15,7 @@ interface LoginPageProps {
 }
 
 export default function LoginPage({ onLogin }: LoginPageProps) {
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const intent = parseAuthIntent(location.search)
@@ -104,11 +106,13 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
           </button>
         </VerifiedAccountAccess> : passwordForm}
         <footer className="login-footer">
+          <button type="button" className="btn-ghost" onClick={() => setFeedbackOpen(true)}>意见反馈</button>
           <p>还没有账号？ <Link className="login-register-link" to={`/register${authSearch(intent)}`}>{methods?.public_registration ? '免费注册' : intent.shareRef ? '通过分享邀请注册' : '使用邀请码注册'}</Link></p>
           <Link className="login-about" to="/">了解 RSS Pal</Link>
           <a className="login-privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
         </footer>
       </div>
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
     </main>
   )
 }

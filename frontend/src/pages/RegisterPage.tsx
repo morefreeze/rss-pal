@@ -9,6 +9,7 @@ import RegistrationChallenge from '../components/RegistrationChallenge'
 import VerifiedAccountAccess from '../components/VerifiedAccountAccess'
 import { getAuthMethods, type AuthMethods } from '../api/accountAuth'
 import { authErrorMessage } from '../utils/authError'
+import FeedbackModal from '../components/FeedbackModal'
 import './LoginPage.css'
 
 interface RegisterPageProps {
@@ -16,6 +17,7 @@ interface RegisterPageProps {
 }
 
 export default function RegisterPage({ onLogin }: RegisterPageProps) {
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   useEffect(() => { rememberFunnelEntry(location.pathname, location.search) }, [location.pathname, location.search])
@@ -154,11 +156,13 @@ export default function RegisterPage({ onLogin }: RegisterPageProps) {
           </form>
         )}
         <footer className="login-footer">
+          <button type="button" className="btn-ghost" onClick={() => setFeedbackOpen(true)}>意见反馈</button>
           <p><Link to={`/login${authSearch(intent)}`}>已有账号？登录</Link></p>
           <Link className="login-about" to="/">了解 RSS Pal</Link>
           <a className="login-privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
         </footer>
       </div>
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
     </main>
   )
 }
