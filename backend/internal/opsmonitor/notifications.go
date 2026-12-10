@@ -54,9 +54,26 @@ func feishuSignature(timestamp, secret string) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 func (f *FeishuChannel) Send(ctx context.Context, n Notice) error {
-	payload := map[string]any{"msg_type": "text", "content": map[string]string{"text": n.text()}}
+	return f.sendTextAt(ctx, n.text(), n.At)
+}
+
+func (f *FeishuChannel) SendText(ctx context.Context, text string) error {
+	return f.sendTextAt(ctx, text, time.Now())
+}
+
+func ValidateFeishuWebhookURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return "", errors.New("invalid Feishu webhook configuration")
+	}
+	return raw, nil
+}
+
+func (f *FeishuChannel) sendTextAt(ctx context.Context, text string, at time.Time) error {
+	payload := map[string]any{"msg_type": "text", "content": map[string]string{"text": text}}
 	if f.Secret != "" {
-		ts := strconv.FormatInt(n.At.Unix(), 10)
+		ts := strconv.FormatInt(at.Unix(), 10)
 		payload["timestamp"], payload["sign"] = ts, feishuSignature(ts, f.Secret)
 	}
 	body, _ := json.Marshal(payload)
@@ -193,8 +210,8 @@ func alertChannelsWithTargetStore(store FeishuTargetStore) (map[string]AlertChan
 		}
 	}
 	if endpoint := os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL"); endpoint != "" {
-		u, err := url.Parse(endpoint)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		endpoint, err := ValidateFeishuWebhookURL(endpoint)
+		if err != nil {
 			issues = append(issues, "invalid Feishu webhook configuration")
 		} else {
 			channels["feishu"] = &FeishuChannel{URL: endpoint, Secret: os.Getenv("OPS_ALERT_FEISHU_SECRET")}

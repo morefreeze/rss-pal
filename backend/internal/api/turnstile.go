@@ -18,6 +18,10 @@ type RegistrationVerifier interface {
 	Verify(context.Context, string, string) error
 }
 
+type ActionVerifier interface {
+	VerifyAction(context.Context, string, string, string) error
+}
+
 type TurnstileVerifier struct {
 	secret    string
 	hostnames map[string]bool
@@ -35,6 +39,10 @@ func NewTurnstileVerifier(secret string, hostnames []string) *TurnstileVerifier 
 	return &TurnstileVerifier{secret: secret, hostnames: hosts, endpoint: "https://challenges.cloudflare.com/turnstile/v0/siteverify", client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func (v *TurnstileVerifier) Verify(ctx context.Context, token, ip string) error {
+	return v.VerifyAction(ctx, token, ip, "signup")
+}
+
+func (v *TurnstileVerifier) VerifyAction(ctx context.Context, token, ip, expectedAction string) error {
 	if v.secret == "" || len(v.hostnames) == 0 {
 		return ErrVerificationUnavailable
 	}
@@ -67,7 +75,7 @@ func (v *TurnstileVerifier) Verify(ctx context.Context, token, ip string) error 
 	if json.Unmarshal(body, &result) != nil {
 		return ErrVerificationUnavailable
 	}
-	if !result.Success || !v.hostnames[result.Hostname] || result.Action != "signup" {
+	if !result.Success || !v.hostnames[result.Hostname] || result.Action != expectedAction {
 		return ErrVerificationRequired
 	}
 	return nil

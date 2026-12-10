@@ -57,6 +57,38 @@ func TestFeishuPayloadSignatureAndResponse(t *testing.T) {
 	}
 }
 
+func TestFeishuSendTextAndURLValidation(t *testing.T) {
+	for _, raw := range []string{"http://example.com", "https://user:pass@example.com", "https:///missing", ""} {
+		if _, err := ValidateFeishuWebhookURL(raw); err == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+	}
+	if got, err := ValidateFeishuWebhookURL(" https://open.feishu.cn/hook "); err != nil || got != "https://open.feishu.cn/hook" {
+		t.Fatalf("%s %v", got, err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Content struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			Timestamp string `json:"timestamp"`
+			Sign      string `json:"sign"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.Content.Text != "feedback" || payload.Timestamp == "" || payload.Sign != feishuSignature(payload.Timestamp, "secret") {
+			t.Errorf("%+v", payload)
+		}
+		fmt.Fprint(w, `{"code":0}`)
+	}))
+	defer srv.Close()
+	f := &FeishuChannel{URL: srv.URL, Secret: "secret"}
+	if err := f.SendText(context.Background(), "feedback"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type recordingChannel struct {
 	notices []Notice
 	fail    bool

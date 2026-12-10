@@ -96,6 +96,98 @@ func seedUserScopedRow(t *testing.T, privDB *sql.DB, query string, args ...any) 
 // feeds + articles: shared-but-owned matrix.
 // ----------------------------------------------------------------------------
 
+func TestRLS_FeedbackAnonymousParentAndPrivileges(t *testing.T) {
+	f, cleanup := newRLSFixture(t)
+	defer cleanup()
+	var own, other, anonymous int
+	for _, row := range []struct {
+		uid any
+		id  *int
+	}{{f.userA, &own}, {f.userB, &other}, {nil, &anonymous}} {
+		if err := f.privDB.QueryRow(`INSERT INTO user_feedback(user_id,category,content) VALUES($1,'bug','body') RETURNING id`, row.uid).Scan(row.id); err != nil {
+			t.Fatal(err)
+		}
+		seedUserScopedRow(t, f.privDB, `INSERT INTO user_feedback_attachments(feedback_id,user_id,storage_key,content_type,size_bytes) VALUES($1,$2,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png','image/png',10)`, *row.id, row.uid)
+	}
+	// Matching user_id on an attachment alone must never bypass parent visibility.
+	seedUserScopedRow(t, f.privDB, `INSERT INTO user_feedback_attachments(feedback_id,user_id,storage_key,content_type,size_bytes) VALUES($1,$2,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png','image/png',10)`, anonymous, f.userA)
+	for _, table := range []string{"user_feedback", "user_feedback_attachments"} {
+		f.asUser(t, f.userA, func(tx *sql.Tx) {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("%s count=%d err=%v", table, n, err)
+			}
+			var forced, enabled bool
+			if err := tx.QueryRow(`SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid=$1::regclass`, table).Scan(&enabled, &forced); err != nil || !enabled || !forced {
+				t.Fatalf("RLS %s %v", table, err)
+			}
+		})
+		for _, operation := range []string{"UPDATE", "DELETE"} {
+			f.asUser(t, f.userA, func(tx *sql.Tx) {
+				var granted bool
+				if err := tx.QueryRow(`SELECT has_table_privilege(current_user,$1,$2)`, table, operation).Scan(&granted); err != nil || granted {
+					t.Fatalf("granted %s on %s: %v", operation, table, err)
+				}
+				query := `DELETE FROM ` + table
+				if operation == "UPDATE" {
+					query = `UPDATE ` + table + ` SET user_id=user_id`
+				}
+				if _, err := tx.Exec(query); err == nil {
+					t.Fatalf("%s accepted", query)
+				}
+			})
+		}
+	}
+	for _, parent := range []int{other, anonymous} {
+		f.asUser(t, f.userA, func(tx *sql.Tx) {
+			if _, err := tx.Exec(`INSERT INTO user_feedback_attachments(feedback_id,user_id,storage_key,content_type,size_bytes) VALUES($1,$2,'cccccccccccccccccccccccccccccccc.png','image/png',10)`, parent, f.userA); err == nil {
+				t.Fatal("attached to invisible parent")
+			}
+		})
+	}
+	f.asUser(t, f.userA, func(tx *sql.Tx) {
+		if _, err := tx.Exec(`INSERT INTO user_feedback(user_id,category,content) VALUES(NULL,'bug','anonymous')`); err == nil {
+			t.Fatal("app inserted anonymous feedback")
+		}
+	})
+}
+
+// Re-running 084 must keep data, policies, FORCE RLS and least-privilege grants.
+func TestRLS_FeedbackMigrationIdempotent(t *testing.T) {
+	f, cleanup := newRLSFixture(t)
+	defer cleanup()
+	var id int
+	if err := f.privDB.QueryRow(`INSERT INTO user_feedback(user_id,category,content) VALUES($1,'bug','kept') RETURNING id`, f.userA).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string {
+		t.Helper()
+		var s string
+		if err := f.privDB.QueryRow(`SELECT jsonb_build_object(
+'policies', (SELECT jsonb_agg(jsonb_build_array(tablename,policyname,qual,with_check) ORDER BY tablename,policyname) FROM pg_policies WHERE schemaname=current_schema() AND tablename LIKE 'user_feedback%'),
+'flags', (SELECT jsonb_agg(jsonb_build_array(relname,relrowsecurity,relforcerowsecurity) ORDER BY relname) FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relname LIKE 'user_feedback%' AND relkind='r'),
+'grants', (SELECT jsonb_agg(jsonb_build_array(table_name,privilege_type) ORDER BY table_name,privilege_type) FROM information_schema.role_table_grants WHERE table_schema=current_schema() AND grantee='rsspal_app' AND table_name LIKE 'user_feedback%'))::text`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := state()
+	for i := 0; i < 2; i++ {
+		if err := testdb.ExecuteMigrationFile(f.privDB, "084_user_feedback.sql"); err != nil {
+			t.Fatalf("rerun %d: %v", i, err)
+		}
+	}
+	if after := state(); after != before {
+		t.Fatalf("migration rerun changed security state:\n%s\n%s", before, after)
+	}
+	f.asUser(t, f.userA, func(tx *sql.Tx) {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM user_feedback WHERE id=$1`, id).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("row lost: n=%d err=%v", n, err)
+		}
+	})
+}
+
 func TestRLS_Feeds_ScopedByOwner(t *testing.T) {
 	f, cleanup := newRLSFixture(t)
 	defer cleanup()
@@ -168,6 +260,17 @@ func TestRLS_PrivateTablesAreScoped(t *testing.T) {
 		seedSQL  string
 		countSQL string
 	}{
+		{
+			name:     "user_feedback",
+			seedSQL:  `INSERT INTO user_feedback(user_id,category,content) VALUES($2,'bug','feedback-' || $1::text)`,
+			countSQL: `SELECT COUNT(*) FROM user_feedback`,
+		},
+		{
+			name: "user_feedback_attachments",
+			seedSQL: `WITH f AS (INSERT INTO user_feedback(user_id,category,content) VALUES($2,'bug','feedback-' || $1::text) RETURNING id)
+			INSERT INTO user_feedback_attachments(feedback_id,user_id,storage_key,content_type,size_bytes) SELECT id,$2,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png','image/png',10 FROM f`,
+			countSQL: `SELECT COUNT(*) FROM user_feedback_attachments`,
+		},
 		{
 			name:     "reading_progress",
 			seedSQL:  `INSERT INTO reading_progress (article_id, scroll_position, user_id) VALUES ($1, 0.5, $2)`,
