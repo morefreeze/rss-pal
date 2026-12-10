@@ -218,3 +218,63 @@ func TestCallJSONStopsOnCompletionErrorAndContextCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyArticleContentFilterHTTP400TitleFallback(t *testing.T) {
+	t.Run("fallback_to_title_succeeds", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			var req struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			userMsg := ""
+			if len(req.Messages) > 1 {
+				userMsg = req.Messages[1].Content
+			}
+			if strings.Contains(userMsg, "sensitive-body-token") {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"contentFilter":[{"level":1,"role":"user"}],"error":{"code":"1301","message":"System detected potentially unsafe or sensitive content"}}`)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"网络安全\",\"tags\":[\"Cloudflare\"],\"category\":\"blog\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		cls, err := s.ClassifyArticle(context.Background(), "Cloudflare blog post", "article with sensitive-body-token", []string{"网络安全"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle fallback failed: %v", err)
+		}
+		if cls.Category != "blog" || cls.Topic != "网络安全" {
+			t.Fatalf("unexpected classification: %+v", cls)
+		}
+		if calls != 2 {
+			t.Fatalf("calls=%d, want 2 (1 filtered full body + 1 title-only)", calls)
+		}
+	})
+
+	t.Run("both_filtered_returns_content_filtered_without_extra_retries", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"contentFilter":[{"level":1,"role":"user"}],"error":{"code":"1301","message":"secret-upstream-text"}}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		_, err := s.ClassifyArticle(context.Background(), "Filtered title", "Filtered body", []string{"科技"})
+		if !IsContentFiltered(err) {
+			t.Fatalf("expected IsContentFiltered, got: %v", err)
+		}
+		if strings.Contains(err.Error(), "secret-upstream-text") {
+			t.Fatalf("upstream body leaked into error: %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls=%d, want 2 (1 full body + 1 title-only, no transport retries)", calls)
+		}
+	})
+}

@@ -48,6 +48,7 @@ func (r *ArticleRepository) ClaimSummary(ctx context.Context, id int, manual boo
  ON CONFLICT(article_id) DO UPDATE SET state='running',lease_token=EXCLUDED.lease_token,
  lease_expires_at=EXCLUDED.lease_expires_at,attempts=CASE WHEN $3 THEN 1 ELSE article_summary_jobs.attempts+1 END,last_error='',retry_at=NULL,updated_at=clock_timestamp()
  WHERE (article_summary_jobs.state!='running' OR article_summary_jobs.lease_expires_at<=clock_timestamp())
+ AND ($3 OR article_summary_jobs.state!='skipped')
  AND ($3 OR article_summary_jobs.retry_at IS NULL OR article_summary_jobs.retry_at<=clock_timestamp())
  AND ($3 OR article_summary_jobs.attempts < $4)
  RETURNING lease_token`, id, token, manual, MaxAutomaticAIAttempts).Scan(&claimed)
@@ -156,6 +157,17 @@ func (r *ArticleRepository) FailSummary(id int, token string, cause error) error
 	if r.summaryDB == nil {
 		return errors.New("summary job store unavailable")
 	}
+	if isContentFilteredError(cause) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
+ SET state='skipped',last_error='当前 AI 服务商内容审核拦截，暂无法生成总结',lease_expires_at=NULL,retry_at=NULL,attempts=0,updated_at=clock_timestamp()
+ WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token)
+		if err != nil {
+			return fmt.Errorf("record skipped summary: %w", err)
+		}
+		return nil
+	}
 	// Provider errors can include credential-bearing URLs or internal addresses.
 	// Store only safe reader-facing reasons; callers retain the original error.
 	message := "总结生成失败，请重试"
@@ -193,7 +205,7 @@ func (r *ArticleRepository) ResetSummaryRetries(ctx context.Context, id int) (in
 	}
 	result, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
  SET state='failed',attempts=0,lease_expires_at=NULL,retry_at=clock_timestamp(),last_error='',updated_at=clock_timestamp()
- WHERE article_id=$1 AND state IN ('failed','running') AND (state='failed' OR lease_expires_at<=clock_timestamp())`, id)
+ WHERE article_id=$1 AND state IN ('failed','running','skipped') AND (state IN ('failed','skipped') OR lease_expires_at<=clock_timestamp())`, id)
 	if err != nil {
 		return 0, err
 	}

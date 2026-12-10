@@ -320,3 +320,70 @@ func TestAIRetryExponentialBackoffAndTerminalBulkReset(t *testing.T) {
 		t.Fatalf("in-flight article disturbed attempts=%d err=%v", attempts, err)
 	}
 }
+
+type fakeContentFilteredErr struct{}
+
+func (fakeContentFilteredErr) Error() string         { return "content_filter" }
+func (fakeContentFilteredErr) ContentFiltered() bool { return true }
+
+func TestContentFilteredArticlesAreSkippedWithoutTerminalExhaustion(t *testing.T) {
+	repo, db, _, id := seedLinkSetParent(t)
+	if _, err := db.Exec(`UPDATE articles SET content=repeat('body ',30) WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Summary content filter -> skipped, excluded from auto backfill & terminal alerts, manual claim still allowed.
+	stoken, err := repo.ClaimSummary(context.Background(), id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FailSummary(id, stoken, fakeContentFilteredErr{}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := repo.GetSummaryJob(context.Background(), id)
+	if err != nil || job == nil || job.State != "skipped" || job.RetryAt != nil || job.LastError == "" {
+		t.Fatalf("skipped summary job=%+v err=%v", job, err)
+	}
+	if rows, err := repo.GetArticlesWithoutSummary(10); err != nil || len(rows) != 0 {
+		t.Fatalf("skipped summary reselected by backfill: %+v %v", rows, err)
+	}
+	if _, err := repo.ClaimSummary(context.Background(), id, false); !errors.Is(err, ErrSummaryInProgress) {
+		t.Fatalf("skipped summary auto-claimed: %v", err)
+	}
+	if n, err := repo.ResetTerminalSummaryRetries(context.Background()); err != nil || n != 0 {
+		t.Fatalf("bulk terminal reset touched skipped summary: n=%d err=%v", n, err)
+	}
+	if _, err := repo.ClaimSummary(context.Background(), id, true); err != nil {
+		t.Fatalf("manual summary retry on skipped article failed: %v", err)
+	}
+
+	// Classification content filter -> classification_skipped=TRUE, attempts=0, excluded from auto scan & terminal alerts.
+	ctoken, err := repo.ClaimClassification(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FailClassification(id, ctoken, fakeContentFilteredErr{}); err != nil {
+		t.Fatal(err)
+	}
+	var skipped bool
+	var attempts int
+	if err := db.QueryRow(`SELECT classification_skipped, classification_attempts FROM articles WHERE id=$1`, id).Scan(&skipped, &attempts); err != nil || !skipped || attempts != 0 {
+		t.Fatalf("classification skipped=%v attempts=%d err=%v", skipped, attempts, err)
+	}
+	if rows, err := repo.FindArticlesNeedingClassification(10); err != nil || len(rows) != 0 {
+		t.Fatalf("skipped classification reselected: %+v %v", rows, err)
+	}
+	if _, err := repo.ClaimClassification(context.Background(), id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("skipped classification auto-claimed: %v", err)
+	}
+	if n, err := repo.ResetTerminalClassificationRetries(context.Background()); err != nil || n != 0 {
+		t.Fatalf("bulk terminal reset touched skipped classification: n=%d err=%v", n, err)
+	}
+	// Single-article explicit reset clears classification_skipped so operator can retry later.
+	if n, err := repo.ResetClassificationRetriesCount(context.Background(), id); err != nil || n != 1 {
+		t.Fatalf("single reset on skipped classification: n=%d err=%v", n, err)
+	}
+	if _, err := repo.ClaimClassification(context.Background(), id); err != nil {
+		t.Fatalf("claim after explicit un-skip failed: %v", err)
+	}
+}

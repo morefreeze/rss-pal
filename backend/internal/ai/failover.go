@@ -152,14 +152,41 @@ func networkFailure(err error) bool {
 
 // Sanitizing at the common transport boundary also protects nonstream callers.
 // Do not return upstream error bodies: they can echo any key, including a key
-// other than the one used on this attempt, in arbitrary encodings.
-func safeResponse(resp *http.Response) {
+// other than the one used on this attempt, in arbitrary encodings. Inspect a
+// bounded JSON prefix strictly to detect provider content-filter rejections
+// without retaining or surfacing any raw bytes.
+func safeResponse(resp *http.Response) bool {
 	if resp.StatusCode == http.StatusOK {
-		return
+		return false
+	}
+	filtered := false
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusUnavailableForLegalReasons {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		filtered = isContentFilterErrorBody(raw)
 	}
 	resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewBufferString(fmt.Sprintf("AI provider HTTP %d", resp.StatusCode)))
 	resp.ContentLength = -1
+	return filtered
+}
+
+func isContentFilterErrorBody(raw []byte) bool {
+	var body struct {
+		ContentFilter []json.RawMessage `json:"contentFilter"`
+		Error         struct {
+			Code string `json:"code"`
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return false
+	}
+	if len(body.ContentFilter) > 0 {
+		return true
+	}
+	code := strings.ToLower(strings.TrimSpace(body.Error.Code))
+	errType := strings.ToLower(strings.TrimSpace(body.Error.Type))
+	return code == "1301" || code == "content_filter" || errType == "content_filter"
 }
 
 func safeRequestError(err error) error {
@@ -182,7 +209,9 @@ func (s *Summarizer) doAdmitted(req *http.Request) (*http.Response, error) {
 		if err != nil {
 			return nil, safeRequestError(err)
 		}
-		safeResponse(resp)
+		if safeResponse(resp) {
+			return nil, &completionError{reason: "content_filter"}
+		}
 		resp.Body = &providerBody{ReadCloser: resp.Body, finish: func(error) {}}
 		return resp, nil
 	}
@@ -284,7 +313,12 @@ func (s *Summarizer) tryProvider(req *http.Request, r *resilience) (*http.Respon
 		}
 		if resp.StatusCode != http.StatusOK {
 			p.finish(k, epoch, r.now(), r.config, false, false, false)
-			safeResponse(resp)
+			if safeResponse(resp) {
+				// Content moderation is content-specific, not an API key/provider
+				// outage: do not trip the primary breaker, but allow a distinct
+				// fallback provider (if configured) to process the request.
+				return nil, &completionError{reason: "content_filter"}, true
+			}
 			return resp, nil, false
 		}
 		resp.Body = &providerBody{ReadCloser: resp.Body, finish: func(readErr error) {

@@ -448,6 +448,44 @@ func TestFallbackRotatesItsOwnKeys(t *testing.T) {
 	}
 }
 
+func TestContentFilterHTTP400FailsOverWithoutTrippingPrimaryBreaker(t *testing.T) {
+	var primaryCalls, backupCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := primaryCalls.Add(1)
+		if n == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"contentFilter":[{"level":1,"role":"user"}],"error":{"code":"1301","message":"sensitive"}}`)
+			return
+		}
+		fmt.Fprint(w, failoverResponse)
+	}))
+	defer primary.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupCalls.Add(1)
+		fmt.Fprint(w, failoverResponse)
+	}))
+	defer backup.Close()
+
+	s := NewSummarizer("primary-a,primary-b", primary.URL)
+	if err := s.ConfigureFailover(config.FailoverConfig{Provider: "openai", BaseURL: backup.URL, APIKey: "backup-key", Model: "backup", FailureThreshold: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attempt(s); err != nil {
+		t.Fatalf("expected fallback to succeed on primary content filter: %v", err)
+	}
+	// Primary should not rotate to second key on content filter, and backup should handle it.
+	if primaryCalls.Load() != 1 || backupCalls.Load() != 1 {
+		t.Fatalf("primary=%d backup=%d want 1, 1", primaryCalls.Load(), backupCalls.Load())
+	}
+	// Next benign request must still hit primary (breaker was not tripped).
+	if _, err := attempt(s); err != nil {
+		t.Fatalf("subsequent primary call failed: %v", err)
+	}
+	if primaryCalls.Load() != 2 {
+		t.Fatalf("primaryCalls=%d want 2 (breaker must stay closed)", primaryCalls.Load())
+	}
+}
+
 func TestAllNetworkFailuresOpenCircuit(t *testing.T) {
 	for _, protocol := range []string{"openai", "anthropic"} {
 		t.Run(protocol, func(t *testing.T) {

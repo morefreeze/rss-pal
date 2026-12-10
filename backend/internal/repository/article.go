@@ -957,7 +957,7 @@ func (r *ArticleRepository) GetArticlesWithoutSummary(limit int) ([]model.Articl
  WHERE EXISTS (SELECT 1 FROM feeds f WHERE f.id=articles.feed_id AND f.status='active' AND f.is_active)
  AND (summary_brief IS NULL OR summary_brief = '')
 		AND LENGTH(content) > 100
- AND NOT EXISTS (SELECT 1 FROM article_summary_jobs j WHERE j.article_id=articles.id AND (j.attempts >= $2 OR (j.state='running' AND j.lease_expires_at>clock_timestamp()) OR (j.state='failed' AND j.retry_at>clock_timestamp())))
+ AND NOT EXISTS (SELECT 1 FROM article_summary_jobs j WHERE j.article_id=articles.id AND (j.state='skipped' OR j.attempts >= $2 OR (j.state='running' AND j.lease_expires_at>clock_timestamp()) OR (j.state='failed' AND j.retry_at>clock_timestamp())))
 		AND NOT (
 		    media_type IS NOT NULL
 		    AND (media_type LIKE 'video/%' OR media_type LIKE 'audio/%')
@@ -1576,7 +1576,7 @@ func (r *ArticleRepository) FindArticlesNeedingClassification(limit int) ([]mode
  FROM articles a JOIN feeds f ON f.id=a.feed_id
  LEFT JOIN owner_activity activity ON activity.owner_id IS NOT DISTINCT FROM f.owner_id
  WHERE a.category IS NULL
-		  AND a.content IS NOT NULL AND a.content <> '' AND a.classification_attempts < $2 AND (a.classification_attempted_at IS NULL OR a.classification_attempted_at < statement_timestamp()-` + classificationRetryCooldownExpr("a.classification_attempts") + `)
+		  AND a.content IS NOT NULL AND a.content <> '' AND NOT a.classification_skipped AND a.classification_attempts < $2 AND (a.classification_attempted_at IS NULL OR a.classification_attempted_at < statement_timestamp()-` + classificationRetryCooldownExpr("a.classification_attempts") + `)
  ), picked AS (
  SELECT article_id, owner_turn, last_served FROM eligible
  ORDER BY owner_turn, last_served NULLS FIRST, rank_fetched DESC, article_id DESC LIMIT $1

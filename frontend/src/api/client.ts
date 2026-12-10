@@ -473,7 +473,7 @@ export interface FeedPreview {
 }
 
 export interface SummaryJob {
-  state: 'running' | 'failed' | 'done'
+  state: 'running' | 'failed' | 'done' | 'skipped'
   last_error?: string
   retry_at?: string
   lease_expires_at?: string
