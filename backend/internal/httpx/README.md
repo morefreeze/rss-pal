@@ -1,0 +1,28 @@
+# httpx
+
+## Overview
+Provides SSRF-guarded URL validation and outbound HTTP/HTTPS clients shared across feed/HTML fetching, image proxying, and media capture. Enforces scheme, port, public-IP, redirect, and IP-pinning guards across direct, HTTP/HTTPS proxy, and SOCKS5/SOCKS5h proxy requests, resolves synthetic proxy DNS addresses (`198.18.0.0/15`) via Cloudflare DNS-over-HTTPS (DoH), and provides buffered GET clients that race or hedge across up to 4 checked candidate IPs under global concurrency limits and an inactivity-driven primary/secondary image lane scheduler.
+
+## Interface
+- Constants & sentinels: `UserAgent` `[client.go:UserAgent]`, `ErrResponseTooLarge` `[client.go:ErrResponseTooLarge]`.
+- Types: `FetchResult` (`StatusCode`, `Header`, `Body`, `FinalURL`) `[client.go:FetchResult]`.
+- URL validation & bounded fetch: `ValidateURL(raw string)` `[client.go:ValidateURL]`, `FetchBounded(ctx, client, rawURL, headers, limit)` `[client.go:FetchBounded]`.
+- Client constructors: `NewClient(timeout)` `[client.go:NewClient]`, `NewDirectClient(timeout)` `[client.go:NewDirectClient]`, `NewBufferedGETClient(timeout)` `[address_fallback.go:NewBufferedGETClient]`, `NewDirectBufferedGETClient(timeout)` `[address_fallback.go:NewDirectBufferedGETClient]`, `NewBufferedImageGETClient(timeout)` `[address_fallback.go:NewBufferedImageGETClient]`, `NewDirectBufferedImageGETClient(timeout)` `[address_fallback.go:NewDirectBufferedImageGETClient]`.
+
+## Invariants
+- `validateURL` permits only `http`/`https` schemes with a non-empty host and no embedded userinfo, rejects 24 blocked ports via `validatePort`, and rejects loopback/private/link-local/multicast/unspecified CIDRs (`isBlockedIP`) plus synthetic DNS range `198.18.0.0/15` (`isSyntheticDNSIP`) `[client.go:validateURL]`, `[client.go:validatePort]`, `[client.go:blockedPorts]`, `[client.go:isBlockedIP]`, `[proxy_resolver.go:isSyntheticDNSIP]`.
+- Every resolved DNS answer is validated before dialing (empty answers or any blocked IP fail the request); direct dials re-validate via `safeDialContext`, while proxied requests pin the target host to a checked `<IP>:<port>` while preserving `Host` and TLS SNI `[client.go:safeDialContext]`, `[client.go:pinRequest]`, `[client.go:safeRoundTripper.RoundTrip]`.
+- `proxyFallbackResolver` delegates to Cloudflare DoH (`type=A`) when system DNS returns a `198.18.0.0/15` IP; `dohResolver` caps response decode at 64 KiB, rejects any blocked/synthetic A record, and caches entries for 5 minutes with a 256-entry cap `[proxy_resolver.go:proxyFallbackResolver.LookupIPAddr]`, `[proxy_resolver.go:dohResolver.LookupIPAddr]`, `[proxy_resolver.go:maxDoHCacheEntries]`.
+- Redirects are capped at 10 hops and re-validated on every hop; `FetchBounded` rejects `client == nil`, `limit <= 0`, or `limit == math.MaxInt64`, returns `ErrResponseTooLarge` when response bytes exceed `limit`, and returns a non-nil error alongside `*FetchResult` on non-2xx responses `[client.go:newClientWithProxyAndTLS]`, `[client.go:FetchBounded]`.
+- `bufferedGETTransport` bypasses candidate racing for non-GET requests, requests with bodies, or requests carrying `Authorization`/`Cookie`; deduplicates and caps candidates at 4 IPs; enforces body limits of 8 MiB (general) and 10 MiB (images); and retries only transient pre-body failures (`io.EOF`, `io.ErrUnexpectedEOF`, `syscall.ECONNRESET`) `[address_fallback.go:bufferedGETTransport.RoundTrip]`, `[address_fallback.go:maxGETAddressCandidates]`, `[address_fallback.go:bufferedGETBodyLimit]`, `[address_fallback.go:bufferedImageBodyLimit]`, `[address_fallback.go:transientPreBodyFailure]`.
+- Concurrency uses separate 4-slot global pools (`bufferedGETSlots`, `bufferedImageSlots`) and image lanes (3 primary + 1 secondary); lanes are always acquired before global image permits, primary attempts are never idle-cancelled, secondary hedging triggers after `2s` idle (progress refreshed per `1 KiB` read/write), and each peer is capped at 2 total attempts `[address_fallback.go:bufferedGETSlots]`, `[address_fallback.go:bufferedImageSlots]`, `[image_scheduler.go:imageCandidateLanes]`, `[image_scheduler.go:imageHedgeIdle]`, `[image_scheduler.go:imageProgressWatermark]`, `[image_scheduler.go:bufferedGETTransport.roundTripImages]`.
+
+## Side Effects
+- Performs system DNS lookups via `net.DefaultResolver` and outbound HTTPS DoH queries to `https://cloudflare-dns.com/dns-query` when synthetic IPs are encountered `[client.go:ValidateURL]`, `[proxy_resolver.go:defaultDoHEndpoint]`, `[proxy_resolver.go:dohResolver.LookupIPAddr]`.
+- Opens outbound TCP/TLS/HTTP/SOCKS5/HTTP-CONNECT connections and closes per-attempt dialed/idle sockets on completion `[client.go:safeDialContext]`, `[client.go:roundTripViaHTTPProxy]`, `[client.go:roundTripViaSOCKSProxy]`, `[address_fallback.go:candidateDialer.close]`.
+- Reads proxy environment variables (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) via `http.ProxyFromEnvironment` in non-direct clients `[client.go:NewClient]`.
+- Spawns per-request goroutines for HTTP proxy context cancellation, candidate racing (up to 4), and image hedging timers, all joined before returning `[client.go:roundTripViaHTTPProxy]`, `[address_fallback.go:bufferedGETTransport.roundTripCandidates]`, `[image_scheduler.go:bufferedGETTransport.roundTripImages]`.
+- Mutates process-global channel semaphores (`bufferedGETSlots`, `bufferedImageSlots`, `bufferedImageLanes`) and mutex-guarded in-memory DoH cache (`dohResolver.cache`) `[address_fallback.go:bufferedGETSlots]`, `[image_scheduler.go:bufferedImageLanes]`, `[proxy_resolver.go:dohResolver.LookupIPAddr]`.
+
+## Verification
+- Run: `cd backend && go test ./internal/httpx`

@@ -1,0 +1,36 @@
+# Growth Dashboard Static Frontend
+
+## Overview
+Vanilla HTML/JS frontend assets for the RSS Pal Growth Console. Provides the main operational dashboard (`index.html` + `app.js`) for growth KPIs, conversion funnels, SVG trend charts, channel/XHS compliance monitoring, patrol cooldowns, ops logs, and scheduled publish queue management, plus a standalone draft inspection and review page (`review.html` + `review.js`).
+
+## Interface
+- Static page entrypoints:
+  - `[index.html:script]` loads `/styles.css` and `/app.js`; `[review.html:script]` loads `/styles.css` and `/review.js`. Both scripts execute in strict IIFEs and export no globals.
+- Route and SSR bootstrap hooks:
+  - `[review.js:getItemId]` resolves draft ID from `/review/:id` pathname (`decodeURIComponent`) or `?id=` query parameter.
+  - `[review.js:window.__REVIEW_BOOTSTRAP__]` consumes optional server-injected `{ item, error }` before falling back to `GET /api/queue/:id`.
+  - `[app.js:renderPublishQueue]` links queue cards to `/review/<encoded-id>` (`target="_blank" rel="noopener"`).
+- Backend HTTP API calls:
+  - `GET /api/dashboard` and `POST /api/refresh` (`[app.js:loadDashboard]`).
+  - `POST /api/queue` and `PATCH /api/queue/:id` with `{ platform, scheduled_at, title, body, topics, strategy_note, reopen: true }` (`[app.js:queue-form]`, `[review.js:bindActions]`).
+  - `POST /api/queue/:id/review` with `{ decision, note }` (`[app.js:submitQueueReview]`, `[review.js:doReview]`).
+  - `DELETE /api/queue/:id` (`[app.js:submitQueueDelete]`, `[review.js:bindActions]`).
+  - `GET /api/queue/:id` (`[review.js:loadItem]`).
+- Key DOM mount points and controls:
+  - Dashboard (`[index.html:topbar]`, `[index.html:shell]`, `[index.html:queue-panel]`, `[index.html:queue-modal]`, `[index.html:lightbox-modal]`): `#window-switch`, `#refresh-btn`, `#alert-banner`, `#goal-progress-fill`, `#queue-filter`, `#queue-new-btn`, `#queue-list` (`[data-qact]`, `[data-qid]`, `[data-lightbox-src]`), `#chart-switch`, `#chart-stage`, `#cooldown-grid`, `#channel-summary-grid`, `#xhs-notes-body`, `#platform-filter`, `#actions-body`, `#recent-users-body`, `#queue-modal`, `#queue-form`, `#lightbox-modal`.
+  - Review page (`[review.html:review-shell]`, `[review.html:lightbox-modal]`): `#review-breadcrumb`, `#review-reload-btn`, `#review-alert`, `#review-root` (mounts `#inline-edit-form`, `#review-note-input`, `#act-approve`, `#act-reject`, `#act-pending`, `#act-edit`, `#act-delete`), `#lightbox-modal`.
+
+## Invariants
+- HTML escaping and path encoding: `[app.js:esc]` and `[review.js:esc]` escape `&`, `<`, `>`, `"`, `'` for dynamic HTML interpolation, while alerts and captions use `textContent`; all queue IDs in API/review paths use `encodeURIComponent` (`[app.js:submitQueueReview]`, `[review.js:loadItem]`). External/image URLs are HTML-escaped without a URL-scheme allowlist (`[app.js:renderChannels]`, `[review.js:render]`).
+- Filter and aggregation rules: default state is `windowKey="7d"`, `chartTab="traffic"`, `platformFilter="all"`, `queueFilter="upcoming"` (`[app.js:state]`); `"upcoming"` excludes `"published"` and `"awaiting_qr"`, `"approved"` matches `"approved" | "ai_approved"`, `"rejected"` matches `"rejected" | "ai_rejected"`, and `"published"` matches `"published" | "awaiting_qr"` (`[app.js:renderPublishQueue]`); XHS metric totals aggregate only `!n.deprecated` notes (`[app.js:renderChannels]`).
+- Finality and confirmation rules: statuses `"published"` and `"ai_reviewing"` suppress edit/review/delete controls (`[app.js:renderPublishQueue]`, `[review.js:render]`); dashboard reject requires `window.prompt` (aborting on `null`) and delete requires `window.confirm` (`[app.js:queue-list]`, `[review.js:bindActions]`).
+- Form normalization and error checks: create/edit forms normalize `scheduled_at` via `.replace("T", " ")`, trim text inputs, and always send `reopen: true` (`[app.js:queue-form]`, `[review.js:bindActions]`); queue API callers verify both `resp.ok` and `data.ok` (`[app.js:submitQueueReview]`, `[review.js:doReview]`).
+- Local-only countdown tick: a 15-second `setInterval` updates cooldown and publish-queue countdowns locally using `elapsedSinceLoadSec()` without background network polling (`[app.js:950-955]`, `[app.js:elapsedSinceLoadSec]`).
+
+## Side Effects
+- Executes `fetch` requests against `/api/dashboard`, `/api/refresh`, `/api/queue`, `/api/queue/:id`, and `/api/queue/:id/review` (`[app.js:loadDashboard]`, `[app.js:queue-form]`, `[app.js:submitQueueReview]`, `[app.js:submitQueueDelete]`, `[review.js:loadItem]`, `[review.js:doReview]`, `[review.js:bindActions]`).
+- Rewrites dashboard/review DOM (`innerHTML`, `textContent`, `document.title`, modal/lightbox visibility, and `aria-selected`) (`[app.js:renderAll]`, `[review.js:render]`).
+- Invokes browser dialogs (`window.prompt`, `window.confirm`, `window.alert`), schedules an uncancelled 15s `setInterval` on the dashboard (`[app.js:950-955]`), and redirects `window.location.href = "/"` 600ms after draft deletion (`[review.js:bindActions]`).
+
+## Verification
+- Run: `cd growth-dashboard && python3 -m unittest discover -s tests -v`
