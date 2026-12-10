@@ -154,7 +154,9 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
 
         def _cors_origin(self) -> str | None:
             origin = (self.headers.get("Origin") or "").strip()
-            if origin in ("https://share.orca.dev", "http://127.0.0.1:9987", "http://localhost:9987"):
+            # Note: links opened with target="_blank" from share.orca.dev's sandboxed iframe
+            # inherit an opaque sandbox origin ("null") even when navigating to 127.0.0.1:9987.
+            if origin in ("null", "https://share.orca.dev", "http://127.0.0.1:9987", "http://localhost:9987"):
                 return origin
             return None
 

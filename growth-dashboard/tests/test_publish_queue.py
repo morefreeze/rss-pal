@@ -162,19 +162,23 @@ class PublishQueueHTTPTest(unittest.TestCase):
             self.assertIn(item_id, review_html)
             self.assertNotIn("fonts.googleapis.com", review_html)
 
-        # CORS preflight for Orca Artifact origin
-        opt_req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/api/queue/{item_id}/review",
-            method="OPTIONS",
-            headers={
-                "Origin": "https://share.orca.dev",
-                "Access-Control-Request-Private-Network": "true",
-            },
-        )
-        with urllib.request.urlopen(opt_req) as resp:
-            self.assertEqual(resp.status, 204)
-            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "https://share.orca.dev")
-            self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
+        # CORS preflight for Orca Artifact origin and inherited sandbox ("null") tab origin
+        for origin in ("https://share.orca.dev", "null"):
+            opt_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/queue/{item_id}",
+                method="OPTIONS",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "PATCH",
+                    "Access-Control-Request-Headers": "content-type",
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            )
+            with urllib.request.urlopen(opt_req) as resp:
+                self.assertEqual(resp.status, 204)
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+                self.assertIn("PATCH", resp.headers.get("Access-Control-Allow-Methods") or "")
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
 
         # Asset serving works for valid png
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/queue-assets/demo/card.png") as resp:
