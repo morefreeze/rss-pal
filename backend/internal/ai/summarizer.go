@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/bytedance/rss-pal/internal/aiusage"
+	"github.com/bytedance/rss-pal/internal/config"
 	"github.com/bytedance/rss-pal/internal/model"
 	"github.com/bytedance/rss-pal/internal/taskbudget"
 	"io"
@@ -21,6 +22,7 @@ import (
 const DefaultModel = "glm-5.3"
 
 type Summarizer struct {
+	resilience              *resilience
 	lastSummaryRequest      *model.SummaryGenerationStage
 	generation              *model.SummaryGeneration
 	defaultSummaryReasoning bool
@@ -47,9 +49,10 @@ func NewSummarizerWithModel(apiKey, baseURL, model string) *Summarizer {
 		model = DefaultModel
 	}
 	return &Summarizer{
+		resilience:    newResilience(),
 		admission:     currentAdmission(),
 		usageRecorder: currentUsageRecorder(),
-		apiKey:        apiKey,
+		apiKey:        strings.Join(config.SplitAPIKeys(apiKey), ","),
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		model:         model,
 		httpClient:    &http.Client{Timeout: 3 * time.Minute},
@@ -172,7 +175,7 @@ func (s *Summarizer) call(ctx context.Context, prompt string, maxTokens int) (st
 			s.recordSummaryRequest(body)
 			return result, nil
 		}
-		if taskbudget.IsDenied(err) || isCompletionError(err) {
+		if taskbudget.IsDenied(err) || isCompletionError(err) || isAvailabilityError(err) {
 			return "", err
 		}
 		lastErr = err
@@ -782,11 +785,16 @@ func (s *Summarizer) GenerateUserInterestJSON(ctx context.Context, prompt string
 // callJSON is like call but asks the API to return a JSON object. Server-side
 // schema enforcement varies by provider; the parser must still validate.
 func (s *Summarizer) callJSON(ctx context.Context, prompt string, maxTokens int) (string, error) {
+	return s.callJSONWithSystem(ctx, systemGuardrail, prompt, maxTokens)
+}
+
+func (s *Summarizer) callJSONWithSystem(ctx context.Context, systemPrompt, prompt string, maxTokens int) (string, error) {
 	req := chatRequest{
-		Model:     s.model,
-		MaxTokens: maxTokens,
+		ReasoningEffort: s.summaryReasoningEffort(s.model),
+		Model:           s.model,
+		MaxTokens:       maxTokens,
 		Messages: []chatMessage{
-			{Role: "system", Content: systemGuardrail},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: prompt},
 		},
 		ResponseFormat: &responseFormat{Type: "json_object"},
@@ -808,7 +816,7 @@ func (s *Summarizer) callJSON(ctx context.Context, prompt string, maxTokens int)
 		if err == nil {
 			return result, nil
 		}
-		if taskbudget.IsDenied(err) {
+		if taskbudget.IsDenied(err) || isCompletionError(err) || isAvailabilityError(err) || ctx.Err() != nil {
 			return "", err
 		}
 		lastErr = err

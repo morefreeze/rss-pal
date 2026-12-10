@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { getAdminMonitoring, type MonitoringResponse } from '../api/monitoring'
+import { getAdminMonitoring, resetAdminMonitoringAIRetries, type MonitoringResponse } from '../api/monitoring'
 import FunnelPanel from '../components/FunnelPanel'
 import './AdminMonitoringPage.css'
 
@@ -129,8 +129,31 @@ export default function AdminMonitoringPage({ user }: { user?: { is_admin: boole
   const [loading, setLoading] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const [beforeID, setBeforeID] = useState<number | undefined>()
+  const [retryingTask, setRetryingTask] = useState<string | null>(null)
+  const [retryFeedback, setRetryFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const generation = useRef(0)
   const isAdmin = !!user?.is_admin
+
+  const handleResetAIRetries = async (task: string) => {
+    if (task !== 'classification' && task !== 'summary') return
+    setRetryingTask(task)
+    setRetryFeedback(null)
+    try {
+      const res = await resetAdminMonitoringAIRetries(task)
+      const labelText = task === 'summary' ? '摘要' : '分类'
+      setRetryFeedback({
+        kind: 'ok',
+        text: res.reset_count > 0
+          ? `已重置 ${res.reset_count} 条${labelText}耗尽任务，worker 将自动重新处理`
+          : `当前没有需要重置的${labelText}耗尽任务`,
+      })
+      setRefresh(v => v + 1)
+    } catch {
+      setRetryFeedback({ kind: 'error', text: '重置重试失败，请稍后重试' })
+    } finally {
+      setRetryingTask(null)
+    }
+  }
 
   useEffect(() => {
     if (!isAdmin) { setData(null); return }
@@ -220,8 +243,9 @@ export default function AdminMonitoringPage({ user }: { user?: { is_admin: boole
         <p>数据目录 {data.stability.disk_path} 可用空间：{data.stability.disk_free_ratio == null ? '不可用' : percent(data.stability.disk_free_ratio)}</p>
         <p>Go 堆内存 {number(Math.round(data.stability.heap_alloc_bytes / 1048576))} MiB · Go runtime 保留 {number(Math.round(data.stability.runtime_sys_bytes / 1048576))} MiB · 容器内存 {data.stability.cgroup_bytes != null && data.stability.cgroup_limit_bytes ? percent(data.stability.cgroup_bytes / data.stability.cgroup_limit_bytes) : '不可用／未设上限'}</p>
         <Table headers={['连接池', 'Open / InUse / Idle', '上限', '累计等待次数', '累计等待秒数']}>{Object.entries(data.stability.pools).map(([name, pool]) => <tr key={name}><td>{name}</td><td>{pool.open} / {pool.in_use} / {pool.idle}</td><td>{pool.max_open || '无限制'}</td><td>{number(pool.wait_count)}</td><td>{pool.wait_duration_seconds.toFixed(2)}</td></tr>)}</Table>
-        <p className="text-muted text-sm">AI：最近一小时任务最新状态失败率（非逐次调用失败率）；分类排除最近 5 分钟执行中的任务。重试耗尽为所有时段的当前积压，重试成功后不再计入。</p>
-        {data.stability.ai_status !== 'available' ? <p>AI 状态采集不可用</p> : <Table headers={['任务', '近期完成／失败', '失败率', '重试耗尽']}>{data.stability.ai?.map(ai => <tr key={ai.task}><td>{ai.task === 'summary' ? '摘要' : '分类'}</td><td>{ai.completed} / {ai.failed}</td><td>{ai.completed ? percent(ai.failure_ratio) : '无样本'}</td><td>{ai.terminal_failed}</td></tr>)}</Table>}
+        <p className="text-muted text-sm">AI：最近一小时任务最新状态失败率（非逐次调用失败率）；分类排除最近 5 分钟执行中的任务，自动重试退避为 5 分钟／30 分钟。重试耗尽为所有时段的当前积压，重试成功后不再计入。</p>
+        {retryFeedback && <p role={retryFeedback.kind === 'error' ? 'alert' : 'status'} className={retryFeedback.kind === 'error' ? 'monitor-error' : 'monitor-notice'}>{retryFeedback.text}</p>}
+        {data.stability.ai_status !== 'available' ? <p>AI 状态采集不可用</p> : <Table headers={['任务', '近期完成／失败', '失败率', '重试耗尽']}>{data.stability.ai?.map(ai => <tr key={ai.task}><td>{ai.task === 'summary' ? '摘要' : '分类'}</td><td>{ai.completed} / {ai.failed}</td><td>{ai.completed ? percent(ai.failure_ratio) : '无样本'}</td><td><span className="monitor-ai-terminal">{ai.terminal_failed}{ai.terminal_failed > 0 && (ai.task === 'classification' || ai.task === 'summary') && <button type="button" className="monitor-inline-btn" disabled={retryingTask === ai.task} onClick={() => void handleResetAIRetries(ai.task)}>{retryingTask === ai.task ? '重置中…' : '重置重试'}</button>}</span></td></tr>)}</Table>}
       </section>}
       <section className="card monitor-section"><h3>事件趋势</h3><p className="text-muted text-sm">注册相关请求结果、验证码拒绝／故障、限流事件；同一请求可能产生多类事件。</p>
         {data.time_series.length ? <EventTrend points={data.time_series} /> : <p>尚无数据</p>}

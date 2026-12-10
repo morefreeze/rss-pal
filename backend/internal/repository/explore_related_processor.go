@@ -40,6 +40,9 @@ func (p *ExploreRelatedTaskProcessor) Process(ctx context.Context, task ExploreQ
 	}
 	fetched, err := p.fetcher.Fetch(ctx, task.SeedURL, "", "")
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return p.fail(task, token, err)
 	}
 	candidates, err := (explore.RelatedSiteDiscoverer{}).Discover(task.SeedURL, fetched.Body)

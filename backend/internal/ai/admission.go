@@ -48,7 +48,7 @@ type admittedBody struct {
 }
 
 func (b *admittedBody) Close() error { defer b.release(); return b.ReadCloser.Close() }
-func (s *Summarizer) doAdmitted(req *http.Request) (*http.Response, error) {
+func (s *Summarizer) doAdmittedOnce(req *http.Request) (*http.Response, error) {
 	release := func() {}
 	if s.admission != nil {
 		var err error

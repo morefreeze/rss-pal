@@ -71,3 +71,93 @@ func TestSummaryStreamLogsFailureWithoutRoutedCredentials(t *testing.T) {
 		t.Fatalf("summary=%q state=%q", summary, state)
 	}
 }
+
+func TestSummaryStreamClientCancelDoesNotConsumeFailureBudget(t *testing.T) {
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	defer func() {
+		close(unblock)
+		provider.Close()
+	}()
+
+	_, db, id := summaryTestRouter(t, provider.URL, false)
+	repo := repository.NewArticleRepository(db)
+	token, err := repo.ClaimSummary(context.Background(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summarizer := ai.NewSummarizerWithModel("key", provider.URL, "test-model")
+	svc := service.NewSummarizerService(summarizer)
+	handler := &ArticleHandler{articleRepo: repo, templateRepo: repository.NewTemplateRepository(db)}
+
+	router := gin.New()
+	router.POST("/summary", func(c *gin.Context) {
+		if handler.streamSummary(c, id, &model.Article{ID: id, Title: "title", Content: "article body"}, svc, 0, token) {
+			t.Error("canceled summary reported success")
+		}
+	})
+
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/summary", nil).WithContext(reqCtx)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		router.ServeHTTP(w, req)
+	}()
+	<-started
+	cancel()
+	<-done
+
+	if !strings.Contains(logs.String(), fmt.Sprintf("summary stream canceled article=%d", id)) {
+		t.Fatalf("expected cancel log, got: %s", &logs)
+	}
+	var state string
+	var attempts int
+	if err := db.QueryRow(`SELECT state,attempts FROM article_summary_jobs WHERE article_id=$1`, id).Scan(&state, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || attempts != 0 {
+		t.Fatalf("client cancel consumed failure budget: state=%q attempts=%d", state, attempts)
+	}
+}
+
+func TestRLSTxMiddlewareClientDisconnectDoesNotLogCritical(t *testing.T) {
+	_, db, _ := summaryTestRouter(t, "http://127.0.0.1:1", false)
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	router := gin.New()
+	router.POST("/stream", func(c *gin.Context) {
+		c.Set("userID", 1)
+		c.Next()
+	}, RLSTxMiddleware(db), func(c *gin.Context) {
+		c.Writer.WriteHeader(http.StatusOK)
+		cancel()
+		// Run a query on the canceled tx so database/sql's context rollback completes deterministically.
+		_, _ = repository.NewArticleRepository(db).WithCtx(c).GetByID(1, 1)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/stream", nil).WithContext(reqCtx)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if strings.Contains(logs.String(), "CRITICAL: rls: tx.Commit failed") {
+		t.Fatalf("client disconnect logged CRITICAL: %s", &logs)
+	}
+}

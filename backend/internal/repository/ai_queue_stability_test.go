@@ -140,8 +140,25 @@ func TestClassificationRetryCapEmptyResultAndManualReset(t *testing.T) {
 		} else if err := repo.FailClassification(id, token, errors.New("provider failure")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`UPDATE articles SET classification_attempted_at=now()-interval '6 minutes' WHERE id=$1`, id); err != nil {
-			t.Fatal(err)
+		if attempt == 2 {
+			// After the 2nd attempt, backoff widens from 5m to 30m: 6 minutes
+			// must not yet make the article eligible for attempt 3.
+			if _, err := db.Exec(`UPDATE articles SET classification_attempted_at=now()-interval '6 minutes' WHERE id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := repo.FindArticlesNeedingClassification(10); err != nil || len(rows) != 0 {
+				t.Fatalf("attempt 2 reselected before 30m backoff: %+v %v", rows, err)
+			}
+			if _, err := repo.ClaimClassification(context.Background(), id); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("attempt 2 claimed before 30m backoff: %v", err)
+			}
+			if _, err := db.Exec(`UPDATE articles SET classification_attempted_at=now()-interval '31 minutes' WHERE id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := db.Exec(`UPDATE articles SET classification_attempted_at=now()-interval '6 minutes' WHERE id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	rows, err := repo.FindArticlesNeedingClassification(10)
@@ -230,5 +247,143 @@ func TestClassificationManualResetFencesOldResult(t *testing.T) {
 	}
 	if ok, err := repo.CompleteClassification(id, current, "new", nil, "tech"); err != nil || !ok {
 		t.Fatalf("current result rejected: %v %v", ok, err)
+	}
+}
+
+func TestAIRetryExponentialBackoffAndTerminalBulkReset(t *testing.T) {
+	repo, db, feed, id := seedLinkSetParent(t)
+	if _, err := db.Exec(`UPDATE articles SET content=repeat('body ',30) WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	// Summary backoff: 5m after attempt 1, 30m after attempt 2, NULL after attempt 3.
+	for attempt, wantDelay := range []time.Duration{5 * time.Minute, 30 * time.Minute} {
+		token, err := repo.ClaimSummary(context.Background(), id, false)
+		if err != nil {
+			t.Fatalf("summary attempt %d claim: %v", attempt+1, err)
+		}
+		before := time.Now()
+		if err := repo.FailSummary(id, token, errors.New("provider timeout")); err != nil {
+			t.Fatal(err)
+		}
+		job, err := repo.GetSummaryJob(context.Background(), id)
+		if err != nil || job == nil || job.RetryAt == nil {
+			t.Fatalf("summary attempt %d job=%+v err=%v", attempt+1, job, err)
+		}
+		delay := job.RetryAt.Sub(before)
+		if delay < wantDelay-30*time.Second || delay > wantDelay+30*time.Second {
+			t.Fatalf("summary attempt %d delay=%v want ~%v", attempt+1, delay, wantDelay)
+		}
+		if _, err := db.Exec(`UPDATE article_summary_jobs SET retry_at=now()-interval '1 second' WHERE article_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Exhaust summary attempt 3.
+	token, err := repo.ClaimSummary(context.Background(), id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FailSummary(id, token, errors.New("provider timeout")); err != nil {
+		t.Fatal(err)
+	}
+	// Create a second article whose summary job is actively running (must NOT be reset).
+	var activeID int
+	if err := db.QueryRow(`INSERT INTO articles(feed_id,title,url,content) VALUES($1,'active','https://backoff.example/active',repeat('body ',30)) RETURNING id`, feed).Scan(&activeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ClaimSummary(context.Background(), activeID, false); err != nil {
+		t.Fatal(err)
+	}
+	n, err := repo.ResetTerminalSummaryRetries(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("ResetTerminalSummaryRetries n=%d err=%v", n, err)
+	}
+	if _, err := repo.ClaimSummary(context.Background(), id, false); err != nil {
+		t.Fatalf("reclaim reset summary: %v", err)
+	}
+
+	// Exhaust classification on id (terminal) and keep activeID in-flight (<5m, not terminal).
+	if _, err := db.Exec(`UPDATE articles SET classification_attempts=3, classification_attempted_at=now()-interval '10 minutes' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE articles SET classification_attempts=3, classification_attempted_at=now()-interval '1 minute' WHERE id=$1`, activeID); err != nil {
+		t.Fatal(err)
+	}
+	n, err = repo.ResetTerminalClassificationRetries(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("ResetTerminalClassificationRetries n=%d err=%v", n, err)
+	}
+	var attempts int
+	if err := db.QueryRow(`SELECT classification_attempts FROM articles WHERE id=$1`, id).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("terminal article attempts=%d err=%v", attempts, err)
+	}
+	if err := db.QueryRow(`SELECT classification_attempts FROM articles WHERE id=$1`, activeID).Scan(&attempts); err != nil || attempts != 3 {
+		t.Fatalf("in-flight article disturbed attempts=%d err=%v", attempts, err)
+	}
+}
+
+type fakeContentFilteredErr struct{}
+
+func (fakeContentFilteredErr) Error() string         { return "content_filter" }
+func (fakeContentFilteredErr) ContentFiltered() bool { return true }
+
+func TestContentFilteredArticlesAreSkippedWithoutTerminalExhaustion(t *testing.T) {
+	repo, db, _, id := seedLinkSetParent(t)
+	if _, err := db.Exec(`UPDATE articles SET content=repeat('body ',30) WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Summary content filter -> skipped, excluded from auto backfill & terminal alerts, manual claim still allowed.
+	stoken, err := repo.ClaimSummary(context.Background(), id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FailSummary(id, stoken, fakeContentFilteredErr{}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := repo.GetSummaryJob(context.Background(), id)
+	if err != nil || job == nil || job.State != "skipped" || job.RetryAt != nil || job.LastError == "" {
+		t.Fatalf("skipped summary job=%+v err=%v", job, err)
+	}
+	if rows, err := repo.GetArticlesWithoutSummary(10); err != nil || len(rows) != 0 {
+		t.Fatalf("skipped summary reselected by backfill: %+v %v", rows, err)
+	}
+	if _, err := repo.ClaimSummary(context.Background(), id, false); !errors.Is(err, ErrSummaryInProgress) {
+		t.Fatalf("skipped summary auto-claimed: %v", err)
+	}
+	if n, err := repo.ResetTerminalSummaryRetries(context.Background()); err != nil || n != 0 {
+		t.Fatalf("bulk terminal reset touched skipped summary: n=%d err=%v", n, err)
+	}
+	if _, err := repo.ClaimSummary(context.Background(), id, true); err != nil {
+		t.Fatalf("manual summary retry on skipped article failed: %v", err)
+	}
+
+	// Classification content filter -> classification_skipped=TRUE, attempts=0, excluded from auto scan & terminal alerts.
+	ctoken, err := repo.ClaimClassification(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FailClassification(id, ctoken, fakeContentFilteredErr{}); err != nil {
+		t.Fatal(err)
+	}
+	var skipped bool
+	var attempts int
+	if err := db.QueryRow(`SELECT classification_skipped, classification_attempts FROM articles WHERE id=$1`, id).Scan(&skipped, &attempts); err != nil || !skipped || attempts != 0 {
+		t.Fatalf("classification skipped=%v attempts=%d err=%v", skipped, attempts, err)
+	}
+	if rows, err := repo.FindArticlesNeedingClassification(10); err != nil || len(rows) != 0 {
+		t.Fatalf("skipped classification reselected: %+v %v", rows, err)
+	}
+	if _, err := repo.ClaimClassification(context.Background(), id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("skipped classification auto-claimed: %v", err)
+	}
+	if n, err := repo.ResetTerminalClassificationRetries(context.Background()); err != nil || n != 0 {
+		t.Fatalf("bulk terminal reset touched skipped classification: n=%d err=%v", n, err)
+	}
+	// Single-article explicit reset clears classification_skipped so operator can retry later.
+	if n, err := repo.ResetClassificationRetriesCount(context.Background(), id); err != nil || n != 1 {
+		t.Fatalf("single reset on skipped classification: n=%d err=%v", n, err)
+	}
+	if _, err := repo.ClaimClassification(context.Background(), id); err != nil {
+		t.Fatalf("claim after explicit un-skip failed: %v", err)
 	}
 }

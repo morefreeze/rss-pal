@@ -48,6 +48,7 @@ func (r *ArticleRepository) ClaimSummary(ctx context.Context, id int, manual boo
  ON CONFLICT(article_id) DO UPDATE SET state='running',lease_token=EXCLUDED.lease_token,
  lease_expires_at=EXCLUDED.lease_expires_at,attempts=CASE WHEN $3 THEN 1 ELSE article_summary_jobs.attempts+1 END,last_error='',retry_at=NULL,updated_at=clock_timestamp()
  WHERE (article_summary_jobs.state!='running' OR article_summary_jobs.lease_expires_at<=clock_timestamp())
+ AND ($3 OR article_summary_jobs.state!='skipped')
  AND ($3 OR article_summary_jobs.retry_at IS NULL OR article_summary_jobs.retry_at<=clock_timestamp())
  AND ($3 OR article_summary_jobs.attempts < $4)
  RETURNING lease_token`, id, token, manual, MaxAutomaticAIAttempts).Scan(&claimed)
@@ -156,6 +157,17 @@ func (r *ArticleRepository) FailSummary(id int, token string, cause error) error
 	if r.summaryDB == nil {
 		return errors.New("summary job store unavailable")
 	}
+	if isContentFilteredError(cause) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
+ SET state='skipped',last_error='当前 AI 服务商内容审核拦截，暂无法生成总结',lease_expires_at=NULL,retry_at=NULL,attempts=0,updated_at=clock_timestamp()
+ WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token)
+		if err != nil {
+			return fmt.Errorf("record skipped summary: %w", err)
+		}
+		return nil
+	}
 	// Provider errors can include credential-bearing URLs or internal addresses.
 	// Store only safe reader-facing reasons; callers retain the original error.
 	message := "总结生成失败，请重试"
@@ -173,10 +185,63 @@ func (r *ArticleRepository) FailSummary(id int, token string, cause error) error
 	defer cancel()
 	_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error=$3,lease_expires_at=NULL,
  attempts=GREATEST(attempts-CASE WHEN $5 THEN 1 ELSE 0 END,0),
- retry_at=CASE WHEN NOT $5 AND attempts >= $6 THEN NULL ELSE GREATEST(clock_timestamp()+ interval '1 minute' * power(2,LEAST(GREATEST(attempts-1,0),8)),COALESCE($4::timestamptz,clock_timestamp())) END,updated_at=clock_timestamp()
+ retry_at=CASE
+  WHEN NOT $5 AND attempts >= $6 THEN NULL
+  WHEN $5 THEN GREATEST(clock_timestamp()+interval '5 minutes',COALESCE($4::timestamptz,clock_timestamp()+interval '5 minutes'))
+  ELSE GREATEST(clock_timestamp()+CASE WHEN attempts >= 2 THEN interval '30 minutes' ELSE interval '5 minutes' END,COALESCE($4::timestamptz,clock_timestamp()))
+ END,updated_at=clock_timestamp()
  WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token, message, retry, limited, MaxAutomaticAIAttempts)
 	if err != nil {
 		return fmt.Errorf("record summary failure: %w", err)
+	}
+	return nil
+}
+
+// ResetSummaryRetries resets retry state for a single failed or lease-expired
+// summary job so the worker re-attempts it.
+func (r *ArticleRepository) ResetSummaryRetries(ctx context.Context, id int) (int64, error) {
+	if r.summaryDB == nil {
+		return 0, errors.New("summary job store unavailable")
+	}
+	result, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
+ SET state='failed',attempts=0,lease_expires_at=NULL,retry_at=clock_timestamp(),last_error='',updated_at=clock_timestamp()
+ WHERE article_id=$1 AND state IN ('failed','running','skipped') AND (state IN ('failed','skipped') OR lease_expires_at<=clock_timestamp())`, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// ResetTerminalSummaryRetries clears retry exhaustion across all terminal-failed
+// summary jobs so the worker re-attempts them. Matches the opsmonitor
+// ai_terminal_summary predicate.
+func (r *ArticleRepository) ResetTerminalSummaryRetries(ctx context.Context) (int64, error) {
+	if r.summaryDB == nil {
+		return 0, errors.New("summary job store unavailable")
+	}
+	result, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs
+ SET state='failed',attempts=0,lease_expires_at=NULL,retry_at=clock_timestamp(),last_error='',updated_at=clock_timestamp()
+ WHERE attempts >= $1 AND state IN ('failed','running') AND (state='failed' OR lease_expires_at<=clock_timestamp())`, MaxAutomaticAIAttempts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+// CancelSummary releases a running summary lease when the caller actively
+// disconnects before completion. Unlike provider errors or timeouts, a client
+// cancel does not consume retry attempts or inflate AI failure-rate alerts.
+func (r *ArticleRepository) CancelSummary(id int, token string) error {
+	if r.summaryDB == nil {
+		return errors.New("summary job store unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := r.summaryDB.ExecContext(ctx, `UPDATE article_summary_jobs SET state='failed',last_error='总结已中断，请重试',lease_expires_at=NULL,
+ attempts=GREATEST(attempts-1,0),retry_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE article_id=$1 AND lease_token=$2 AND state='running'`, id, token)
+	if err != nil {
+		return fmt.Errorf("cancel summary: %w", err)
 	}
 	return nil
 }

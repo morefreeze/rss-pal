@@ -23,8 +23,13 @@ type Config struct {
 }
 
 type BackupConfig struct {
-	Dir             string // host-mounted; survives container removal
-	DownloadTimeout time.Duration
+	Dir               string // host-mounted; survives container removal
+	DownloadTimeout   time.Duration
+	DumpTimeout       time.Duration
+	RetentionDays     int // 0 disables the age limit
+	RetentionCount    int // 0 disables the count limit
+	RemoteSyncCmd     string
+	RemoteSyncTimeout time.Duration
 }
 
 type ServerConfig struct {
@@ -71,7 +76,8 @@ type ClaudeConfig struct {
 }
 
 type AIConfig struct {
-	Vision VisionConfig
+	Vision   VisionConfig
+	Failover FailoverConfig
 }
 
 // VisionConfig groups everything the vision-summary path needs.
@@ -180,6 +186,7 @@ func Load() *Config {
 			Model:   getEnv("CLAUDE_MODEL", "glm-5.3"),
 		},
 		AI: AIConfig{
+			Failover: loadFailover(),
 			Vision: VisionConfig{
 				Model:           getEnv("AI_VISION_MODEL", "glm-5v-turbo"),
 				MaxImages:       getEnvInt("AI_VISION_MAX_IMAGES", 6),
@@ -237,8 +244,13 @@ func Load() *Config {
 			BaseURL: getEnv("RSSHUB_BASE_URL", "http://rsshub:1200"),
 		},
 		Backup: BackupConfig{
-			Dir:             getEnv("BACKUP_DIR", "/backups"),
-			DownloadTimeout: positiveDuration("BACKUP_DOWNLOAD_TIMEOUT", 30*time.Minute),
+			Dir:               getEnv("BACKUP_DIR", "/backups"),
+			DownloadTimeout:   positiveDuration("BACKUP_DOWNLOAD_TIMEOUT", 30*time.Minute),
+			DumpTimeout:       positiveDuration("BACKUP_DUMP_TIMEOUT", 30*time.Minute),
+			RetentionDays:     getEnvIntBounded("BACKUP_RETENTION_DAYS", 14, 0, 36500),
+			RetentionCount:    getEnvIntBounded("BACKUP_RETENTION_COUNT", 14, 0, 100000),
+			RemoteSyncCmd:     getEnv("BACKUP_REMOTE_SYNC_CMD", ""),
+			RemoteSyncTimeout: positiveDuration("BACKUP_REMOTE_SYNC_TIMEOUT", 10*time.Minute),
 		},
 		Explore: ExploreConfig{
 			FetchBatchLimit:  getEnvIntBounded("EXPLORE_FETCH_BATCH_LIMIT", 500, 1, 500),

@@ -2,6 +2,61 @@
 
 个人 RSS 阅读服务，支持 AI 总结、个性化推荐和多用户管理。
 
+## System Overview
+
+RSS Pal 是一个多用户 RSS 阅读、网页/PDF 网摘、Explore 订阅发现与 AI 总结平台，由 Go 后端（`api` + `worker` + 运维/评估 CLI）、Nginx 托管的 React/TypeScript SPA（同时服务主站 `localhost`/`rss.morefreeze.top` 与短分享域 `r.morefreeze.top`）、Chrome Manifest V3 浏览器扩展、独立可用性监控服务（`status-monitor`）、本地增长运营看板（`growth-dashboard`）以及部署与运维修复脚本（`scripts`）组成。
+
+```mermaid
+flowchart LR
+  Browser["Browser / React SPA (frontend)"] -->|"HTTPS /api/*, /status, /s/*"| Nginx["Nginx Reverse Proxy (frontend/nginx.conf)"]
+  Extension["Chrome MV3 Extension (extension)"] -->|"HTTPS /api/extension/*, /api/bookmarklet/*"| Nginx
+  Nginx -->|"/api/*"| API["Go API Server (backend/cmd/server)"]
+  Nginx -->|"/status, /api/status"| Monitor["Status Monitor (status-monitor)"]
+  API -->|"RLS tx + admin/bypass pool"| PG[("PostgreSQL 15 (backend/migrations)")]
+  Worker["Go Background Worker (backend/cmd/worker)"] -->|"RLS-bypass pool"| PG
+  Migrate["status-migrate (docker-compose.yml)"] -->|"Ordered SQL migrations"| PG
+  API -->|"RSS/HTML/Explore/media/AI"| External["External Origins, AI Providers, RSSHub, yt-dlp/POT, Englife, OAuth/CAPTCHA/Email"]
+  Worker -->|"Polling, AI, OCR, Explore, Push, Alerts"| External
+  API -->|"PDF images, vision cache, backups"| BackupVol[("Shared /backups Volume")]
+  Worker -->|"PDF images, vision cache, pg_dump backups"| BackupVol
+  Monitor -->|"60s HTTP probes"| API
+  Monitor -->|"60s SQLite checks"| StatusDB[("SQLite /data (status-monitor)")]
+  Growth["Growth Dashboard (growth-dashboard)"] -->|"SSH read-only SQL"| PG
+```
+
+## Subdirectories & System Boundaries
+
+- `backend`: [./backend/README.md](./backend/README.md) — Go 模块（`go.mod`），包含 Gin HTTP API 服务（`cmd/server`）、后台任务守护进程（`cmd/worker`）、11 个运维/评估 CLI（`cmd/*`）、32 个内部包（`internal/*`）、91 个有序 PostgreSQL 迁移脚本（`migrations/`）以及 vendored/构建资产目录（`third_party/`、`build_assets/`）。
+- `frontend`: [./frontend/README.md](./frontend/README.md) — React 18 + TypeScript + Vite SPA、双主机 Nginx 反向代理与静态资源配置（主站 `localhost` / `rss.morefreeze.top` 与短链域 `r.morefreeze.top`）、Web Push Service Worker（`public/push-worker.js`）以及扩展 ZIP 打包脚本（`scripts/create-extension-zip.mjs`）。
+- `extension`: [./extension/README.md](./extension/README.md) — Chrome Manifest V3 扩展（v1.9.1），支持网页/微信/PDF 抓取、作用域笔记、被动/手动 Twitter DOM 采集与离线队列、Reddit 浏览器发现、Englife Cookie 配对及 YouTube 播放流解析。
+- `growth-dashboard`: [./growth-dashboard/README.md](./growth-dashboard/README.md) — 本地 Python 3.12 标准库 HTTP 服务（`127.0.0.1:9987`），整合 SSH 只读生产 PostgreSQL 漏斗查询、`.orca-workflow` 运营日志/快照以及原子化定时发布队列。
+- `scripts`: [./scripts/README.md](./scripts/README.md) — 14 个部署、Oracle 主机初始化、Nginx 图片代理补丁、Mihomo 代理流量治理、数据库/数学公式修复、订阅源目录同步、备份校验与 iPhone 快捷指令打包脚本。
+- `status-monitor`: [./status-monitor/README.md](./status-monitor/README.md) — 独立 Python 3.12 标准库可用性监控服务（`127.0.0.1:8090`），每 60 秒探测 6 个固定组件，在 SQLite 中持久化脱敏结果（保留 7 天）并提供 72 小时东八区可用率分桶。
+
+## Global Invariants
+
+- **默认拒绝的多租户 RLS 与双连接池隔离**：用户作用域表与内部运营表均同时启用 `ENABLE + FORCE ROW LEVEL SECURITY`，通过 `app.user_id` 与 `app.bypass_rls` 解析租户上下文（[backend/migrations/033_enable_rls.sql:app_current_user_id]、[backend/migrations/044_user_subscriptions.sql:feeds_owner_isolation]）。用户 HTTP 路由在每请求事务中间件 `RLSTxMiddleware(db)` / `PublicTokenMiddleware(db)` 内执行，跨租户与系统级操作显式使用 `adminDB` 或 Worker bypass 连接池（[backend/cmd/server/main.go:main]、[backend/internal/api/rls.go:RLSTxMiddleware]、[backend/internal/repository/db.go:NewDB]）。
+- **SSRF 防护与同源锁定网络边界**：公开订阅预览、正文抓取、图片/媒体代理、Explore 发现与目录校验均强制使用具备 IP 固定与私网 CIDR/端口拦截能力的 `httpx` 客户端；仅由受支持平台 URL 派生且严格匹配 `RSSHUB_BASE_URL` 同源的目标才可使用受信 RSSHub 路由（[backend/internal/httpx/client.go:validateURL]、[backend/internal/rss/fetcher.go:Fetcher.resolveTarget]）。
+- **公开分享与短域名安全边界**：`SHARE_SECRET` 必须至少 32 字节且独立于 `JWT_SECRET`，`SHORT_SHARE_ORIGIN` 必须精确等于 `https://r.morefreeze.top`（[backend/internal/sharetoken/signer.go:NewSigner]、[backend/internal/config/config.go:ValidateShortShareOrigin]）。Nginx 与 SPA 将 `server_name r.morefreeze.top` 严格限定为 12 位 Base62 短分享读取与静态资源，并在外部通过 `location ^~ /internal/` 与 `location = /api/internal/health/worker` 拦截内部端点（[frontend/nginx.conf]、[frontend/src/App.tsx:ShortShareRoutes]）。
+- **服务端零存储用户 AI 密钥（BYOK）**：数据库层通过 `user_ai_configs` 的 `CHECK (api_key = '')` 约束永久禁止保存用户密钥，前端仅将用户自备密钥保存在按账号隔离的浏览器存储（`rss-pal:local-ai:v1:${id}`）中，并直接向外部 HTTPS 端点发起本地 AI 请求（[backend/migrations/067_local_user_ai.sql:user_ai_configs_no_server_key]、[frontend/src/lib/localAI.ts:saveLocalAIConfig]、[frontend/src/lib/localAI.ts:callLocalAI]）。
+- **任务预算准入与有序迁移启动**：交互式与后台任务均受基于 PostgreSQL 咨询锁的 `taskbudget` 并发租约及 UTC 日配额约束（[backend/internal/taskbudget/budget.go:Store.acquire]）。在 Docker Compose 中，`api` 与 `worker` 均依赖 `postgres` 健康以及 `status-migrate` 以 `service_completed_successfully` 退出后方才启动（[docker-compose.yml:services.status-migrate]、[docker-compose.yml:services.api]）。
+- **严格的跨上下文扩展桥接**：扩展到网页的桥接（`youtube`、`englife`）及弹窗控制逻辑均强制执行精确来源白名单、顶层 frame 发送方校验、精确自有键消息结构校验以及后台标签页可靠清理（[extension/youtube/protocol.js:isTrustedSender]、[extension/englife/connection.js:ORIGINS]、[frontend/src/youtube/bridge.ts:resolveYouTubePlayback]）。
+
+## Global Side Effects
+
+- **共享数据存储**：PostgreSQL 15（`postgres_data` 卷，绑定 `127.0.0.1:5432`）持久化所有业务、认证、AI 路由/用量、任务预算、Explore 与遥测表；SQLite（`status_data` 卷）在 `status-monitor` 中存储 7 天探测历史；`.orca-workflow/publish-queue.json` 存储本地增长发布队列（[docker-compose.yml:volumes]、[status-monitor/server.py:init_db]、[growth-dashboard/publish_queue.py:_write_raw_unlocked]）。
+- **共享文件系统卷（`/backups`）**：同时挂载到 `api` 与 `worker`，用于存放 `pg_dump` 备份归档、提取的 PDF 文章图片（`/backups/article_images/<id>`）以及视觉摘要 JPEG 缓存（`/backups/ai_summary_cache`）（[docker-compose.yml:services.api]、[backend/internal/pdfextract/storage.go:WriteImages]、[backend/internal/imagefetch/imagefetch.go:FetchAndStore]）。
+- **网络服务与外部集成**：通过 Nginx 暴露 HTTP/HTTPS（`80`、`8443:443`），并监听本地回环的 `api`（`127.0.0.1:8080`）、`status-monitor`（`127.0.0.1:8090`）及可选本地 `growth-dashboard`（`127.0.0.1:9987`）；对外与 AI 提供方（OpenAI/Anthropic）、RSS/HTML/PDF/HN/Reddit 源站、`rsshub` 与 `youtube-pot` 容器、`yt-dlp`/poppler/tesseract 子进程、`englife.space`、OAuth/CAPTCHA/SMTP/SES 服务、Web Push 端点及飞书告警/机器人通信（[docker-compose.yml:services]、[backend/cmd/server/main.go:main]、[backend/cmd/worker/main.go:main]）。
+
+## System Verification
+
+- 后端（Go 单元与集成测试）：`cd backend && go test ./...`
+- 前端（Vitest + 历史 Node 测试）：`cd frontend && npm run check`
+- 浏览器扩展（Node 单元测试 + jsdom 适配器冒烟测试）：`cd extension && npm run check`
+- 状态监控（Python unittest）：`cd status-monitor && python3 -m unittest discover -p 'test_*.py' -v`
+- 增长看板（Python unittest）：`cd growth-dashboard && python3 -m unittest discover -s tests -v`
+- 运维脚本（Python & Bash 测试）：`python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v && python3 -m unittest scripts/tests/docker_healthcheck_proxy_test.py scripts/tests/image_proxy_nginx_test.py -v && for t in scripts/tests/*_test.sh; do bash "$t"; done`
+
 ## 功能特性
 
 - **智能订阅抓取** — 支持 RSS/Atom 订阅，也支持任意网页（自动识别文章链接），添加前预览内容
@@ -45,7 +100,7 @@ docker compose up -d
 - 鼠标悬停或触摸点击小时格可查看该小时的状态、可用率、检测次数、延迟与最近错误。
 - Worker 使用独立心跳：启动时立即上报，之后每 60 秒上报一次。心跳恰好 3 分钟未更新仍视为健康；仅超过 3 分钟没有心跳才标记为故障。该心跳独立于抓取或其他长耗时工作，因此长时间抓取不会让 Worker 误报故障。
 - Worker 内部健康检查 `/api/internal/health/worker` 仅供 Docker 网络中的 status-monitor 使用，Nginx 对外精确拦截并返回 404，不会被通用 `/api` 代理暴露。
-- `docker compose up` 会自动运行一次 `status-migrate`：它在 PostgreSQL 健康后依次执行幂等的 `037_service_heartbeats.sql`、`038_subscription_explore.sql`、`039_article_shares.sql`、`040_explore_provider_materialized_at.sql` 和 `041_article_share_short_codes.sql`，并且 API 与 Worker 只会在迁移成功后启动；迁移失败会阻止它们启动。
+- `docker compose up` 会自动运行一次 `status-migrate`：它在 PostgreSQL 健康后按顺序执行从 `037_service_heartbeats.sql` 到 `086_ai_content_filter_skip.sql` 的 53 个 SQL 迁移文件（包含同号前缀文件 `046_*`、`047_*`、`048_*`、`083_*`，跳过非幂等的 `053_explore_retry_states.sql`），并且 API 与 Worker 只会在 `status-migrate` 成功后启动；迁移失败会阻止它们启动。
 - 两个部署辅助脚本会确认 `status-migrate` 的退出码为 `0` 后移除该一次性容器，避免把正常的 `Exited (0)` 计为运行时故障。手动执行 Compose 时可能会看到 `status-migrate` 为 `Exited (0)`；只有通过 `docker inspect` 确认退出码为 `0` 才表示迁移成功。
 
 首次从不含 re-exec guard 的旧版 `auto_deploy.sh`（pre-guard）升级时，已启动的旧 Bash 进程不能自动读取合并后的新脚本。请在仓库根目录安全地 fetch 后，将远端最新脚本导出到 `scripts/` 下未跟踪的临时文件并执行一次；后续自动更新由 guard 处理：
@@ -107,7 +162,7 @@ npm run dev   # 开发模式，代理到 :8080
 | `CLAUDE_API_KEY` | — | AI API 密钥（OpenAI 兼容格式） |
 | `CLAUDE_BASE_URL` | `https://api.anthropic.com` | AI API 地址 |
 | `AUTH_PASSWORD` | `admin` | 管理员初始密码 |
-| `JWT_SECRET` | — | JWT 签名密钥（**生产环境必须设置**） |
+| `JWT_SECRET` | `rss-pal-default-secret-change-me`（代码默认值） / Compose 必填 | JWT 签名密钥；`backend/internal/config/config.go` 未设置时回退到默认值，`docker-compose.yml` 通过 `${JWT_SECRET:?JWT_SECRET required in .env}` 强制要求配置（**生产环境必须设置**） |
 | `SHARE_SECRET` | — | 分享链接签名密钥；必须至少 32 bytes，并与 `JWT_SECRET` 独立设置 |
 | `SHORT_SHARE_ORIGIN` | —（必填） | 永久短分享链接的固定公开来源；只支持精确值 `https://r.morefreeze.top` |
 
@@ -146,19 +201,17 @@ rss-pal 跑全套服务（postgres + api + worker + frontend + rsshub + status-m
 `scripts/deploy-oracle.sh` 扫描出以下需要你手动确认的风险：
 
 #### A. 必须改的弱默认值（漏改会被打）
-- [ ] **`.env` 里 `JWT_SECRET`**：默认是 `rss-pal-secret-change-in-production`（硬编码在 `deploy-oracle.sh:184` 和 `docker-compose.yml:42`）。生成方式：
+- [ ] **`.env` 里 `JWT_SECRET`**：`scripts/deploy-oracle.sh:174` 初始化新 `.env` 时会写入弱默认值 `rss-pal-secret-change-in-production`（另外 `backend/internal/config/config.go:241` 在未设置环境变量时会回退到 `rss-pal-default-secret-change-me`）；`docker-compose.yml:234` 已通过 `${JWT_SECRET:?JWT_SECRET required in .env}` 强制要求配置且无硬编码回退。生成方式：
   ```bash
   openssl rand -hex 32   # 复制到 JWT_SECRET=
   ```
   确认命令：`grep JWT_SECRET /opt/rss-pal/.env`，确保不是默认字符串。
-- [ ] **`.env` 里 `AUTH_PASSWORD`**：默认 `admin`（`deploy-oracle.sh:182`）。改成 16 位以上随机字符串。首次登录后通过 UI 再改一次。
-- [ ] **PostgreSQL 密码**：`docker-compose.yml:8` 写死 `POSTGRES_PASSWORD: postgres`，且 `DB_PASSWORD: postgres` 也写死在 `api`/`worker` 环境。本地开发无所谓，**云上必须改**：把两处都改成 `${DB_PASSWORD}` 并在 `.env` 里设强密码。
+- [ ] **`.env` 里 `AUTH_PASSWORD`**：`scripts/deploy-oracle.sh:172` 初始化模板默认写 `admin`（`docker-compose.yml:197` 已通过 `${AUTH_PASSWORD:?AUTH_PASSWORD required in .env}` 强制要求配置）。请改成 16 位以上随机字符串，首次登录后通过 UI 再改一次。
+- [ ] **PostgreSQL 密码**：`docker-compose.yml` 已移除硬编码 `postgres`——`postgres` 服务使用 `POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:-${DB_PASSWORD:?DB_PASSWORD required in .env}}`（`docker-compose.yml:127`），`api`/`worker` 均强制要求 `DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD required in .env}`（`docker-compose.yml:180,291`）。请确保 `.env` 中 `DB_PASSWORD`（以及启用 Phase 3 RLS 后的 `DB_ADMIN_PASSWORD`）均设为强随机密码，不要使用 `postgres`。
 - [ ] **`CLAUDE_API_KEY` 不要回传**：检查 `.env` 文件权限 `chmod 600 /opt/rss-pal/.env`，确保非 root 用户读不到。
 
 #### B. 网络暴露面（云上 firewall 配错就漏）
-- [ ] **PostgreSQL 5432 端口不要暴露**：`docker-compose.yml:14` 当前是 `"5432:5432"`，即绑定到 0.0.0.0。Oracle Cloud / 阿里云安全列表如果配错（开了 0.0.0.0），数据库直接公网可达。**改成** `"127.0.0.1:5432:5432"`。
-- [ ] **API 8080 端口同理**：`docker-compose.yml:53` 的 `"8080:8080"` 建议改为 `"127.0.0.1:8080:8080"`，让外网只能通过 nginx 80/443 访问。
-- [ ] **status-monitor 8090** 同上：`docker-compose.yml:127`，改 `127.0.0.1:8090:8090`。
+- [ ] **内部服务端口保持仅监听回环地址**：当前 `docker-compose.yml` 已将 PostgreSQL（`docker-compose.yml:133`：`"127.0.0.1:5432:5432"`）、API（`docker-compose.yml:261`：`"127.0.0.1:8080:8080"`）和 status-monitor（`docker-compose.yml:390`：`"127.0.0.1:8090:8090"`）全部绑定到 `127.0.0.1`，确保未被额外 override 文件改回 `0.0.0.0`，外网只能通过 nginx 80/443 访问。
 - [ ] **云厂商安全组只开** `22 / 80 / 443`，且 22 端口源限定你自己的 IP（不要 0.0.0.0/0）。
 - [ ] **服务器 firewall** 与云安全组双重防护：`ufw status` 或 `firewall-cmd --list-all` 确认。
 
@@ -169,9 +222,9 @@ rss-pal 跑全套服务（postgres + api + worker + frontend + rsshub + status-m
 - [ ] **SSH key 离线备份**：`scripts/create-oracle-instance.sh:14` 生成的 `~/.ssh/rss-pal-key` 是登录唯一凭证，丢了进不去。
 
 #### D. TLS / HTTPS
-- [ ] **必须申请 Let's Encrypt 证书**：`deploy-oracle.sh:347` 的 `certbot --nginx -d $DOMAIN` 必须跑。**不要**用 IP 直接对外暴露 HTTP（admin token 走 Authorization 明文头）。
+- [ ] **必须申请 Let's Encrypt 证书**：`scripts/deploy-oracle.sh:373` 会在传入 `--email` 时执行 `certbot --nginx -d "$DOMAIN"`（未传 `--email` 时在 `scripts/deploy-oracle.sh:377` 提示手动执行）。**不要**用 IP 直接对外暴露 HTTP（admin token 走 Authorization 明文头）。
 - [ ] **certbot 自动续期**：`systemctl status certbot.timer` 确认。Let's Encrypt 90 天有效期。
-- [ ] **HSTS / 安全头**：当前 `frontend/nginx.conf` 没有加 `Strict-Transport-Security`、`X-Frame-Options`、`X-Content-Type-Options`、`Referrer-Policy`、`Content-Security-Policy`。生产环境建议在 nginx server 块里加：
+- [ ] **HSTS / 安全头**：当前 `frontend/nginx.conf` 已在 `/share/*`、`/index.html` 和短分享路由上显式设置 `Referrer-Policy "no-referrer" always` 与 `X-Content-Type-Options "nosniff" always`（`frontend/nginx.conf:146-147,196-197,402-403,410-411`），但 server 级别仍缺少 `Strict-Transport-Security`、`X-Frame-Options`、`Content-Security-Policy`（以及主站其余路由上的默认安全头）。生产环境建议在 nginx server 块里补齐：
   ```nginx
   add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
   add_header X-Content-Type-Options "nosniff" always;
@@ -181,7 +234,7 @@ rss-pal 跑全套服务（postgres + api + worker + frontend + rsshub + status-m
 - [ ] **TLS 协议**：`frontend/nginx.conf` 未显式设置 `ssl_protocols`，依赖 nginx 默认；建议显式 `ssl_protocols TLSv1.2 TLSv1.3;`。
 
 #### E. 供应链与脚本执行
-- [ ] **`deploy-oracle.sh:106` 直接 pipe `https://get.docker.com | sh`**：官方脚本但仍是供应链风险。生产可改成：
+- [ ] **`scripts/deploy-oracle.sh:106` 直接 pipe `https://get.docker.com | sh`**：官方脚本但仍是供应链风险。生产可改成：
   ```bash
   curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
   # 人工审查 /tmp/get-docker.sh
@@ -191,26 +244,17 @@ rss-pal 跑全套服务（postgres + api + worker + frontend + rsshub + status-m
   - 关掉 `auto_deploy.sh` cron（`crontab -e` 删除那行）
   - 或者把它改成"只拉取，不重启"，需要人工 `docker compose up -d --build` 才生效
   - 或者用 commit signature 校验：`git verify-commit HEAD` 失败就退出
-- [ ] **`package-lock.json` 被 `sed -i` 改镜像源**（`deploy-oracle.sh:160`）：会破坏 npm 的 integrity 校验（lock 文件的 hash 仍是原镜像的）。功能上 OK 但 supply chain 校验降级。
 
 #### F. 数据库与备份
 - [ ] **备份目录权限**：`/opt/rss-pal/backups/` 含全量数据库 dump。`chmod 700 /opt/rss-pal/backups` 且 owner 不要是其他用户。
-- [ ] **异地备份**：当前备份只在本机。Oracle Cloud 实例如果被删/坏盘，数据全没。每周拷一份到对象存储（OSS / S3 / 本地 NAS）。
+- [ ] **异地备份**：配置可选 `BACKUP_REMOTE_SYNC_CMD`，将每次全库 `.dump` 上传到对象存储或 NAS；默认仅本地保存。配置与恢复演练见[备份运维文档](docs/backup-operations.md)。
 - [ ] **`DB_SSLMODE=disable`** 是默认值；同主机连 postgres 无所谓，但如果 DB 拆到外部托管，必须改 `require`。
 - [ ] **不要把 `.env` / `backups/` 提交进 git**：`.gitignore` 已经包含，部署前 `git status` 再确认一次。
 
 #### G. 容器加固
 - [ ] **Docker 镜像非 root 运行**：当前 `backend/Dockerfile` / `Dockerfile.worker` / `frontend/Dockerfile` 都没 `USER` 指令，容器进程跑 root。建议加 `USER 1000:1000`。这一项需要测试，不要直接 patch。
-- [ ] **资源限制**：`docker-compose.yml` 无 `mem_limit` / `cpus`，单个容器 OOM 会拖死整机。`api` 和 `worker` 各加 `mem_limit: 1g`，`rsshub` 加 `mem_limit: 1500m`，`postgres` 加 `mem_limit: 2g`。
-- [ ] **日志大小限制**：默认 docker json-file driver 无限增长，磁盘吃满。compose 顶部加：
-  ```yaml
-  x-logging: &default-logging
-    driver: json-file
-    options:
-      max-size: "10m"
-      max-file: "3"
-  ```
-  每个 service 加 `logging: *default-logging`。
+- [ ] **资源限制**：当前 `docker-compose.yml` 已为全部 8 个服务配置 `mem_limit`（`docker-compose.yml:115,143,166,276,325,348,360,376`，支持通过 `POSTGRES_MEM_LIMIT`、`API_MEM_LIMIT`、`WORKER_MEM_LIMIT`、`RSSHUB_MEM_LIMIT` 等环境变量覆写），但尚未设置 `cpus` 限制；可根据宿主机规格按需调优或补充 CPU 上限。
+- [ ] **日志大小限制**：当前 `docker-compose.yml:92-96` 已通过 `x-service-logging: &service-logging`（`driver: json-file`，`max-size: "10m"`，`max-file: "3"`）统一限制单容器日志体积，并挂载到全部 8 个服务（`docker-compose.yml:116,144,167,277,326,349,361,377`）；部署时确认覆盖配置未移除该设置。
 
 #### H. 系统层
 - [ ] **自动安全更新**：Ubuntu 装 `unattended-upgrades`，CentOS 装 `dnf-automatic`。
@@ -240,21 +284,22 @@ stat -c "%a %U" /opt/rss-pal/.env  # 应该是 600 + root
 
 ## 项目结构
 
-```
+完整模块契约与边界说明见上方 `## Subdirectories & System Boundaries`：
+
+```text
 rss-pal/
-├── backend/
-│   ├── cmd/
-│   │   ├── server/     # Gin HTTP API
-│   │   └── worker/     # 后台抓取调度器（每分钟运行）
-│   └── internal/
-│       ├── api/        # HTTP handlers
-│       ├── repository/ # SQL 数据访问层
-│       ├── model/      # 数据模型
-│       ├── rss/        # RSS/HTML 抓取 + 内容提取
-│       ├── ai/         # OpenAI-compatible API 集成
-│       └── config/     # 环境变量配置
-├── frontend/           # React 18 + TypeScript + Vite
-└── docker-compose.yml
+├── backend/                # Go 后端模块（见 ./backend/README.md）
+│   ├── cmd/                # 13 个可执行入口（server、worker 及 11 个回填/修复/迁移/评估 CLI）
+│   ├── internal/           # 32 个内部 Go 包（api、repository、rss、ai、explore、taskbudget 等）
+│   ├── migrations/         # 91 个有序 PostgreSQL DDL/数据迁移（001_init.sql ~ 086_ai_content_filter_skip.sql）
+│   ├── third_party/        # Vendored 依赖（go-pinyin）
+│   └── build_assets/       # 构建期打包资产（bgutil-ytdlp-pot-provider 插件归档）
+├── frontend/               # React 18 + TypeScript + Vite SPA 与双主机 Nginx 配置（见 ./frontend/README.md）
+├── extension/              # Chrome Manifest V3 扩展与站点适配器（见 ./extension/README.md）
+├── growth-dashboard/       # 本地 Python 增长运营看板（见 ./growth-dashboard/README.md）
+├── status-monitor/         # 独立 Python 可用性监控服务（见 ./status-monitor/README.md）
+├── scripts/                # 14 个部署、运维、流量治理与修复脚本（见 ./scripts/README.md）
+└── docker-compose.yml      # 全栈容器编排配置
 ```
 
 ## 主要 API 接口
@@ -294,7 +339,7 @@ rss-pal/
 - `POST /api/articles/:id/shares` — 创建一个不可变分享快照（可选过期时间；同一文章可创建多个链接）
 - `GET /api/articles/:id/shares` — 列出当前用户为文章创建的分享（`active` / `expired` / `revoked`）
 - `DELETE /api/articles/:id/shares/:share_id` — 幂等撤销一个分享
-- `GET /api/articles/:id/images/:idx` — PDF 网摘抽出的图片（强缓存 + ETag）
+- `GET /api/articles/:id/images/:idx` — PDF 网摘抽出的图片（需 JWT 与文章 RLS 鉴权，返回 `Cache-Control: private, no-store`、`Vary: Authorization` 与 `ETag`）
 
 ### 公开文章分享的安全契约
 

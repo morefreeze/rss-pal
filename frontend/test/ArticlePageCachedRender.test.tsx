@@ -1007,7 +1007,7 @@ describe('ArticlePage immediate loading', () => {
     )
 
     const source = screen.getByRole('link', { name: '查看 Cached Feed 的文章' })
-    expect(source.getAttribute('href')).toBe('/articles?saved=1&feed_id=1')
+    expect(source.getAttribute('href')).toBe('/articles?feed_id=1')
   })
 
   it('renders a matching list preview while a cold request is pending', () => {

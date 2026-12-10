@@ -182,7 +182,7 @@ func TestCanceledDispatchDoesNotConsumeCooldown(t *testing.T) {
 }
 
 func TestAlertConfigNoopAndValidation(t *testing.T) {
-	for _, k := range []string{"OPS_ALERT_FEISHU_WEBHOOK_URL", "OPS_ALERT_SMTP_HOST"} {
+	for _, k := range []string{"OPS_ALERT_FEISHU_WEBHOOK_URL", "OPS_ALERT_FEISHU_APP_ID", "OPS_ALERT_SMTP_HOST"} {
 		t.Setenv(k, "")
 	}
 	channels, issues := alertChannels()

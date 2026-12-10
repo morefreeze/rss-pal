@@ -18,8 +18,8 @@
 | **P1-2** | P1 | API & DB | 高频列表/搜索性能、缺失索引与事件表清理 | `/articles` 无 `limit` 上限且拉取 `content` 全列；搜索为 6 列 `ILIKE` 全表扫；`user_preferences`/`reading_progress` 缺 `user_id` 前导索引；`article_events` 无清理 | `DONE` | Codex-1 (`fe772d7`) |
 | **P1-3** | P1 | 网关 & API | Nginx 与高开销 API 分层限流 | 两层 Nginx 无 `limit_req`/`limit_conn`；业务 GET 仅靠 DB TaskBudget 无 per-IP 限流 | `DONE` | Codex-4 (`a58fb39`) |
 | **P2-1** | P2 | 可观测性 | 核心稳定性指标补齐与告警外发 | 缺失 AI 失败率、DB 连接数、磁盘水位、容器资源监控；045 `opsmonitor` 无外发告警通道 | `DONE` | Codex-4 (`a58fb39`) |
-| **P2-2** | P2 | AI 生成 | AI 供应商熔断降级与多 Key 容错 | 无供应商级 fallback / 多 Key 轮换，上游抖动时全站 AI 生成中断 | `TODO` | 待派发 Codex |
-| **P2-3** | P2 | 灾备 | 备份升级为 `pg_dump` 与异地同步 | 当前为 Worker 每日 JSON tar.gz 仅存本机 `./backups`，大数据量易 OOM 且无异地容灾 | `TODO` | 待派发 Codex |
+| **P2-2** | P2 | AI 生成 | AI 供应商熔断降级与多 Key 容错 | 无供应商级 fallback / 多 Key 轮换，上游抖动时全站 AI 生成中断 | `DONE` | Codex-7 (`c555f1c`) |
+| **P2-3** | P2 | 灾备 | 备份升级为 `pg_dump` 与异地同步 | 当前为 Worker 每日 JSON tar.gz 仅存本机 `./backups`，大数据量易 OOM 且无异地容灾 | `DONE` | Codex-8 (`46a9645`) |
 
 ---
 

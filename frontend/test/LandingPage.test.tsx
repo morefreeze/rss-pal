@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import axios from 'axios'
 import { MemoryRouter, Outlet, useLocation } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AppRoutes } from '../src/App'
@@ -25,7 +26,8 @@ it('offers an anonymous showcase, working sample switches, original text and reg
   expect(screen.getByTestId('path').textContent).toBe('/')
   expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('30 秒')
   expect(screen.getAllByRole('link', { name: /免费开始使用/ }).every(link => link.getAttribute('href') === '/register')).toBe(true)
-  expect(screen.getByRole('link', { name: /先看真实样例/ }).getAttribute('href')).toBe('#samples')
+  expect(screen.getByRole('link', { name: /浏览 6 组精选源/ }).getAttribute('href')).toBe('/packs')
+  expect(screen.getByLabelText('输入文章链接')).toBeTruthy()
   const choices = within(screen.getByRole('group', { name: '选择样例文章' })).getAllByRole('button')
   expect(choices).toHaveLength(3)
   const preview = within(screen.getByRole('article', { name: '样例预览' }))
@@ -41,6 +43,28 @@ it('offers an anonymous showcase, working sample switches, original text and reg
     expect(preview.getByText('适合谁读')).toBeTruthy()
   }
   expect(screen.getByRole('link', { name: /免费注册并添加来源/ }).getAttribute('href')).toBe('/register')
+})
+
+it('lets anonymous visitors try summarizing a live URL and leads to subscribe CTA', async () => {
+  const postSpy = vi.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: {
+      url: 'https://paulgraham.com/read.html',
+      title: 'The Need to Read',
+      source_host: 'paulgraham.com',
+      summary_brief: '阅读不仅获取信息，更塑造清晰思考的能力。',
+      summary_detailed: '- 好写作来自好阅读\n- 挑自己真正关心的主题',
+      word_count: 900,
+      reading_minutes: 2,
+      cached: false,
+    },
+  })
+  view()
+  fireEvent.click(screen.getByRole('button', { name: /Paul Graham · How to Read/ }))
+  expect(await screen.findByRole('heading', { name: 'The Need to Read' })).toBeTruthy()
+  expect(screen.getByText(/阅读不仅获取信息/)).toBeTruthy()
+  expect(screen.getByRole('link', { name: /免费注册并订阅此来源/ }).getAttribute('href'))
+    .toBe('/register?intent=subscribe&source=https%3A%2F%2Fpaulgraham.com%2Fread.html')
+  postSpy.mockRestore()
 })
 
 it('redirects the authenticated root to articles', () => {

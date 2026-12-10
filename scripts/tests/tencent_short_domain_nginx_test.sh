@@ -469,13 +469,58 @@ grep -Fq 'Another RSS Pal deployment is already running' "$WRAPPER_TEST_DIR/lock
 [ ! -s "$WRAPPER_TEST_DIR/sudo-calls" ] || fail 'lock contention must not fetch or execute deployment code'
 [ ! -e "$PROBE_OUTPUT" ] || fail 'lock contention must not execute the fetched deployment script'
 
+printf '%s\n' \
+  '#!/bin/bash' \
+  'if [ "${1:-}" = "link" ] && [ "${2:-}" = "show" ] && [ "${3:-}" = "dev" ] && [ "${4:-}" = "Mihomo" ]; then' \
+  '  [ "${MIHOMO_TUN_LINK:-0}" = "1" ]' \
+  '  exit' \
+  'fi' \
+  'exit 1' \
+  >"$WRAPPER_TEST_DIR/bin/ip"
+chmod +x "$WRAPPER_TEST_DIR/bin/ip"
+
 rm -f "$WRAPPER_TEST_DIR/sudo-calls"
 mihomo_status=0
-MIHOMO_ACTIVE=1 SUDO_CALL_LOG="$WRAPPER_TEST_DIR/sudo-calls" \
+MIHOMO_ACTIVE=1 MIHOMO_CONFIG="$WRAPPER_TEST_DIR/missing-mihomo.yaml" SUDO_CALL_LOG="$WRAPPER_TEST_DIR/sudo-calls" \
   PATH="$WRAPPER_TEST_DIR/bin:$PATH" /bin/bash "$WRAPPER_TEST_DIR/wrapper" \
   >"$WRAPPER_TEST_DIR/mihomo.out" 2>"$WRAPPER_TEST_DIR/mihomo.err" || mihomo_status=$?
-[ "$mihomo_status" -ne 0 ] || fail 'an active Mihomo transparent proxy must block an Actions deployment'
+[ "$mihomo_status" -ne 0 ] || fail 'an active Mihomo without verified non-transparent config must fail closed'
 grep -Fq 'Mihomo transparent proxy is active; refusing non-direct deployment' "$WRAPPER_TEST_DIR/mihomo.err" || fail 'active Mihomo must report a clear direct-network error'
 [ ! -s "$WRAPPER_TEST_DIR/sudo-calls" ] || fail 'active Mihomo must block deployment before fetching or executing code'
+
+printf '%s\n' \
+  'mixed-port: 7890' \
+  'tun:' \
+  '  enable: true' \
+  >"$WRAPPER_TEST_DIR/mihomo-tun.yaml"
+rm -f "$WRAPPER_TEST_DIR/sudo-calls"
+mihomo_tun_status=0
+MIHOMO_ACTIVE=1 MIHOMO_CONFIG="$WRAPPER_TEST_DIR/mihomo-tun.yaml" SUDO_CALL_LOG="$WRAPPER_TEST_DIR/sudo-calls" \
+  PATH="$WRAPPER_TEST_DIR/bin:$PATH" /bin/bash "$WRAPPER_TEST_DIR/wrapper" \
+  >"$WRAPPER_TEST_DIR/mihomo-tun.out" 2>"$WRAPPER_TEST_DIR/mihomo-tun.err" || mihomo_tun_status=$?
+[ "$mihomo_tun_status" -ne 0 ] || fail 'an active Mihomo with tun.enable: true must block deployment'
+[ ! -s "$WRAPPER_TEST_DIR/sudo-calls" ] || fail 'tun.enable: true must block before sudo'
+
+printf '%s\n' \
+  'mixed-port: 7890' \
+  'tun:' \
+  '  enable: false' \
+  >"$WRAPPER_TEST_DIR/mihomo-proxy.yaml"
+rm -f "$WRAPPER_TEST_DIR/sudo-calls"
+mihomo_dev_status=0
+MIHOMO_ACTIVE=1 MIHOMO_TUN_LINK=1 MIHOMO_CONFIG="$WRAPPER_TEST_DIR/mihomo-proxy.yaml" SUDO_CALL_LOG="$WRAPPER_TEST_DIR/sudo-calls" \
+  PATH="$WRAPPER_TEST_DIR/bin:$PATH" /bin/bash "$WRAPPER_TEST_DIR/wrapper" \
+  >"$WRAPPER_TEST_DIR/mihomo-dev.out" 2>"$WRAPPER_TEST_DIR/mihomo-dev.err" || mihomo_dev_status=$?
+[ "$mihomo_dev_status" -ne 0 ] || fail 'an active Mihomo TUN device must block deployment even if config says tun.enable: false'
+[ ! -s "$WRAPPER_TEST_DIR/sudo-calls" ] || fail 'active Mihomo TUN device must block before sudo'
+
+rm -f "$PROBE_OUTPUT" "$WRAPPER_TEST_DIR/sudo-calls"
+if ! MIHOMO_ACTIVE=1 MIHOMO_TUN_LINK=0 MIHOMO_CONFIG="$WRAPPER_TEST_DIR/mihomo-proxy.yaml" \
+  PATH="$WRAPPER_TEST_DIR/bin:$PATH" /bin/bash "$WRAPPER_TEST_DIR/wrapper" \
+  >"$WRAPPER_TEST_DIR/mihomo-port.out" 2>"$WRAPPER_TEST_DIR/mihomo-port.err"; then
+  sed 's/^/mihomo-port: /' "$WRAPPER_TEST_DIR/mihomo-port.err" >&2
+  fail 'non-transparent port-proxy Mihomo (tun.enable: false, no Mihomo TUN device) must allow direct deployment'
+fi
+[ -f "$PROBE_OUTPUT" ] || fail 'non-transparent Mihomo deployment wrapper did not execute auto_deploy probe'
 
 echo 'PASS: Tencent bootstrap, final short-domain ingress, and direct Actions wrapper match the contract'

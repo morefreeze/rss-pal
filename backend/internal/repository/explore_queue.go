@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -334,6 +335,73 @@ func (r *ExploreQueueRepository) RetryRelated(taskID, runID int, leaseToken stri
 func (r *ExploreQueueRepository) InvalidateRelated(taskID, runID int, leaseToken string, cause error) error {
 	result, err := r.db.Exec(`UPDATE explore_related_tasks SET status='invalid',completed_at=CURRENT_TIMESTAMP,last_error=$4,lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=$1 AND run_id=$2 AND status='leased' AND lease_token=$3 AND lease_expires_at>CURRENT_TIMESTAMP`, taskID, runID, leaseToken, clipExploreError(cause))
 	return expectExploreLeaseTransition(result, err, taskID)
+}
+
+// RenewRunLeases extends lease_expires_at for still-leased tasks belonging to
+// one fenced run/token pair across both explore queues. It intentionally leaves
+// updated_at untouched so opsmonitor stall detection still tracks real progress.
+func (r *ExploreQueueRepository) RenewRunLeases(ctx context.Context, runID int, leaseToken string, leaseDuration time.Duration) (int64, error) {
+	seconds, err := exploreLeaseSeconds(leaseDuration)
+	if err != nil {
+		return 0, err
+	}
+	if runID <= 0 || leaseToken == "" {
+		return 0, nil
+	}
+	res1, err := r.db.ExecContext(ctx, `
+		UPDATE explore_fetch_queue
+		SET lease_expires_at = CURRENT_TIMESTAMP + make_interval(secs => $3)
+		WHERE run_id = $1 AND status = 'leased' AND lease_token = $2 AND lease_expires_at > CURRENT_TIMESTAMP
+	`, runID, leaseToken, seconds)
+	if err != nil {
+		return 0, err
+	}
+	n1, err := res1.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	res2, err := r.db.ExecContext(ctx, `
+		UPDATE explore_related_tasks
+		SET lease_expires_at = CURRENT_TIMESTAMP + make_interval(secs => $3)
+		WHERE run_id = $1 AND status = 'leased' AND lease_token = $2 AND lease_expires_at > CURRENT_TIMESTAMP
+	`, runID, leaseToken, seconds)
+	if err != nil {
+		return n1, err
+	}
+	n2, err := res2.RowsAffected()
+	return n1 + n2, err
+}
+
+// ExpireRunLeases immediately expires still-leased tasks held by this fenced
+// run/token pair (used on graceful shutdown so the next worker recovers
+// remaining tasks immediately without waiting for the lease TTL or burning
+// retry attempts).
+func (r *ExploreQueueRepository) ExpireRunLeases(ctx context.Context, runID int, leaseToken string) (int64, error) {
+	if runID <= 0 || leaseToken == "" {
+		return 0, nil
+	}
+	res1, err := r.db.ExecContext(ctx, `
+		UPDATE explore_fetch_queue
+		SET lease_expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+		WHERE run_id = $1 AND status = 'leased' AND lease_token = $2 AND lease_expires_at > CURRENT_TIMESTAMP
+	`, runID, leaseToken)
+	if err != nil {
+		return 0, err
+	}
+	n1, err := res1.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	res2, err := r.db.ExecContext(ctx, `
+		UPDATE explore_related_tasks
+		SET lease_expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+		WHERE run_id = $1 AND status = 'leased' AND lease_token = $2 AND lease_expires_at > CURRENT_TIMESTAMP
+	`, runID, leaseToken)
+	if err != nil {
+		return n1, err
+	}
+	n2, err := res2.RowsAffected()
+	return n1 + n2, err
 }
 
 // RecoverExpired reassigns the oldest expired lease set to a new owner while

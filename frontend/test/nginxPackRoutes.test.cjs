@@ -62,7 +62,10 @@ test('real nginx forwards slugs, confines malformed paths, falls back on outage,
     for (const path of ['/internal/pack-page', '/internal/pack-page/chinese', '/packs/../internal/pack-page']) request('rss.morefreeze.top', path, 404)
     for (const path of ['/packs', '/packs/chinese', '/packs/engineering', '/login', '/index.html', '/Abc12345678_', '/Abc1234567890']) request('r.morefreeze.top', path, 404)
     docker(['rm', '-f', upstream])
-    assert.ok(request('rss.morefreeze.top', '/packs').stdout.includes('fallback shell'))
+    // Warm public pages remain available during an upstream outage; a cold
+    // cache key must still reach the existing SPA recovery shell.
+    assert.equal(request('rss.morefreeze.top', '/packs').stdout, 'pack endpoint: /internal/pack-page')
+    assert.ok(request('rss.morefreeze.top', '/packs?cache_miss=outage').stdout.includes('fallback shell'))
   } finally {
     spawnSync('docker', ['rm', '-f', gateway, upstream], { encoding: 'utf8' })
     spawnSync('docker', ['network', 'rm', network], { encoding: 'utf8' })

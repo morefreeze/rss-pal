@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminMonitoringPage from '../src/pages/AdminMonitoringPage'
 
-const api = vi.hoisted(() => ({ getAdminMonitoring: vi.fn() }))
+const api = vi.hoisted(() => ({ getAdminMonitoring: vi.fn(), resetAdminMonitoringAIRetries: vi.fn() }))
 vi.mock('../src/api/monitoring', () => api)
 
 describe('管理员运行监控', () => {
@@ -232,4 +232,22 @@ it('展示核心稳定性并明确无样本和不可用指标', async () => {
   expect(within(section).getByText('1.25')).toBeTruthy()
   expect(within(section).getByText('20.0%')).toBeTruthy()
   expect(within(section).getByText('无样本')).toBeTruthy()
+  expect(within(section).getAllByRole('button', { name: '重置重试' })).toHaveLength(1)
+})
+
+it('支持在核心稳定性面板一键重置耗尽的 AI 重试任务', async () => {
+  api.getAdminMonitoring.mockClear().mockResolvedValue({ ...snapshot, stability: {
+    process: 'api', at: snapshot.generated_at, ai_status: 'available',
+    ai: [{ task: 'summary', completed: 5, failed: 0, terminal_failed: 0, failure_ratio: 0 },
+      { task: 'classification', completed: 5, failed: 1, terminal_failed: 1, failure_ratio: .2 }],
+    pools: {}, disk_path: '/backups', disk_free_ratio: 0.5, heap_alloc_bytes: 1048576,
+    runtime_sys_bytes: 2097152, cgroup_bytes: null, cgroup_limit_bytes: null,
+  } })
+  api.resetAdminMonitoringAIRetries.mockClear().mockResolvedValue({ task: 'classification', reset_count: 1 })
+  render(<AdminMonitoringPage user={{ is_admin: true }} />)
+  const btn = await screen.findByRole('button', { name: '重置重试' })
+  fireEvent.click(btn)
+  await waitFor(() => expect(api.resetAdminMonitoringAIRetries).toHaveBeenCalledWith('classification'))
+  await screen.findByText('已重置 1 条分类耗尽任务，worker 将自动重新处理')
+  await waitFor(() => expect(api.getAdminMonitoring).toHaveBeenCalledTimes(2))
 })

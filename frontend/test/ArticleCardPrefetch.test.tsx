@@ -96,9 +96,9 @@ describe('ArticleCard detail prefetch', () => {
     )
 
     const source = screen.getByRole('link', { name: '查看 Source Feed 的文章' })
-    expect(source.getAttribute('href')).toBe('/articles?saved=1&feed_id=3')
+    expect(source.getAttribute('href')).toBe('/articles?feed_id=3')
     fireEvent.click(source)
-    expect(onSourceFilter).toHaveBeenCalledWith(3, '/articles?saved=1&feed_id=3')
+    expect(onSourceFilter).toHaveBeenCalledWith(3, '/articles?feed_id=3')
     expect(onOpen).not.toHaveBeenCalled()
     expect(sessionStorage.getItem('selectedFeed')).toBe('3')
   })

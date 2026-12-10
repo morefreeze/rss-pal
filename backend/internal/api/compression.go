@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+
 	gingzip "github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 )
@@ -8,7 +10,7 @@ import (
 // ResponseCompression keeps streaming routes outside the gzip writer, whose
 // underlying Flush does not flush compressed application frames.
 func ResponseCompression() gin.HandlerFunc {
-	return gingzip.Gzip(
+	compress := gingzip.Gzip(
 		gingzip.DefaultCompression,
 		gingzip.WithExcludedExtensions([]string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mp3", ".woff", ".woff2"}),
 		gingzip.WithExcludedPathsRegexs([]string{
@@ -20,4 +22,32 @@ func ResponseCompression() gin.HandlerFunc {
 			"/api/media/youtube/.*",
 		}),
 	)
+	return func(c *gin.Context) {
+		original := c.Writer
+		// gin-contrib/gzip v1 closes an empty gzip stream even on 304. Keep
+		// those footer bytes off bodyless responses, including cache hits.
+		c.Writer = &bodylessCompressionWriter{ResponseWriter: original, head: c.Request.Method == http.MethodHead}
+		defer func() { c.Writer = original }()
+		compress(c)
+		if bodylessStatus(original.Status()) || c.Request.Method == http.MethodHead {
+			c.Header("Content-Encoding", "")
+			c.Header("Content-Length", "")
+		}
+	}
+}
+
+func bodylessStatus(status int) bool {
+	return status < 200 || status == http.StatusNoContent || status == http.StatusNotModified
+}
+
+type bodylessCompressionWriter struct {
+	gin.ResponseWriter
+	head bool
+}
+
+func (w *bodylessCompressionWriter) Write(data []byte) (int, error) {
+	if w.head || bodylessStatus(w.Status()) {
+		return len(data), nil
+	}
+	return w.ResponseWriter.Write(data)
 }

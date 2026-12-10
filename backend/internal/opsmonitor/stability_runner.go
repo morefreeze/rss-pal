@@ -54,7 +54,11 @@ func retainUnknownIncidents(m Stability, alerts, previous []Alert) []Alert {
 func StartStabilityMonitor(process string, db *sql.DB, service *Service) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	channels, issues := alertChannels()
+	configDB := db
+	if service != nil && service.db != nil {
+		configDB = service.db
+	}
+	channels, issues := alertChannelsWithTargetStore(NewSQLFeishuTargetStore(configDB))
 	for _, issue := range issues {
 		log.Printf("ops alert configuration: %s", issue)
 	}

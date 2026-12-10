@@ -1,8 +1,10 @@
-export function buildFeedFilterPath(feedId: number, search = ''): string {
+export function buildFeedFilterPath(feedId: number, search = '', feedType?: string): string {
   const normalizedSearch = search.startsWith('?') ? search.slice(1) : search
   const params = new URLSearchParams(normalizedSearch)
   params.set('feed_id', String(feedId))
-  params.delete('view')
+  if (feedType === 'clip') params.set('view', 'clip')
+  else params.delete('view')
+  params.delete('saved')
   const query = params.toString()
   return query ? `/articles?${query}` : '/articles'
 }

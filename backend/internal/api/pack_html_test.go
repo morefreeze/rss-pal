@@ -81,7 +81,7 @@ func packHeadValues(t *testing.T, body string) map[string][]string {
 }
 
 func TestPackHTMLMetadata(t *testing.T) {
-	for _, slug := range []string{"", "chinese", "engineering", "product"} {
+	for _, slug := range []string{"", "chinese", "engineering", "product", "ai-deep", "science-ideas", "geek-life"} {
 		t.Run(slug, func(t *testing.T) {
 			body := injectPackMetadata(packTestShell, slug)
 			values := packHeadValues(t, body)

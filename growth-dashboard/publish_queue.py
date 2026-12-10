@@ -1,0 +1,424 @@
+"""Persistent 3-day scheduled publishing & review queue for RSS Pal Growth Dashboard."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+CST = timezone(timedelta(hours=8))
+QUEUE_FILENAME = "publish-queue.json"
+ASSETS_DIRNAME = "queue-assets"
+
+VALID_PLATFORMS = {"xiaohongshu", "x", "jike", "wechat"}
+VALID_STATUSES = {
+    "pending_review",
+    "approved",
+    "rejected",
+    "ai_reviewing",
+    "ai_approved",
+    "ai_rejected",
+    "published",
+    "awaiting_qr",
+    "failed",
+}
+EDITABLE_STATUSES = {"pending_review", "approved", "rejected", "ai_rejected", "failed"}
+DUE_ELIGIBLE_STATUSES = {"pending_review", "approved"}
+
+_QUEUE_LOCK = threading.Lock()
+
+# Static pre-flight compliance patterns for Xiaohongshu (zero URLs / domain dots / traffic-diversion terms)
+_XHS_FORBIDDEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"https?://|www\.", re.IGNORECASE), "包含网址链接（http/www），小红书极易判推广其他平台"),
+    (re.compile(r"\b[a-z0-9-]+\.(?:com|cn|top|io|dev|net|org|me|app|st|ai)\b", re.IGNORECASE), "包含疑似域名点号（如 .top/.com/.st），易触发 OCR/文本限流"),
+    (re.compile(r"(?:点击|点开|打开)(?:链接|首页|主页|最后一张图)|访问地址|免费注册|邀请码|微信收藏夹|公众号"), "包含高危站外导流或竞品平台词汇"),
+]
+
+
+def _now_cst(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(CST)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=CST)
+    return now.astimezone(CST)
+
+
+def parse_cst_time(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=CST)
+        except ValueError:
+            continue
+    return None
+
+
+def normalize_scheduled_at(raw: str) -> str:
+    dt = parse_cst_time(raw)
+    if dt is None:
+        raise ValueError("scheduled_at 必须为 YYYY-MM-DD HH:MM 格式（北京时间）")
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def lint_queue_item(item: dict[str, Any]) -> list[str]:
+    """Return non-fatal compliance warnings for an item (strict for Xiaohongshu)."""
+    warnings: list[str] = []
+    platform = str(item.get("platform") or "")
+    title = str(item.get("title") or "").strip()
+    body = str(item.get("body") or "").strip()
+
+    if platform == "xiaohongshu":
+        if not title:
+            warnings.append("小红书笔记必须填写标题")
+        elif len(title) > 20:
+            warnings.append(f"小红书标题超过 20 字限制（当前 {len(title)} 字）")
+        combined = f"{title}\n{body}"
+        for pat, msg in _XHS_FORBIDDEN_PATTERNS:
+            if pat.search(combined):
+                warnings.append(msg)
+        images = item.get("images") or []
+        if not images:
+            warnings.append("尚未挂载小红书配图（建议提前渲染 4 张 900×1200 卡片以便预览）")
+    elif platform == "x":
+        if len(body) > 280 and not any("\u4e00" <= ch <= "\u9fff" for ch in body):
+            warnings.append("英文推文超过 280 字符限制")
+        elif len(body) > 140 and sum(2 if "\u4e00" <= ch <= "\u9fff" else 1 for ch in body) > 280:
+            warnings.append("中文推文加权长度超过 280 字符上限，建议精简")
+    elif platform == "wechat":
+        if not title:
+            warnings.append("公众号文章必须填写标题")
+        elif len(title) > 64:
+            warnings.append(f"公众号标题超过 64 字限制（当前 {len(title)} 字）")
+    return warnings
+
+
+def _queue_path(orca_dir: str) -> str:
+    return os.path.join(orca_dir, QUEUE_FILENAME)
+
+
+def _default_doc(now: datetime | None = None) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "updated_at": _now_cst(now).strftime("%Y-%m-%d %H:%M:%S"),
+        "horizon_days": 3,
+        "items": [],
+    }
+
+
+def _read_raw_unlocked(orca_dir: str) -> dict[str, Any]:
+    path = _queue_path(orca_dir)
+    if not os.path.isfile(path):
+        return _default_doc()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return _default_doc()
+        items = data.get("items")
+        if not isinstance(items, list):
+            data["items"] = []
+        return data
+    except (OSError, json.JSONDecodeError):
+        return _default_doc()
+
+
+def _write_raw_unlocked(orca_dir: str, doc: dict[str, Any], now: datetime | None = None) -> None:
+    os.makedirs(orca_dir, exist_ok=True)
+    doc["schema_version"] = 1
+    doc["horizon_days"] = int(doc.get("horizon_days") or 3)
+    doc["updated_at"] = _now_cst(now).strftime("%Y-%m-%d %H:%M:%S")
+    path = _queue_path(orca_dir)
+    fd, tmp_path = tempfile.mkstemp(prefix=".publish-queue-", suffix=".tmp", dir=orca_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _sanitize_images(images: Any) -> list[str]:
+    if not isinstance(images, list):
+        return []
+    cleaned: list[str] = []
+    for raw in images:
+        if not isinstance(raw, str):
+            continue
+        rel = raw.strip().replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/"):
+            continue
+        cleaned.append(rel)
+    return cleaned
+
+
+def _sanitize_topics(topics: Any) -> list[str]:
+    if isinstance(topics, str):
+        parts = re.split(r"[,，\s#]+", topics)
+        return [p.strip() for p in parts if p.strip()][:10]
+    if isinstance(topics, list):
+        return [str(p).strip().lstrip("#") for p in topics if str(p).strip()][:10]
+    return []
+
+
+def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
+    out = dict(item)
+    sched_dt = parse_cst_time(out.get("scheduled_at"))
+    status = str(out.get("status") or "pending_review")
+    remaining_sec: int | None = None
+    is_due = False
+    within_3d = False
+    if sched_dt is not None:
+        delta = int((sched_dt - now).total_seconds())
+        remaining_sec = max(0, delta)
+        is_due = delta <= 0 and status in DUE_ELIGIBLE_STATUSES
+        within_3d = sched_dt <= (now + timedelta(days=3))
+
+    images = _sanitize_images(out.get("images"))
+    out["images"] = images
+    out["image_urls"] = [f"/api/queue-assets/{rel}" for rel in images]
+    out["topics"] = _sanitize_topics(out.get("topics"))
+    out["remaining_seconds"] = remaining_sec
+    out["is_due"] = is_due
+    out["within_3d"] = within_3d
+    out["compliance_warnings"] = lint_queue_item(out)
+    out["can_edit"] = status in EDITABLE_STATUSES
+    return out
+
+
+def load_queue(orca_dir: str, now_cst: datetime | None = None) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+    raw_items = doc.get("items", [])
+    enriched = [_enrich_item(it, now) for it in raw_items if isinstance(it, dict)]
+
+    # Sort: unpublished items by scheduled_at asc first, then published/finalized by scheduled_at desc
+    def sort_key(it: dict[str, Any]):
+        is_done = it.get("status") in ("published", "awaiting_qr")
+        ts = it.get("scheduled_at") or "9999-99-99 99:99"
+        return (1 if is_done else 0, ts)
+
+    enriched.sort(key=sort_key)
+
+    counts = {
+        "total": len(enriched),
+        "pending_review": sum(1 for i in enriched if i.get("status") == "pending_review"),
+        "approved": sum(1 for i in enriched if i.get("status") in ("approved", "ai_approved")),
+        "rejected": sum(1 for i in enriched if i.get("status") in ("rejected", "ai_rejected")),
+        "published": sum(1 for i in enriched if i.get("status") == "published"),
+        "awaiting_qr": sum(1 for i in enriched if i.get("status") == "awaiting_qr"),
+        "due_now": sum(1 for i in enriched if i.get("is_due")),
+        "upcoming_3d": sum(
+            1
+            for i in enriched
+            if i.get("status") in ("pending_review", "approved") and i.get("within_3d")
+        ),
+    }
+
+    return {
+        "schema_version": doc.get("schema_version", 1),
+        "updated_at": doc.get("updated_at"),
+        "horizon_days": int(doc.get("horizon_days") or 3),
+        "server_time_cst": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "counts": counts,
+        "items": enriched,
+    }
+
+
+def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime | None = None) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    platform = str(payload.get("platform") or "").strip().lower()
+    if platform not in VALID_PLATFORMS:
+        raise ValueError(f"不支持的平台: {platform}（仅支持 {', '.join(sorted(VALID_PLATFORMS))}）")
+
+    title = str(payload.get("title") or "").strip()
+    body = str(payload.get("body") or "").strip()
+    if not body:
+        raise ValueError("正文内容不能为空")
+    if platform in ("xiaohongshu", "wechat") and not title:
+        raise ValueError("小红书和公众号稿件必须填写标题")
+
+    scheduled_at = normalize_scheduled_at(str(payload.get("scheduled_at") or ""))
+    status = str(payload.get("status") or "pending_review").strip()
+    if status not in ("pending_review", "approved"):
+        status = "pending_review"
+
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    item_id = str(payload.get("id") or "").strip()
+    if not item_id or not re.match(r"^[a-zA-Z0-9_-]{4,64}$", item_id):
+        stamp = parse_cst_time(scheduled_at).strftime("%Y%m%d-%H%M")
+        item_id = f"post-{stamp}-{platform}-{uuid.uuid4().hex[:6]}"
+
+    item: dict[str, Any] = {
+        "id": item_id,
+        "platform": platform,
+        "title": title,
+        "body": body,
+        "topics": _sanitize_topics(payload.get("topics")),
+        "images": _sanitize_images(payload.get("images")),
+        "scheduled_at": scheduled_at,
+        "status": status,
+        "created_at": now_str,
+        "updated_at": now_str,
+        "author": str(payload.get("author") or "human").strip() or "human",
+        "strategy_note": str(payload.get("strategy_note") or "").strip(),
+        "human_review": {
+            "decision": "approved" if status == "approved" else None,
+            "note": "",
+            "reviewed_at": now_str if status == "approved" else None,
+        },
+        "ai_review": {
+            "reviewer": None,
+            "decision": None,
+            "summary": "",
+            "checklist": [],
+            "reviewed_at": None,
+        },
+        "publish_result": {
+            "published_at": None,
+            "external_id": None,
+            "url": None,
+            "audit_status": None,
+            "error": None,
+        },
+    }
+
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+        if any(it.get("id") == item_id for it in doc["items"]):
+            raise ValueError(f"计划稿 ID 已存在: {item_id}")
+        doc["items"].append(item)
+        _write_raw_unlocked(orca_dir, doc, now=now)
+
+    return _enrich_item(item, now)
+
+
+def update_queue_item(
+    orca_dir: str,
+    item_id: str,
+    payload: dict[str, Any],
+    now_cst: datetime | None = None,
+) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+        target = next((it for it in doc["items"] if it.get("id") == item_id), None)
+        if target is None:
+            raise KeyError(f"未找到计划稿: {item_id}")
+        if target.get("status") not in EDITABLE_STATUSES:
+            raise ValueError(f"当前状态 {target.get('status')} 不允许编辑")
+
+        if "platform" in payload:
+            platform = str(payload["platform"] or "").strip().lower()
+            if platform not in VALID_PLATFORMS:
+                raise ValueError(f"不支持的平台: {platform}")
+            target["platform"] = platform
+        if "title" in payload:
+            target["title"] = str(payload["title"] or "").strip()
+        if "body" in payload:
+            body = str(payload["body"] or "").strip()
+            if not body:
+                raise ValueError("正文内容不能为空")
+            target["body"] = body
+        if "topics" in payload:
+            target["topics"] = _sanitize_topics(payload["topics"])
+        if "images" in payload:
+            target["images"] = _sanitize_images(payload["images"])
+        if "scheduled_at" in payload:
+            target["scheduled_at"] = normalize_scheduled_at(str(payload["scheduled_at"] or ""))
+        if "strategy_note" in payload:
+            target["strategy_note"] = str(payload["strategy_note"] or "").strip()
+
+        if target["platform"] in ("xiaohongshu", "wechat") and not target.get("title"):
+            raise ValueError("小红书和公众号稿件必须填写标题")
+
+        # If user edited a previously rejected/failed post and asked to reopen or didn't specify status
+        if payload.get("reopen") is True and target.get("status") in ("rejected", "ai_rejected", "failed"):
+            target["status"] = "pending_review"
+            target["human_review"] = {"decision": None, "note": "", "reviewed_at": None}
+
+        target["updated_at"] = now_str
+        _write_raw_unlocked(orca_dir, doc, now=now)
+        updated = dict(target)
+
+    return _enrich_item(updated, now)
+
+
+def review_queue_item(
+    orca_dir: str,
+    item_id: str,
+    decision: str,
+    note: str = "",
+    now_cst: datetime | None = None,
+) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    norm = str(decision or "").strip().lower()
+    if norm not in ("approved", "rejected", "pending"):
+        raise ValueError("decision 必须为 approved、rejected 或 pending")
+
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+        target = next((it for it in doc["items"] if it.get("id") == item_id), None)
+        if target is None:
+            raise KeyError(f"未找到计划稿: {item_id}")
+        if target.get("status") in ("published", "ai_reviewing"):
+            raise ValueError(f"当前状态 {target.get('status')} 无法变更审核状态")
+
+        if norm == "approved":
+            target["status"] = "approved"
+            target["human_review"] = {"decision": "approved", "note": note.strip(), "reviewed_at": now_str}
+        elif norm == "rejected":
+            target["status"] = "rejected"
+            target["human_review"] = {"decision": "rejected", "note": note.strip(), "reviewed_at": now_str}
+        else:
+            target["status"] = "pending_review"
+            target["human_review"] = {"decision": None, "note": note.strip(), "reviewed_at": None}
+
+        target["updated_at"] = now_str
+        _write_raw_unlocked(orca_dir, doc, now=now)
+        updated = dict(target)
+
+    return _enrich_item(updated, now)
+
+
+def delete_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+        idx = next((i for i, it in enumerate(doc["items"]) if it.get("id") == item_id), None)
+        if idx is None:
+            raise KeyError(f"未找到计划稿: {item_id}")
+        if doc["items"][idx].get("status") == "published":
+            raise ValueError("已发布的稿件不可删除，以保留审计台账")
+        removed = doc["items"].pop(idx)
+        _write_raw_unlocked(orca_dir, doc, now=now)
+    return removed
+
+
+def get_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None) -> dict[str, Any]:
+    now = _now_cst(now_cst)
+    with _QUEUE_LOCK:
+        doc = _read_raw_unlocked(orca_dir)
+    target = next((it for it in doc.get("items", []) if isinstance(it, dict) and it.get("id") == item_id), None)
+    if target is None:
+        raise KeyError(f"未找到计划稿: {item_id}")
+    return _enrich_item(target, now)
+
+
+def get_due_items(orca_dir: str, now_cst: datetime | None = None) -> list[dict[str, Any]]:
+    data = load_queue(orca_dir, now_cst=now_cst)
+    return [it for it in data["items"] if it.get("is_due")]

@@ -209,8 +209,16 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
   return (
     <main className="public-reader">
       <header className="public-reader-brand">
-        <span>RSS Pal</span>
-        <span className="text-muted">· 分享文章</span>
+        <div className="public-reader-brand-left">
+          <a href={MAIN_SITE_ORIGIN} className="public-reader-brand-link">RSS Pal</a>
+          <span className="text-muted">· 分享文章</span>
+        </div>
+        <div className="public-reader-brand-actions">
+          <a className="public-reader-brand-secondary" href={`${MAIN_SITE_ORIGIN}/packs`} onClick={() => emitFunnel('cta_click', 'share')}>精选源合集</a>
+          <a className="public-reader-brand-cta" href={registerURL} onClick={() => emitFunnel('cta_click', 'share')}>
+            {primaryIntent.kind === 'subscribe' ? '免费订阅此源' : '免费使用'}
+          </a>
+        </div>
       </header>
 
       <section className="card public-reader-share" aria-label="分享文章">
@@ -249,6 +257,7 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
             <a className="public-reader-primary-cta" href={registerURL} onClick={() => emitFunnel('cta_click', 'share')}>
               {primaryIntent.kind === 'subscribe' ? '免费订阅此来源' : '免费使用 RSS Pal'}
             </a>
+            <a href={`${MAIN_SITE_ORIGIN}/packs`} onClick={() => emitFunnel('cta_click', 'share')}>先逛 6 组精选合集（含 OPML）</a>
             {primaryIntent.kind === 'subscribe' && <a href={useURL} onClick={() => emitFunnel('cta_click', 'share')}>免费使用 RSS Pal</a>}
             <a href={loginURL}>已有账号？登录</a>
           </div>

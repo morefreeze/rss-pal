@@ -18,14 +18,23 @@ type officialPack struct {
 
 // Kept in sync with the verified frontend set by TestPackFrontendMetadataSync.
 var officialPacks = []officialPack{
-	{"chinese", "中文科技与周刊", "从数字生活到科技新知，每天读一点值得关心的事。", "精选中文科技媒体，把效率工具、开源动态与产品趋势放在一处，用 AI 中文摘要先了解重点，再读感兴趣的全文。", []officialPackFeed{
-		{"少数派", "https://sspai.com/feed"}, {"Solidot", "https://www.solidot.org/index.rss"}, {"极客公园", "https://www.geekpark.net/rss"},
+	{"chinese", "中文科技与周刊", "从每周科技周刊到一手译介，把高质量中文信源收进一处。", "精选阮一峰周刊、宝玉译介、少数派与 Solidot，用 AI 中文摘要先抓重点，再读感兴趣的全文。", []officialPackFeed{
+		{"阮一峰的网络日志", "https://www.ruanyifeng.com/blog/atom.xml"}, {"宝玉的分享", "https://baoyu.io/feed.xml"}, {"少数派", "https://sspai.com/feed"}, {"Solidot", "https://www.solidot.org/index.rss"},
 	}},
-	{"engineering", "AI 与工程前沿", "连接 AI 研究、工程实践与开发者工具。", "从 GitHub 工程实践到 Lil’Log 技术长文，再到中文 AI 动态，用 AI 中文摘要跨过语言门槛，找到值得深入研究的内容。", []officialPackFeed{
-		{"The GitHub Blog", "https://github.blog/feed/"}, {"Lil’Log", "https://lilianweng.github.io/index.xml"}, {"量子位", "https://www.qbitai.com/feed"},
+	{"engineering", "AI 与工程前沿", "直连 OpenAI 官方、AI 研究博客与一线工程实践。", "把 OpenAI 官方发布、Lil’Log 硬核长文、GitHub 工程实践与中文 AI 动向放在一处，用 30 秒中文要点跨过英文长文门槛。", []officialPackFeed{
+		{"OpenAI News", "https://openai.com/news/rss.xml"}, {"Lil’Log", "https://lilianweng.github.io/index.xml"}, {"The GitHub Blog", "https://github.blog/feed/"}, {"量子位", "https://www.qbitai.com/feed"},
 	}},
-	{"product", "独立开发与产品思考", "从一个想法，到一个有人愿意用的产品。", "发现开发者社区的讨论、自托管开源应用和 Web 设计实践，用 AI 中文摘要筛选灵感，把注意力留给产品本身。", []officialPackFeed{
-		{"Hacker News", "https://news.ycombinator.com/rss"}, {"selfh.st", "https://selfh.st/rss/"}, {"Smashing Magazine", "https://www.smashingmagazine.com/feed/"},
+	{"product", "独立开发与产品思考", "从一个想法，到一个有人愿意天天打开的产品。", "聚合 Hacker News、Lenny 产品增长专栏、selfh.st 自托管清单与 Smashing Magazine 设计实践，把注意力留给产品打磨。", []officialPackFeed{
+		{"Hacker News", "https://news.ycombinator.com/rss"}, {"Lenny’s Newsletter", "https://www.lennysnewsletter.com/feed"}, {"selfh.st", "https://selfh.st/rss/"}, {"Smashing Magazine", "https://www.smashingmagazine.com/feed/"},
+	}},
+	{"ai-deep", "硅谷 AI 深度洞察", "告别二手惊叹体快讯，直接读懂一线学者与产业观察。", "覆盖 Ethan Mollick 实用 AI 研究、Last Week in AI 周报、Platformer 硅谷深度报道与极客公园商业趋势，每天 5 分钟对齐前沿认知。", []officialPackFeed{
+		{"One Useful Thing", "https://www.oneusefulthing.org/feed"}, {"Last Week in AI", "https://lastweekin.ai/feed"}, {"Platformer", "https://www.platformer.news/feed"}, {"极客公园", "https://www.geekpark.net/rss"},
+	}},
+	{"science-ideas", "科学前沿与深度思辨", "跳出短期热点，读点能沉淀五年的科学与人文长文。", "汇聚 Nature、Science 权威科学动态与 Aeon、The Honest Broker 深度专栏，用结构化中文要点轻松初筛英文长篇。", []officialPackFeed{
+		{"Nature 最新研究", "https://www.nature.com/nature.rss"}, {"Science", "https://www.science.org/rss/news_current.xml"}, {"Aeon", "https://aeon.co/feed.rss"}, {"The Honest Broker", "https://www.honest-broker.com/feed"},
+	}},
+	{"geek-life", "极客与数字生活", "苹果生态、电子阅读、游戏文化与极客幽默一次收齐。", "把 MacRumors、书伴、机核与 xkcd 装进安静的订阅流，周末翻一翻也能收获轻松有趣的好内容。", []officialPackFeed{
+		{"MacRumors", "https://www.macrumors.com/macrumors.xml"}, {"书伴", "https://bookfere.com/feed"}, {"机核", "https://www.gcores.com/rss"}, {"xkcd", "https://xkcd.com/rss.xml"},
 	}},
 }
 
@@ -48,7 +57,7 @@ func (h *PackHTMLHandler) GetHTML(c *gin.Context) {
 
 func injectPackMetadata(shell, slug string) string {
 	title := "精选订阅合集"
-	description := "RSS Pal 官方精选 RSS 订阅合集：中文科技与周刊、AI 与工程前沿、独立开发与产品思考。一键订阅，搭配 AI 中文摘要，开始安静地阅读。"
+	description := "RSS Pal 官方精选 6 组共 24 个高质量 RSS 订阅合集：中文科技与周刊、AI 与工程前沿、独立开发与产品思考、硅谷 AI 深度洞察、科学前沿与深度思辨、极客与数字生活。支持免登录导出 OPML 与一键订阅。"
 	canonical := shareMainOrigin + "/packs"
 	found := slug == ""
 	for _, pack := range officialPacks {

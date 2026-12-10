@@ -416,7 +416,8 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 		return
 	}
 
-	summaryCtx, cancelSummary := context.WithTimeout(c.Request.Context(), 6*time.Minute)
+	clientCtx := c.Request.Context()
+	summaryCtx, cancelSummary := context.WithTimeout(clientCtx, 6*time.Minute)
 	defer cancelSummary()
 	c.Request = c.Request.WithContext(summaryCtx)
 	token, claimErr := h.articleRepo.ClaimSummary(c.Request.Context(), id, true)
@@ -431,7 +432,7 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 	settled := false
 	failUnsettled := func() {
 		if !settled {
-			_ = h.articleRepo.FailSummary(id, token, errors.New("总结未完成，请重试"))
+			h.recordManualSummaryFailure(clientCtx, id, token, errors.New("总结未完成，请重试"))
 		}
 	}
 	if _, hasTx := c.Get(CtxKeyTx); hasTx {
@@ -439,7 +440,7 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 	} else {
 		defer failUnsettled()
 	}
-	afterRollback(c, func() { _ = h.articleRepo.FailSummary(id, token, errors.New("保存总结失败，请重试")) })
+	afterRollback(c, func() { h.recordManualSummaryFailure(clientCtx, id, token, errors.New("保存总结失败，请重试")) })
 	// User keys never reach the server. This legacy path uses site-operated AI only.
 	summarizerToUse := h.summarizer
 
@@ -490,7 +491,7 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 				c.Request.Context(), article, tpl.BriefPrompt, tpl.DetailedPrompt,
 			)
 			if err != nil {
-				_ = h.articleRepo.FailSummary(id, token, err)
+				h.recordManualSummaryFailure(clientCtx, id, token, err)
 				settled = true
 				if writeTaskBudgetError(c, err) {
 					return
@@ -523,7 +524,7 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 	// Default summarization
 	brief, detailed, err = summarizerToUse.Summarize(c.Request.Context(), article)
 	if err != nil {
-		_ = h.articleRepo.FailSummary(id, token, err)
+		h.recordManualSummaryFailure(clientCtx, id, token, err)
 		settled = true
 		if writeTaskBudgetError(c, err) {
 			return
@@ -628,8 +629,13 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 	}
 
 	if serr != nil {
-		log.Printf("summary stream failed article=%d template=%d: %v", id, templateID, serr)
-		_ = h.articleRepo.FailSummary(id, token, serr)
+		if errors.Is(c.Request.Context().Err(), context.Canceled) {
+			log.Printf("summary stream canceled article=%d template=%d: %v", id, templateID, serr)
+			_ = h.articleRepo.CancelSummary(id, token)
+		} else {
+			log.Printf("summary stream failed article=%d template=%d: %v", id, templateID, serr)
+			_ = h.articleRepo.FailSummary(id, token, serr)
+		}
 		stream.stopHeartbeat()
 		if payload, denied := taskBudgetErrorPayload(serr); denied {
 			payload["type"] = "error"
@@ -664,6 +670,14 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 		writeAndFlush(map[string]any{"type": "done"})
 	})
 	return true
+}
+
+func (h *ArticleHandler) recordManualSummaryFailure(clientCtx context.Context, id int, token string, cause error) {
+	if clientCtx != nil && errors.Is(clientCtx.Err(), context.Canceled) {
+		_ = h.articleRepo.CancelSummary(id, token)
+		return
+	}
+	_ = h.articleRepo.FailSummary(id, token, cause)
 }
 
 func writeFrame(c *gin.Context, frame map[string]any) {

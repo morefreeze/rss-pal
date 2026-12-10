@@ -70,6 +70,8 @@ func main() {
 	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db)
 	stopStability := opsmonitor.StartStabilityMonitor("api", db, monitorService)
 	defer stopStability()
+	stopFeishuBot := opsmonitor.StartFeishuAlertBot(adminDB)
+	defer stopFeishuBot()
 	monitorRecorder := opsmonitor.NewRecorder(adminDB)
 	defer monitorRecorder.Close()
 	httpServer := newHTTPServer(cfg.Server)
@@ -114,11 +116,14 @@ func main() {
 	}
 
 	summarizer := ai.NewSummarizerWithModel(cfg.Claude.APIKey, cfg.Claude.BaseURL, cfg.Claude.Model)
+	if err := summarizer.ConfigureFailover(cfg.AI.Failover); err != nil {
+		log.Fatal(err)
+	}
 	summarizer.SetVisionModel(cfg.AI.Vision.Model)
 	summarizer.SetArticleResolver(articleAI.Resolve)
 	summarizerService := service.NewSummarizerService(summarizer)
 
-	backupRunner := backup.NewRunner(adminDB, cfg.Backup.Dir)
+	backupRunner := backup.NewRunner(cfg.Database, cfg.Backup)
 
 	contentFetcher := rss.NewContentFetcher()
 	englifeService, err := englife.NewService(englife.NewSQLStore(adminDB), cfg.EnglifeSessionKey)
@@ -205,8 +210,8 @@ func main() {
 	router.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		c.Writer.Header().Set("Access-Control-Expose-Headers", "X-New-Token, Retry-After")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, If-None-Match")
+		c.Writer.Header().Set("Access-Control-Expose-Headers", "X-New-Token, Retry-After, ETag")
 		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(204)
@@ -222,6 +227,7 @@ func main() {
 	router.GET("/api/internal/health/worker", systemHealthHandler.Worker)
 
 	// Public routes
+	readCache := api.NewReadCache()
 	trafficHandler := api.NewSiteTrafficHandler(adminDB, cfg.Auth.PublicOrigin, shortShareOrigin)
 	trafficLimiter := api.NewShareRateLimiter(120, time.Minute, 4096, time.Now)
 	router.POST("/api/traffic/page-view", trafficLimiter, trafficHandler.Post)
@@ -284,11 +290,13 @@ func main() {
 	router.GET("/api/share/:token/assets/:asset", shareAssetLimit, shareHandler.GetAsset)
 	router.GET("/api/s/:short_code", sharePageLimit, shareHandler.GetShortPublic)
 	router.GET("/api/s/:short_code/assets/:asset", shareAssetLimit, shareHandler.GetShortAsset)
+	publicTryHandler := api.NewPublicTrySummaryHandler(contentFetcher, summarizerService, authBudgetRepo, cfg.JWT.Secret)
+	router.POST("/api/public/try-summary", publicTryHandler.Handle)
 
 	shortcutHandler := api.NewShortcutHandler(repository.NewShortcutRepository(db))
 	router.POST("/api/shortcuts/connect", shortcutHandler.Connect)
 	router.POST("/api/shortcuts/capture",
-		api.PublicTokenMiddleware(db, shortcutHandler.ResolveOwner),
+		api.PublicTokenMiddleware(db, shortcutHandler.ResolveOwner, readCache),
 		api.TaskBudgetMiddleware(taskBudgets, policies),
 		feedHandler.CaptureFromShortcut)
 
@@ -297,18 +305,18 @@ func main() {
 	// bookmarklet_token, opens a per-request tx, and sets app.user_id so
 	// every repository.WithCtx call inside the handler runs under RLS.
 	router.POST("/api/bookmarklet/capture",
-		api.PublicTokenMiddleware(db, bookmarkletHandler.ResolveOwner),
+		api.PublicTokenMiddleware(db, bookmarkletHandler.ResolveOwner, readCache),
 		api.TaskBudgetMiddleware(taskBudgets, policies),
 		bookmarkletHandler.Capture)
 	// PDF capture variants share the same per-user bookmarklet token auth.
 	// capture-pdf takes multipart form-data with the PDF bytes from the
 	// browser; capture-pdf-url asks the server to fetch the PDF itself.
 	router.POST("/api/bookmarklet/capture-pdf",
-		api.PublicTokenMiddleware(db, bookmarkletHandler.ResolveOwner),
+		api.PublicTokenMiddleware(db, bookmarkletHandler.ResolveOwner, readCache),
 		api.TaskBudgetMiddleware(taskBudgets, policies),
 		bookmarkletHandler.CapturePDF)
 	router.POST("/api/bookmarklet/capture-pdf-url",
-		api.PublicTokenMiddleware(db, bookmarkletHandler.ResolveOwner),
+		api.PublicTokenMiddleware(db, bookmarkletHandler.ResolveOwner, readCache),
 		api.TaskBudgetMiddleware(taskBudgets, policies),
 		bookmarkletHandler.CapturePDFURL)
 
@@ -316,7 +324,7 @@ func main() {
 	// bookmarklet capture path (not JWT), so the popup's configured token
 	// works for both ⭐ capture-html and ⚡ adapter-driven ingest.
 	router.POST("/api/extension/ingest",
-		api.PublicTokenMiddleware(db, extensionIngestHandler.ResolveOwner),
+		api.PublicTokenMiddleware(db, extensionIngestHandler.ResolveOwner, readCache),
 		api.TaskBudgetMiddleware(taskBudgets, policies),
 		extensionIngestHandler.Ingest)
 
@@ -334,11 +342,14 @@ func main() {
 	apiGroup := router.Group("/api")
 	apiGroup.Use(api.ArticleImageCacheControl())
 	apiGroup.Use(authHandler.AuthMiddleware())
+	apiGroup.Use(readCache.Middleware())
 	apiGroup.GET("/auth/identities", accountAuth.Identities)
 	apiGroup.POST("/auth/identities/email/code", authGuard.Middleware("verified"), accountAuth.BindEmailCode)
 	apiGroup.POST("/auth/identities/email/verify", authGuard.Middleware("verified"), accountAuth.BindEmailVerify)
 	apiGroup.POST("/auth/identities/:provider/start", authGuard.Middleware("verified"), accountAuth.BindOAuthStart)
-	apiGroup.GET("/admin/monitoring", api.NewAdminMonitoringHandler(adminDB, monitorService).Get)
+	monitoringHandler := api.NewAdminMonitoringHandler(adminDB, monitorService)
+	apiGroup.GET("/admin/monitoring", monitoringHandler.Get)
+	apiGroup.POST("/admin/monitoring/ai-retries/reset", monitoringHandler.ResetAIRetries)
 	apiGroup.GET("/admin/integrations/englife", englifeHandler.Get)
 	apiGroup.POST("/admin/integrations/englife/pair", englifeHandler.Pair)
 	apiGroup.POST("/admin/integrations/englife/check", englifeHandler.Check)

@@ -116,6 +116,19 @@ type fakeExploreQueue struct {
 	recoveryReturned bool
 	dispatchOrder    []string
 	finishedRun      []int
+	renewCalls       []exploreLeaseRenewCall
+	expireCalls      []exploreLeaseExpireCall
+}
+
+type exploreLeaseRenewCall struct {
+	runID int
+	token string
+	lease time.Duration
+}
+
+type exploreLeaseExpireCall struct {
+	runID int
+	token string
 }
 
 func (queue *fakeExploreQueue) RecoverExpired(owner string, lease time.Duration) (*repository.ExploreFetchRun, []repository.ExploreQueueTask, error) {
@@ -166,6 +179,32 @@ func (queue *fakeExploreQueue) FinishRun(runID int, _ error) error {
 	defer queue.mu.Unlock()
 	queue.finishedRun = append(queue.finishedRun, runID)
 	return nil
+}
+
+func (queue *fakeExploreQueue) RenewRunLeases(_ context.Context, runID int, token string, lease time.Duration) (int64, error) {
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	queue.renewCalls = append(queue.renewCalls, exploreLeaseRenewCall{runID: runID, token: token, lease: lease})
+	return 1, nil
+}
+
+func (queue *fakeExploreQueue) ExpireRunLeases(_ context.Context, runID int, token string) (int64, error) {
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	queue.expireCalls = append(queue.expireCalls, exploreLeaseExpireCall{runID: runID, token: token})
+	return 1, nil
+}
+
+func (queue *fakeExploreQueue) renewCount() int {
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	return len(queue.renewCalls)
+}
+
+func (queue *fakeExploreQueue) expireSnapshot() []exploreLeaseExpireCall {
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	return append([]exploreLeaseExpireCall(nil), queue.expireCalls...)
 }
 
 func (queue *fakeExploreQueue) snapshot() (int, []time.Time, []int) {
@@ -493,13 +532,13 @@ func TestExploreCyclePreservesExplicitLowerConcurrencyAndUsesClampedLeaseMath(t 
 	}
 }
 
-func TestExploreCycleLeaseCoversWorstCaseQueuePosition(t *testing.T) {
+func TestExploreCycleLeaseUsesShortRenewableLease(t *testing.T) {
 	now := time.Date(2026, 9, 1, 7, 30, 0, 0, exploreTestShanghai)
 	queue := &fakeExploreQueue{}
 	cycle := newExploreCycle(exploreCycleDeps{
 		clock: &fakeExploreClock{now: now}, registry: &fakeExploreRegistry{}, queue: queue,
 		taskHandler: &fakeExploreTaskHandler{}, snapshots: &fakeExploreSnapshotRunner{},
-		batchLimit: 500, fetchConcurrency: 5, leaseDuration: 20 * time.Minute,
+		batchLimit: 500, fetchConcurrency: 5, leaseDuration: 0,
 		owner: "worker-test", logger: log.New(&bytes.Buffer{}, "", 0),
 	})
 
@@ -510,9 +549,47 @@ func TestExploreCycleLeaseCoversWorstCaseQueuePosition(t *testing.T) {
 	if exploreTaskWorstCaseDuration != wantTask {
 		t.Fatalf("task worst case = %v, want %v", exploreTaskWorstCaseDuration, wantTask)
 	}
-	want := 100*wantTask + exploreLeaseSafetyMargin
-	if lease != want || lease != 171*time.Minute+40*time.Second {
-		t.Fatalf("lease = %v, want %v", lease, want)
+	if exploreDefaultLease != 5*time.Minute || lease != exploreDefaultLease {
+		t.Fatalf("lease = %v, default = %v, want 5m", lease, exploreDefaultLease)
+	}
+	if required := requiredExploreLeaseDuration(500, 5); required != wantTask+exploreLeaseSafetyMargin {
+		t.Fatalf("required minimum lease = %v, want %v", required, wantTask+exploreLeaseSafetyMargin)
+	}
+}
+
+func TestExploreCycleRenewsLeaseWhileBatchRunsAndExpiresOnShutdown(t *testing.T) {
+	now := time.Date(2026, 9, 1, 7, 30, 0, 0, exploreTestShanghai)
+	queue := &fakeExploreQueue{tasks: makeExploreTasks(2)}
+	handler := &fakeExploreTaskHandler{started: make(chan int, 2), release: make(chan struct{})}
+	cycle := newExploreCycle(exploreCycleDeps{
+		clock: &fakeExploreClock{now: now}, registry: &fakeExploreRegistry{}, queue: queue,
+		taskHandler: handler, snapshots: &fakeExploreSnapshotRunner{},
+		batchLimit: 10, fetchConcurrency: 1, leaseDuration: 5 * time.Minute,
+		leaseRenewInterval: 15 * time.Millisecond,
+		owner:              "worker-test", logger: log.New(&bytes.Buffer{}, "", 0),
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cycle.Run(ctx)
+	select {
+	case <-handler.started:
+	case <-time.After(time.Second):
+		t.Fatal("first task did not start")
+	}
+
+	waitExplore(t, func() bool { return queue.renewCount() >= 2 })
+
+	// Simulate graceful shutdown: cancel ctx, unblock in-flight task, wait for cleanup.
+	cancel()
+	close(handler.release)
+	cycle.Wait(2 * time.Second)
+
+	expires := queue.expireSnapshot()
+	if len(expires) != 1 || expires[0].runID != 71 || expires[0].token != "fresh-token" {
+		t.Fatalf("expected fenced ExpireRunLeases on shutdown, got %+v", expires)
+	}
+	if queue.finishCount() != 1 {
+		t.Fatalf("expected FinishRun after shutdown, got %d", queue.finishCount())
 	}
 }
 

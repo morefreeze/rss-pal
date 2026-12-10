@@ -13,8 +13,8 @@ import (
 // Defaults: keep everything in the last 7d, weekly between 7-30d, monthly
 // beyond 30d.
 type RetentionPolicy struct {
-	KeepAllWithin    time.Duration // age < this: keep all
-	WeeklyUntil      time.Duration // age < this (and >= KeepAllWithin): keep 1/week
+	KeepAllWithin time.Duration // age < this: keep all
+	WeeklyUntil   time.Duration // age < this (and >= KeepAllWithin): keep 1/week
 	// >= WeeklyUntil: keep 1/month
 }
 
@@ -44,6 +44,14 @@ func Prune(dir string, now time.Time, policy RetentionPolicy) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	// Legacy tools must never apply the old tiered policy to full dumps.
+	legacy := files[:0]
+	for _, file := range files {
+		if _, dump := parseDumpFilename(file.Name); !dump {
+			legacy = append(legacy, file)
+		}
+	}
+	files = legacy
 	if len(files) == 0 {
 		return nil, nil
 	}

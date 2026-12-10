@@ -1,5 +1,13 @@
 version: '3.8'
 
+x-backup-environment: &backup-environment
+  BACKUP_DIR: /backups
+  BACKUP_DUMP_TIMEOUT: ${BACKUP_DUMP_TIMEOUT:-30m}
+  BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+  BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT:-14}
+  BACKUP_REMOTE_SYNC_CMD: ${BACKUP_REMOTE_SYNC_CMD:-}
+  BACKUP_REMOTE_SYNC_TIMEOUT: ${BACKUP_REMOTE_SYNC_TIMEOUT:-10m}
+
 x-task-budget-environment: &task-budget-environment
   TASK_PUBLIC_OVERFLOW: ${TASK_PUBLIC_OVERFLOW:-true}
   TASK_AI_AUTO_DAILY: ${TASK_AI_AUTO_DAILY:-100}
@@ -50,6 +58,13 @@ x-monitoring-environment: &monitoring-environment
   OPS_ALERT_COOLDOWN: ${OPS_ALERT_COOLDOWN:-30m}
   OPS_ALERT_FEISHU_WEBHOOK_URL: ${OPS_ALERT_FEISHU_WEBHOOK_URL:-}
   OPS_ALERT_FEISHU_SECRET: ${OPS_ALERT_FEISHU_SECRET:-}
+  OPS_ALERT_FEISHU_APP_ID: ${OPS_ALERT_FEISHU_APP_ID:-}
+  OPS_ALERT_FEISHU_APP_SECRET: ${OPS_ALERT_FEISHU_APP_SECRET:-}
+  OPS_ALERT_FEISHU_RECEIVE_ID: ${OPS_ALERT_FEISHU_RECEIVE_ID:-}
+  OPS_ALERT_FEISHU_RECEIVE_ID_TYPE: ${OPS_ALERT_FEISHU_RECEIVE_ID_TYPE:-open_id}
+  OPS_ALERT_FEISHU_BASE_URL: ${OPS_ALERT_FEISHU_BASE_URL:-https://open.feishu.cn}
+  OPS_ALERT_FEISHU_ADMIN_OPEN_IDS: ${OPS_ALERT_FEISHU_ADMIN_OPEN_IDS:-}
+  OPS_ALERT_FEISHU_BOT_ENABLED: ${OPS_ALERT_FEISHU_BOT_ENABLED:-true}
   OPS_ALERT_SMTP_HOST: ${OPS_ALERT_SMTP_HOST:-}
   OPS_ALERT_SMTP_PORT: ${OPS_ALERT_SMTP_PORT:-587}
   OPS_ALERT_SMTP_USER: ${OPS_ALERT_SMTP_USER:-}
@@ -66,6 +81,13 @@ x-monitoring-environment: &monitoring-environment
   OPS_MONITOR_DAILY_COST_BUDGET: ${OPS_MONITOR_DAILY_COST_BUDGET:-}
   OPS_MONITOR_UNIT_PRICES: ${OPS_MONITOR_UNIT_PRICES:-}
   OPS_MONITOR_CAPTCHA_EXPIRES_AT: ${OPS_MONITOR_CAPTCHA_EXPIRES_AT:-}
+  AI_FALLBACK_PROVIDER: ${AI_FALLBACK_PROVIDER:-}
+  AI_FALLBACK_BASE_URL: ${AI_FALLBACK_BASE_URL:-}
+  AI_FALLBACK_API_KEY: ${AI_FALLBACK_API_KEY:-}
+  AI_FALLBACK_MODEL: ${AI_FALLBACK_MODEL:-}
+  AI_CIRCUIT_FAILURE_THRESHOLD: ${AI_CIRCUIT_FAILURE_THRESHOLD:-}
+  AI_CIRCUIT_COOLDOWN: ${AI_CIRCUIT_COOLDOWN:-}
+  AI_KEY_COOLDOWN: ${AI_KEY_COOLDOWN:-}
 
 x-service-logging: &service-logging
   driver: json-file
@@ -95,7 +117,7 @@ services:
     restart: unless-stopped
     image: postgres:15-alpine
     # API + worker + admin defaults: 40 + 20 + 10 = 70 connections.
-    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}"]
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}", "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1GB}", "-c", "work_mem=${POSTGRES_WORK_MEM:-8MB}", "-c", "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-64MB}", "-c", "random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}"]
     environment:
       POSTGRES_USER: postgres
       # postgres role password on fresh init. After Phase 3 RLS rollout, the
@@ -131,7 +153,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -f /migrations/037_service_heartbeats.sql && psql -v ON_ERROR_STOP=1 -f /migrations/038_subscription_explore.sql && psql -v ON_ERROR_STOP=1 -f /migrations/039_article_shares.sql && psql -v ON_ERROR_STOP=1 -f /migrations/040_explore_provider_materialized_at.sql && psql -v ON_ERROR_STOP=1 -f /migrations/041_article_share_short_codes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/042_auth_rate_limits.sql && psql -v ON_ERROR_STOP=1 -f /migrations/043_task_budgets.sql && psql -v ON_ERROR_STOP=1 -f /migrations/044_user_subscriptions.sql && psql -v ON_ERROR_STOP=1 -f /migrations/045_operations_monitoring.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_stability_indexes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_public_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/047_ai_token_usage.sql && psql -v ON_ERROR_STOP=1 -f /migrations/048_platform_ai_config.sql && psql -v ON_ERROR_STOP=1 -f /migrations/049_englife_integration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/050_reddit_top_seeds.sql && psql -v ON_ERROR_STOP=1 -f /migrations/051_explore_content_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/052_reddit_browser_transport.sql && psql -v ON_ERROR_STOP=1 -f /migrations/054_explore_article_states.sql && psql -v ON_ERROR_STOP=1 -f /migrations/055_article_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/056_englife_video_duration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/057_shortcut_connections.sql && psql -v ON_ERROR_STOP=1 -f /migrations/058_feed_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/059_article_capture_drafts.sql && psql -v ON_ERROR_STOP=1 -f /migrations/060_article_summary_jobs.sql && psql -v ON_ERROR_STOP=1 -f /migrations/061_shortcut_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/062_folo_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/063_explore_article_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/064_account_identities.sql && psql -v ON_ERROR_STOP=1 -f /migrations/065_github_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/066_user_nickname.sql && psql -v ON_ERROR_STOP=1 -f /migrations/067_local_user_ai.sql && psql -v ON_ERROR_STOP=1 -f /migrations/068_read_undo.sql && psql -v ON_ERROR_STOP=1 -f /migrations/069_qq_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/070_qq_profile.sql && psql -v ON_ERROR_STOP=1 -f /migrations/071_account_onboarding.sql && psql -v ON_ERROR_STOP=1 -f /migrations/072_summary_generation.sql && psql -v ON_ERROR_STOP=1 -f /migrations/073_reading_history.sql && psql -v ON_ERROR_STOP=1 -f /migrations/074_site_traffic.sql && psql -v ON_ERROR_STOP=1 -f /migrations/075_link_fetch_completed_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/076_background_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/077_mobile_push.sql && psql -v ON_ERROR_STOP=1 -f /migrations/078_mobile_push_windows.sql && psql -v ON_ERROR_STOP=1 -f /migrations/079_subscription_item_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/080_explore_article_extraction_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/081_funnel_events.sql && psql -v ON_ERROR_STOP=1 -f /migrations/082_mobile_push_preferences.sql && psql -v ON_ERROR_STOP=1 -f /migrations/047_worker_ai_stability.sql && psql -v ON_ERROR_STOP=1 -f /migrations/083_article_summary_history.sql && psql -v ON_ERROR_STOP=1 -f /migrations/048_shared_fetch_ai_reuse.sql && psql -v ON_ERROR_STOP=1 -f /migrations/083_ops_alert_indexes.sql"]
+    command: ["sh", "-ec", "psql -v ON_ERROR_STOP=1 -f /migrations/037_service_heartbeats.sql && psql -v ON_ERROR_STOP=1 -f /migrations/038_subscription_explore.sql && psql -v ON_ERROR_STOP=1 -f /migrations/039_article_shares.sql && psql -v ON_ERROR_STOP=1 -f /migrations/040_explore_provider_materialized_at.sql && psql -v ON_ERROR_STOP=1 -f /migrations/041_article_share_short_codes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/042_auth_rate_limits.sql && psql -v ON_ERROR_STOP=1 -f /migrations/043_task_budgets.sql && psql -v ON_ERROR_STOP=1 -f /migrations/044_user_subscriptions.sql && psql -v ON_ERROR_STOP=1 -f /migrations/045_operations_monitoring.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_stability_indexes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/046_public_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/047_ai_token_usage.sql && psql -v ON_ERROR_STOP=1 -f /migrations/048_platform_ai_config.sql && psql -v ON_ERROR_STOP=1 -f /migrations/049_englife_integration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/050_reddit_top_seeds.sql && psql -v ON_ERROR_STOP=1 -f /migrations/051_explore_content_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/052_reddit_browser_transport.sql && psql -v ON_ERROR_STOP=1 -f /migrations/054_explore_article_states.sql && psql -v ON_ERROR_STOP=1 -f /migrations/055_article_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/056_englife_video_duration.sql && psql -v ON_ERROR_STOP=1 -f /migrations/057_shortcut_connections.sql && psql -v ON_ERROR_STOP=1 -f /migrations/058_feed_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/059_article_capture_drafts.sql && psql -v ON_ERROR_STOP=1 -f /migrations/060_article_summary_jobs.sql && psql -v ON_ERROR_STOP=1 -f /migrations/061_shortcut_capture_notes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/062_folo_feed_catalog.sql && psql -v ON_ERROR_STOP=1 -f /migrations/063_explore_article_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/064_account_identities.sql && psql -v ON_ERROR_STOP=1 -f /migrations/065_github_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/066_user_nickname.sql && psql -v ON_ERROR_STOP=1 -f /migrations/067_local_user_ai.sql && psql -v ON_ERROR_STOP=1 -f /migrations/068_read_undo.sql && psql -v ON_ERROR_STOP=1 -f /migrations/069_qq_account_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/070_qq_profile.sql && psql -v ON_ERROR_STOP=1 -f /migrations/071_account_onboarding.sql && psql -v ON_ERROR_STOP=1 -f /migrations/072_summary_generation.sql && psql -v ON_ERROR_STOP=1 -f /migrations/073_reading_history.sql && psql -v ON_ERROR_STOP=1 -f /migrations/074_site_traffic.sql && psql -v ON_ERROR_STOP=1 -f /migrations/075_link_fetch_completed_content.sql && psql -v ON_ERROR_STOP=1 -f /migrations/076_background_fetch_retry.sql && psql -v ON_ERROR_STOP=1 -f /migrations/077_mobile_push.sql && psql -v ON_ERROR_STOP=1 -f /migrations/078_mobile_push_windows.sql && psql -v ON_ERROR_STOP=1 -f /migrations/079_subscription_item_identity.sql && psql -v ON_ERROR_STOP=1 -f /migrations/080_explore_article_extraction_version.sql && psql -v ON_ERROR_STOP=1 -f /migrations/081_funnel_events.sql && psql -v ON_ERROR_STOP=1 -f /migrations/082_mobile_push_preferences.sql && psql -v ON_ERROR_STOP=1 -f /migrations/047_worker_ai_stability.sql && psql -v ON_ERROR_STOP=1 -f /migrations/083_article_summary_history.sql && psql -v ON_ERROR_STOP=1 -f /migrations/048_shared_fetch_ai_reuse.sql && psql -v ON_ERROR_STOP=1 -f /migrations/083_ops_alert_indexes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/084_search_trgm_indexes.sql && psql -v ON_ERROR_STOP=1 -f /migrations/085_ops_alert_feishu_target.sql && psql -v ON_ERROR_STOP=1 -f /migrations/086_ai_content_filter_skip.sql"]
 
   api:
     # BusyBox wget ignores NO_PROXY; use -Y off so internal healthchecks bypass HTTP_PROXY.
@@ -151,7 +173,7 @@ services:
         ALPINE_MIRROR: ${ALPINE_MIRROR:-mirrors.cloud.tencent.com}
       network: host
     environment:
-      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment]
+      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment, *backup-environment]
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
@@ -224,6 +246,7 @@ services:
       RSSHUB_BASE_URL: http://rsshub:1200
       YOUTUBE_POT_PROVIDER_URL: http://youtube-pot:4416
       ENGLIFE_SESSION_KEY: ${ENGLIFE_SESSION_KEY:-}
+      MIHOMO_GUARD_STATE_FILE: ${MIHOMO_GUARD_STATE_FILE:-/var/lib/mihomo-guard/state.json}
       BACKUP_DIR: /backups
     depends_on:
       postgres:
@@ -261,12 +284,14 @@ services:
       network: host
     environment:
       SHARE_SECRET: ${SHARE_SECRET:?SHARE_SECRET required in .env}
-      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment]
+      <<: [*task-budget-environment, *monitoring-environment, *db-pool-environment, *backup-environment]
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-postgres}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD required in .env}
       DB_NAME: rsspal
+      DB_ADMIN_USER: ${DB_ADMIN_USER:-${DB_USER:-postgres}}
+      DB_ADMIN_PASSWORD: ${DB_ADMIN_PASSWORD:-${DB_PASSWORD}}
       CLAUDE_API_KEY: ${CLAUDE_API_KEY}
       CLAUDE_BASE_URL: ${CLAUDE_BASE_URL:-https://api.anthropic.com}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-glm-5.3}
@@ -284,6 +309,7 @@ services:
       EXPLORE_FETCH_CONCURRENCY: ${EXPLORE_FETCH_CONCURRENCY:-5}
       RSSHUB_BASE_URL: http://rsshub:1200
       ENGLIFE_SESSION_KEY: ${ENGLIFE_SESSION_KEY:-}
+      MIHOMO_GUARD_STATE_FILE: ${MIHOMO_GUARD_STATE_FILE:-/var/lib/mihomo-guard/state.json}
       BACKUP_DIR: /backups
     depends_on:
       postgres:

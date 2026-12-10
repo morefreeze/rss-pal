@@ -9,7 +9,7 @@ import (
 )
 
 func TestDefaultSummaryReasoningEffort(t *testing.T) {
-	for _, model := range []string{"glm-5.3", "glm-5.3-flash", "test-model"} {
+	for _, model := range []string{"glm-5.3", "glm-5.3-flash", "glm-5.4", "test-model"} {
 		for _, mode := range []string{"text", "stream", "vision", "vision-stream", "custom", "custom-stream"} {
 			t.Run(model+"/"+mode, func(t *testing.T) {
 				stream := strings.Contains(mode, "stream")

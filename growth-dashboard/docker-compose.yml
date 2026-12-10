@@ -1,0 +1,30 @@
+services:
+  growth-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rss-pal-growth-dashboard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9987:9987"
+    environment:
+      DASHBOARD_PORT: "9987"
+      ORCA_WORKFLOW_DIR: /data/orca
+      PROD_SSH_HOST: ${PROD_SSH_HOST:-192.144.171.125}
+      PROD_SSH_USER: ${PROD_SSH_USER:-ubuntu}
+      PROD_SSH_PORT: ${PROD_SSH_PORT:-22}
+      PROD_SSH_KEY_PATH: /run/secrets/ssh_key
+      PROD_SSH_KNOWN_HOSTS_PATH: /run/secrets/known_hosts
+      PROD_REMOTE_DIR: ${PROD_REMOTE_DIR:-/opt/rss-pal}
+      PROD_PG_USER: ${PROD_PG_USER:-postgres}
+      PROD_PG_DB: ${PROD_PG_DB:-rsspal}
+      DB_CACHE_TTL_SECONDS: ${DB_CACHE_TTL_SECONDS:-120}
+    volumes:
+      - ../.orca-workflow:/data/orca:rw
+      - ${SSH_KEY_PATH:-~/.ssh/rss-pal-new}:/run/secrets/ssh_key:ro
+      - ${SSH_KNOWN_HOSTS_PATH:-~/.ssh/known_hosts}:/run/secrets/known_hosts:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
