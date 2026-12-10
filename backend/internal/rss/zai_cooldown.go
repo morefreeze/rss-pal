@@ -71,6 +71,14 @@ func (c *zaiReaderCooldown) current(epoch uint64) bool {
 }
 
 func (c *zaiReaderCooldown) finish(epoch uint64, success bool, err error) {
+	var logMessage string
+	// Snapshot allowlisted log metadata under the lock, but never wait for a
+	// potentially blocking log writer while holding the admission mutex.
+	defer func() {
+		if logMessage != "" {
+			log.Print(logMessage)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// Old in-flight requests may neither clear a new cooldown nor steal its probe.
@@ -92,11 +100,11 @@ func (c *zaiReaderCooldown) finish(epoch uint64, success bool, err error) {
 		duration = max(duration, min(failure.retryAfter, 24*time.Hour))
 		c.cooldownUntil = c.clock().Add(duration)
 		c.epoch++
-		log.Printf("Z.ai Reader cooldown: class=%s stage=%s http_status=%d rpc_code=%d duration=%s", failure.class, failure.stage, failure.status, failure.code, duration)
+		logMessage = fmt.Sprintf("Z.ai Reader cooldown: class=%s stage=%s http_status=%d rpc_code=%d duration=%s", failure.class, failure.stage, failure.status, failure.code, duration)
 	} else if probe && success {
 		c.cooldownUntil = time.Time{}
 		c.streak = 0
-		log.Printf("Z.ai Reader cooldown cleared after successful probe")
+		logMessage = "Z.ai Reader cooldown cleared after successful probe"
 	}
 	// A cancelled/panicking/failed probe only releases its permit. Its expired
 	// deadline and backoff streak remain intact so the next caller can probe.
@@ -116,50 +124,129 @@ func (e *zaiReaderFailure) Error() string {
 	return fmt.Sprintf("z.ai reader %s: upstream error (http status %d, json-rpc error %d)", e.stage, e.status, e.code)
 }
 
-var zaiRateCode = regexp.MustCompile(`\b(?:1302|1303|1305)\b`)
-var zaiQuotaCode = regexp.MustCompile(`\b(?:1111|1112|1113|1308|1309|1310)\b`)
+// Bare numbers are never provider codes: they may be ports or article IDs.
+var zaiExplicitCode = regexp.MustCompile(`(?i)(?:\berror code|\berrcode|\bcode|错误码)[\s:=：]+(1302|1303|1305|1111|1112|1113|1308|1309|1310)\b`)
 
+func zaiReaderCodeClass(code int) string {
+	switch code {
+	case 1302, 1303, 1305:
+		return "rate_limit"
+	case 1111, 1112, 1113, 1308, 1309, 1310:
+		return "quota_or_auth"
+	default:
+		return ""
+	}
+}
+
+// Only named error fields carry provider evidence. Never flatten JSON objects:
+// url/host/path or unrelated metadata must not contribute codes or keywords.
+func zaiReaderErrorEvidence(raw string, depth int) (codes []int, messages []string) {
+	if depth > 8 {
+		return nil, nil
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &object) == nil && object != nil {
+		for _, field := range []string{"code", "error_code", "errorCode", "errcode", "errno"} {
+			value, ok := object[field]
+			if !ok {
+				continue
+			}
+			number := string(value)
+			var text string
+			if json.Unmarshal(value, &text) == nil {
+				number = text
+			}
+			if number != "" && strings.Trim(number, "0123456789") == "" {
+				if code, err := strconv.Atoi(number); err == nil && zaiReaderCodeClass(code) != "" {
+					codes = append(codes, code)
+				}
+			}
+		}
+		for _, field := range []string{"error", "message", "msg", "detail"} {
+			value, ok := object[field]
+			if !ok {
+				continue
+			}
+			// Only error may be an object. Message fields must be strings.
+			var text string
+			if json.Unmarshal(value, &text) == nil {
+				nestedCodes, nestedMessages := zaiReaderErrorEvidence(text, depth+1)
+				codes = append(codes, nestedCodes...)
+				messages = append(messages, nestedMessages...)
+			} else if field == "error" {
+				nestedCodes, nestedMessages := zaiReaderErrorEvidence(string(value), depth+1)
+				codes = append(codes, nestedCodes...)
+				messages = append(messages, nestedMessages...)
+			}
+		}
+		return codes, messages
+	}
+	var text string
+	if json.Unmarshal([]byte(raw), &text) == nil {
+		return zaiReaderErrorEvidence(text, depth+1)
+	}
+	// Other JSON types and malformed object/array payloads are not plain messages.
+	trimmed := strings.TrimSpace(raw)
+	if json.Valid([]byte(raw)) || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		return nil, nil
+	}
+	for _, match := range zaiExplicitCode.FindAllStringSubmatch(raw, -1) {
+		code, _ := strconv.Atoi(match[1])
+		codes = append(codes, code)
+	}
+	return codes, []string{strings.ToLower(raw)}
+}
+
+// HTTP endpoint and JSON-RPC failures identify the provider itself.
 func classifyZAIReaderFailure(stage string, status, code int, message string) *zaiReaderFailure {
+	return classifyZAIReaderEvidence(stage, status, code, true, []string{message})
+}
+
+// tools/call errors can originate at the target website. Generic rate-limit
+// wording there is insufficient to disable every source sharing this API key.
+func classifyZAIReaderToolFailure(stage string, messages ...string) *zaiReaderFailure {
+	return classifyZAIReaderEvidence(stage, 0, 0, false, messages)
+}
+
+func classifyZAIReaderEvidence(stage string, status, code int, provider bool, rawMessages []string) *zaiReaderFailure {
 	failure := &zaiReaderFailure{stage: stage, status: status, code: code}
-	// Endpoint status is authoritative. Target-site status numbers in a tool's
-	// error message are not endpoint statuses and must never trip this circuit.
 	switch {
 	case status == http.StatusTooManyRequests:
 		failure.class = "rate_limit"
+		return failure
 	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusPaymentRequired:
 		failure.class = "quota_or_auth"
+		return failure
 	case status >= 500:
 		return failure
-	default:
-		// JSON strings/objects can use Unicode escapes; classify decoded text.
-		// This representation is internal only and is never retained in errors.
-		var decoded any
-		if json.Unmarshal([]byte(message), &decoded) == nil {
-			message = fmt.Sprint(decoded)
-		}
-		text := strings.ToLower(message)
-		// These messages explicitly attribute the failure to the requested website,
-		// not to Z.ai. Even a spelled-out "429 Too Many Requests" is page-local.
-		if strings.Contains(text, "target url") || strings.Contains(text, "target site") {
+	}
+	if class := zaiReaderCodeClass(code); class != "" {
+		failure.class = class
+		return failure
+	}
+	var messages []string
+	for _, raw := range rawMessages {
+		codes, texts := zaiReaderErrorEvidence(raw, 0)
+		if len(codes) > 0 {
+			failure.class = zaiReaderCodeClass(codes[0])
 			return failure
 		}
-		if zaiRateCode.MatchString(strconv.Itoa(code)) || zaiRateCode.MatchString(text) {
-			failure.class = "rate_limit"
-		} else if zaiQuotaCode.MatchString(strconv.Itoa(code)) || zaiQuotaCode.MatchString(text) {
-			failure.class = "quota_or_auth"
-		} else {
+		messages = append(messages, texts...)
+	}
+	for _, text := range messages {
+		for _, keyword := range []string{"insufficient balance", "quota exceeded", "quota exhausted", "out of quota", "usage limit", "plan limit", "package expired", "billing", "credit exhausted", "余额不足", "额度不足", "额度已用完", "配额已用完", "配额超限", "套餐已到期", "欠费", "次数已用完"} {
+			if strings.Contains(text, keyword) {
+				failure.class = "quota_or_auth"
+				return failure
+			}
+		}
+	}
+	if provider {
+		for _, text := range messages {
 			for _, keyword := range []string{"rate limit", "too many requests", "concurrency limit", "qps limit", "频率限制", "请求过于频繁", "触发限流"} {
 				if strings.Contains(text, keyword) {
 					failure.class = "rate_limit"
-					break
-				}
-			}
-			if failure.class == "" {
-				for _, keyword := range []string{"insufficient balance", "quota exceeded", "quota exhausted", "out of quota", "usage limit", "plan limit", "package expired", "billing", "credit exhausted", "余额不足", "额度不足", "额度已用完", "配额已用完", "配额超限", "套餐已到期", "欠费", "次数已用完"} {
-					if strings.Contains(text, keyword) {
-						failure.class = "quota_or_auth"
-						break
-					}
+					return failure
 				}
 			}
 		}
@@ -178,6 +265,10 @@ func parseZAIReaderRetryAfter(value string, now time.Time) time.Duration {
 			return limit
 		}
 		return time.Duration(seconds) * time.Second
+	}
+	// An arbitrarily large unsigned delta-seconds is still a valid duration.
+	if _, err := strconv.ParseInt(value, 10, 64); errors.Is(err, strconv.ErrRange) && strings.Trim(value, "0123456789") == "" {
+		return limit
 	}
 	if date, err := http.ParseTime(value); err == nil && date.After(now) {
 		return min(date.Sub(now), limit)

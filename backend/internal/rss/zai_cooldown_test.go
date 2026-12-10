@@ -57,7 +57,7 @@ func TestZAIReaderCooldownClassificationAndSafeLogs(t *testing.T) {
 		{name: "rpc message", kind: "rpc", rpcCode: -32000, message: "QUOTA EXCEEDED", class: "quota_or_auth"},
 		{name: "tool error", kind: "tool", message: "余额不足", class: "quota_or_auth"},
 		{name: "nested code", kind: "nested", message: "error code 1308", class: "quota_or_auth"},
-		{name: "nested rate", kind: "nested", message: "请求过于频繁", class: "rate_limit"},
+		{name: "nested generic rate is ambiguous", kind: "nested", message: "请求过于频繁"},
 		{name: "target 403", kind: "nested", message: "failed to fetch target url: 403 Forbidden"},
 		{name: "target 404", kind: "nested", message: "target site returned 404"},
 		{name: "target 429", kind: "nested", message: "target site returned 429"},
@@ -77,7 +77,13 @@ func TestZAIReaderCooldownClassificationAndSafeLogs(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&request)
 				if tt.status != 0 {
 					w.WriteHeader(tt.status)
-					_, _ = fmt.Fprint(w, tt.message+" "+secret)
+					var body map[string]any
+					if json.Unmarshal([]byte(tt.message), &body) == nil && body != nil {
+						body["detail"] = secret
+						_ = json.NewEncoder(w).Encode(body)
+					} else {
+						_, _ = fmt.Fprint(w, tt.message+" "+secret)
+					}
 					return
 				}
 				if request.Method == "initialize" && tt.kind != "initialize" {
@@ -169,7 +175,7 @@ func TestZAIReaderControlledClassification(t *testing.T) {
 		}
 	}
 	for _, message := range []string{"11308", "13080", "page 403 Forbidden", "page 429", "target site: too many requests"} {
-		if got := classifyZAIReaderFailure("tool call", 0, 0, message); got.class != "" {
+		if got := classifyZAIReaderToolFailure("tool call", message); got.class != "" {
 			t.Errorf("false positive %q", message)
 		}
 	}

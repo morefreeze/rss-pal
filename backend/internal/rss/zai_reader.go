@@ -159,15 +159,14 @@ func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (res
 		return ContentResult{}, errors.New("z.ai reader tool call: malformed result")
 	}
 	if result.IsError {
-		// Inspect decoded text, not its JSON escaping (e.g. Chinese \u005cuXXXX).
-		var message strings.Builder
+		// Keep blocks separate so JSON evidence retains its field boundaries.
+		var messages []string
 		for _, block := range result.Content {
 			if block.Type == "text" {
-				message.WriteString(block.Text)
-				message.WriteByte('\n')
+				messages = append(messages, block.Text)
 			}
 		}
-		return ContentResult{}, classifyZAIReaderFailure("tool call", 0, 0, message.String())
+		return ContentResult{}, classifyZAIReaderToolFailure("tool call", messages...)
 	}
 
 	var nestedText string
@@ -186,7 +185,7 @@ func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (res
 		return ContentResult{}, err
 	}
 	if len(readerResult.Error) > 0 && string(readerResult.Error) != "null" {
-		return ContentResult{}, classifyZAIReaderFailure("tool call", 0, 0, string(readerResult.Error))
+		return ContentResult{}, classifyZAIReaderToolFailure("tool call", string(readerResult.Error))
 	}
 	if strings.TrimSpace(readerResult.Content) == "" {
 		return ContentResult{}, errors.New("z.ai reader tool call: empty content")
