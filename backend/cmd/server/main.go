@@ -17,6 +17,7 @@ import (
 	"github.com/bytedance/rss-pal/internal/englife"
 	explorelogic "github.com/bytedance/rss-pal/internal/explore"
 	"github.com/bytedance/rss-pal/internal/explorecontent"
+	"github.com/bytedance/rss-pal/internal/feedback"
 	"github.com/bytedance/rss-pal/internal/feedcatalog"
 	"github.com/bytedance/rss-pal/internal/opsmonitor"
 	"github.com/bytedance/rss-pal/internal/registrationpolicy"
@@ -209,8 +210,8 @@ func main() {
 
 	router.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, If-None-Match")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, If-None-Match, X-Captcha-Response")
 		c.Writer.Header().Set("Access-Control-Expose-Headers", "X-New-Token, Retry-After, ETag")
 		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
 		if c.Request.Method == "OPTIONS" {
@@ -234,6 +235,9 @@ func main() {
 	router.POST("/api/traffic/funnel", trafficLimiter, trafficHandler.PostFunnel)
 	router.POST("/api/s/funnel", trafficLimiter, trafficHandler.PostFunnel)
 	authBudgetRepo := repository.NewAuthRateLimitRepository(db)
+	feedbackHandler := api.NewFeedbackHandler(repository.NewFeedbackRepository(db), adminDB, authBudgetRepo,
+		api.NewRegistrationVerifier(cfg.Auth), cfg.Backup.Dir, feedback.NewNotifier(cfg.Feedback))
+	router.POST("/api/public/feedback", feedbackHandler.CreatePublic)
 	authGuard := api.NewAuthAbuseGuard(authBudgetRepo, cfg.JWT.Secret)
 	authHandler.SetAuthAbuseGuard(authGuard)
 	authHandler.SetMonitor(monitorRecorder)
@@ -372,6 +376,16 @@ func main() {
 	catalogAdmin.PUT("/:id", catalogHandler.Update)
 	catalogAdmin.POST("/:id/check", catalogHandler.Check)
 	catalogAdmin.POST("/:id/publication", catalogHandler.Publication)
+	feedbackAdmin := apiGroup.Group("/admin/feedback", feedbackHandler.RequireAdmin)
+	feedbackAdmin.GET("", feedbackHandler.ListAdmin)
+	feedbackAdmin.GET("/:id", feedbackHandler.GetAdmin)
+	feedbackAdmin.PATCH("/:id", feedbackHandler.UpdateAdmin)
+	feedbackAdmin.DELETE("/:id", feedbackHandler.DeleteAdmin)
+	feedbackAdmin.GET("/:id/attachments/:attachment_id", feedbackHandler.GetAdminAttachment)
+	feedbackUser := apiGroup.Group("/feedback", api.RLSTxMiddleware(db))
+	feedbackUser.POST("", feedbackHandler.Create)
+	feedbackUser.GET("", feedbackHandler.ListMine)
+	feedbackUser.GET("/:id/attachments/:attachment_id", feedbackHandler.GetAttachment)
 	userTaskBudget := api.TaskBudgetMiddleware(taskBudgets, policies)
 	userRLS := api.RLSTxMiddleware(db)
 	// Restrict previews before charging any task budget or opening the user's RLS transaction.

@@ -138,7 +138,7 @@ func ArticleImageAccess(articles *repository.ArticleRepository) AccessCheck {
 // the formerly public image URL cannot be cached either.
 func ArticleImageCacheControl() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.FullPath() == "/api/articles/:id/images/:idx" {
+		if c.FullPath() == "/api/articles/:id/images/:idx" || c.FullPath() == "/api/feedback/:id/attachments/:attachment_id" || c.FullPath() == "/api/admin/feedback/:id/attachments/:attachment_id" {
 			c.Header("Cache-Control", "private, no-store")
 			c.Header("Vary", "Authorization")
 		}

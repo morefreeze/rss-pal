@@ -29,18 +29,22 @@ type AuthHandler struct {
 }
 
 func NewAuthHandler(cfg *config.Config, userRepo *repository.UserRepository, refreshRepo *repository.RefreshTokenRepository) *AuthHandler {
-	var verifier RegistrationVerifier
-	switch cfg.Auth.CaptchaProvider {
+	return &AuthHandler{cfg: cfg, userRepo: userRepo, refreshRepo: refreshRepo, registrationVerifier: NewRegistrationVerifier(cfg.Auth)}
+}
+
+func NewRegistrationVerifier(cfg config.AuthConfig) RegistrationVerifier {
+	switch cfg.CaptchaProvider {
 	case "tencent":
-		appID, err := strconv.ParseUint(cfg.Auth.TencentCaptchaAppID, 10, 64)
+		appID, err := strconv.ParseUint(cfg.TencentCaptchaAppID, 10, 64)
 		if err != nil {
 			appID = 0
 		}
-		verifier = NewTencentCaptchaVerifier(appID, cfg.Auth.TencentCaptchaAppSecret, cfg.Auth.TencentSecretID, cfg.Auth.TencentSecretKey)
+		return NewTencentCaptchaVerifier(appID, cfg.TencentCaptchaAppSecret, cfg.TencentSecretID, cfg.TencentSecretKey)
 	case "turnstile", "":
-		verifier = NewTurnstileVerifier(cfg.Auth.TurnstileSecret, cfg.Auth.TurnstileHostnames)
+		return NewTurnstileVerifier(cfg.TurnstileSecret, cfg.TurnstileHostnames)
+	default:
+		return nil
 	}
-	return &AuthHandler{cfg: cfg, userRepo: userRepo, refreshRepo: refreshRepo, registrationVerifier: verifier}
 }
 
 type Claims struct {

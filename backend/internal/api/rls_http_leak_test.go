@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +81,7 @@ func newHTTPLeakFixture(t *testing.T) (*httpLeakFixture, func()) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	apiGroup := r.Group("/api")
+	apiGroup.Use(api.ArticleImageCacheControl())
 	apiGroup.Use(authHandler.AuthMiddleware())
 	apiGroup.Use(api.RLSTxMiddleware(appDB))
 	apiGroup.GET("/feeds/:id", feedHandler.GetByID)
@@ -125,6 +130,81 @@ func (f *httpLeakFixture) do(t *testing.T, method, path string, userID int) *htt
 // 404 (the row is invisible under RLS), not 200 + a leaked body nor 403
 // (which would suggest the row was found and then access-rejected).
 // ----------------------------------------------------------------------------
+
+func TestRLSHTTP_FeedbackAnonymousAndCrossUserIsolation(t *testing.T) {
+	f, cleanup := newHTTPLeakFixture(t)
+	defer cleanup()
+	dir := t.TempDir()
+	h := api.NewFeedbackHandler(repository.NewFeedbackRepository(f.appDB), f.privDB, repository.NewAuthRateLimitRepository(f.appDB), nil, dir, nil)
+	auth := api.NewAuthHandler(f.cfg, repository.NewUserRepository(f.appDB), nil)
+	r := gin.New()
+	g := r.Group("/api", api.ArticleImageCacheControl(), auth.AuthMiddleware())
+	admin := g.Group("/admin/feedback", h.RequireAdmin)
+	admin.GET("", h.ListAdmin)
+	admin.GET("/:id/attachments/:attachment_id", h.GetAdminAttachment)
+	u := g.Group("/feedback", api.RLSTxMiddleware(f.appDB))
+	u.GET("", h.ListMine)
+	u.GET("/:id/attachments/:attachment_id", h.GetAttachment)
+	f.router = r
+	var ownID int
+	for _, owner := range []any{f.userA, f.userB, nil} {
+		var id, aid int
+		if err := f.privDB.QueryRow(`INSERT INTO user_feedback(user_id,category,content,admin_note) VALUES($1,'bug','body','private-note') RETURNING id`, owner).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if owner == f.userA {
+			ownID = id
+		}
+		key := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"
+		if err := f.privDB.QueryRow(`INSERT INTO user_feedback_attachments(feedback_id,user_id,storage_key,content_type,size_bytes) VALUES($1,$2,$3,'image/png',3) RETURNING id`, id, owner, key).Scan(&aid); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Join(dir, "feedback_attachments", fmt.Sprint(id))
+		if err := os.MkdirAll(parent, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(parent, key), []byte("png"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path := fmt.Sprintf("/api/feedback/%d/attachments/%d", id, aid)
+		w := f.do(t, "GET", path, f.userA)
+		want := 404
+		if owner == f.userA {
+			want = 200
+		}
+		if w.Code != want || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("Vary") != "Authorization" {
+			t.Fatalf("owner=%v status=%d %s headers=%v", owner, w.Code, w.Body.String(), w.Header())
+		}
+		for _, p := range []string{path, strings.Replace(path, "/api/feedback/", "/api/admin/feedback/", 1)} {
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("GET", p, nil))
+			if w.Code != 401 || w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("Vary") != "Authorization" {
+				t.Fatalf("preauth %d %v", w.Code, w.Header())
+			}
+		}
+	}
+	w := f.do(t, "GET", "/api/feedback", f.userA)
+	var list struct {
+		Items []struct {
+			ID int `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || list.Total != 1 || len(list.Items) != 1 || list.Items[0].ID != ownID {
+		t.Fatalf("list %s %v", w.Body.String(), err)
+	}
+	if strings.Contains(w.Body.String(), "admin_note") || strings.Contains(w.Body.String(), "replied_by") {
+		t.Fatal("private fields leaked")
+	}
+	// A cached admin JWT must not override current database membership.
+	req := httptest.NewRequest("GET", "/api/admin/feedback", nil)
+	req.Header.Set("Authorization", "Bearer "+signTestJWT(t, httpTestJWTSecret, f.userA, true))
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 403 {
+		t.Fatalf("JWT admin bypass %d", w.Code)
+	}
+}
 
 func TestRLSHTTP_FeedGetByID_ScopedByOwner(t *testing.T) {
 	f, cleanup := newHTTPLeakFixture(t)

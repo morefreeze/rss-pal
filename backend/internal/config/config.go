@@ -20,6 +20,30 @@ type Config struct {
 	Backup            BackupConfig
 	Explore           ExploreConfig
 	Share             ShareConfig
+	Feedback          FeedbackConfig
+}
+
+type FeedbackConfig struct {
+	FeishuEnabled    bool
+	FeishuWebhookURL string
+	FeishuSecret     string
+}
+
+func loadFeedback() FeedbackConfig {
+	endpoint := strings.TrimSpace(os.Getenv("FEEDBACK_FEISHU_WEBHOOK_URL"))
+	secret := os.Getenv("FEEDBACK_FEISHU_SECRET")
+	if endpoint == "" {
+		endpoint = strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL"))
+		if secret == "" {
+			secret = os.Getenv("OPS_ALERT_FEISHU_SECRET")
+		}
+	}
+	// Default on; only an explicit false value ("false", "0", ...) disables it.
+	enabled, err := strconv.ParseBool(strings.TrimSpace(getEnv("FEEDBACK_FEISHU_ENABLED", "true")))
+	if err != nil {
+		enabled = true
+	}
+	return FeedbackConfig{FeishuEnabled: enabled, FeishuWebhookURL: endpoint, FeishuSecret: secret}
 }
 
 type BackupConfig struct {
@@ -159,6 +183,7 @@ const shortShareOrigin = "https://r.morefreeze.top"
 func Load() *Config {
 	return &Config{
 		EnglifeSessionKey: getEnv("ENGLIFE_SESSION_KEY", ""),
+		Feedback:          loadFeedback(),
 		Server: ServerConfig{
 			Port:              getEnv("SERVER_PORT", "8080"),
 			ReadHeaderTimeout: positiveDuration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
