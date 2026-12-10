@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -23,6 +24,7 @@ type zaiReader struct {
 	apiKey   string
 	endpoint string
 	client   *http.Client
+	cooldown *zaiReaderCooldown
 }
 
 type mcpResponse struct {
@@ -30,7 +32,8 @@ type mcpResponse struct {
 	ID      json.RawMessage `json:"id"`
 	Result  json.RawMessage `json:"result"`
 	Error   *struct {
-		Code int `json:"code"`
+		Code    int    `json:"code"`
+		Message string `json:"message"`
 	} `json:"error"`
 }
 
@@ -51,19 +54,38 @@ func newZAIReader(apiKey, endpoint string, client *http.Client) *zaiReader {
 		apiKey:   strings.TrimSpace(apiKey),
 		endpoint: endpoint,
 		client:   client,
+		cooldown: &zaiReaderCooldown{now: time.Now},
 	}
 }
 
-func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (ContentResult, error) {
+func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (resultContent ContentResult, resultErr error) {
 	if r == nil || r.apiKey == "" {
 		return ContentResult{}, errors.New("z.ai reader is not configured")
 	}
+
+	epoch, err := r.cooldown.acquire()
+	if err != nil {
+		return ContentResult{}, err
+	}
+	// Named result content stays empty on panic; deferred finish still releases
+	// a probe without incorrectly marking it as recovered.
+	defer func() {
+		r.cooldown.finish(epoch, resultErr == nil && strings.TrimSpace(resultContent.Content) != "", resultErr)
+	}()
 
 	select {
 	case zaiReaderSlots <- struct{}{}:
 		defer func() { <-zaiReaderSlots }()
 	case <-ctx.Done():
 		return ContentResult{}, fmt.Errorf("z.ai reader wait: %w", ctx.Err())
+	}
+
+	// Another admitted request may have opened the circuit while we waited.
+	if !r.cooldown.current(epoch) {
+		return ContentResult{}, errZAIReaderCooling
+	}
+	if err := ctx.Err(); err != nil {
+		return ContentResult{}, err
 	}
 
 	initialize := map[string]any{
@@ -84,7 +106,7 @@ func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (Con
 		return ContentResult{}, err
 	}
 	if initializeResponse.Error != nil {
-		return ContentResult{}, fmt.Errorf("z.ai reader initialize: json-rpc error %d", initializeResponse.Error.Code)
+		return ContentResult{}, classifyZAIReaderFailure("initialize", 0, initializeResponse.Error.Code, initializeResponse.Error.Message)
 	}
 	if sessionID == "" {
 		return ContentResult{}, errors.New("z.ai reader initialize: missing session id")
@@ -123,7 +145,7 @@ func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (Con
 		return ContentResult{}, err
 	}
 	if toolResponse.Error != nil {
-		return ContentResult{}, fmt.Errorf("z.ai reader tool call: json-rpc error %d", toolResponse.Error.Code)
+		return ContentResult{}, classifyZAIReaderFailure("tool call", 0, toolResponse.Error.Code, toolResponse.Error.Message)
 	}
 
 	var result struct {
@@ -137,7 +159,15 @@ func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (Con
 		return ContentResult{}, errors.New("z.ai reader tool call: malformed result")
 	}
 	if result.IsError {
-		return ContentResult{}, errors.New("z.ai reader tool call: tool returned an error")
+		// Inspect decoded text, not its JSON escaping (e.g. Chinese \u005cuXXXX).
+		var message strings.Builder
+		for _, block := range result.Content {
+			if block.Type == "text" {
+				message.WriteString(block.Text)
+				message.WriteByte('\n')
+			}
+		}
+		return ContentResult{}, classifyZAIReaderFailure("tool call", 0, 0, message.String())
 	}
 
 	var nestedText string
@@ -156,7 +186,7 @@ func (r *zaiReader) fetch(ctx context.Context, target string, noCache bool) (Con
 		return ContentResult{}, err
 	}
 	if len(readerResult.Error) > 0 && string(readerResult.Error) != "null" {
-		return ContentResult{}, errors.New("z.ai reader tool call: reader returned an error")
+		return ContentResult{}, classifyZAIReaderFailure("tool call", 0, 0, string(readerResult.Error))
 	}
 	if strings.TrimSpace(readerResult.Content) == "" {
 		return ContentResult{}, errors.New("z.ai reader tool call: empty content")
@@ -217,11 +247,23 @@ func (r *zaiReader) post(ctx context.Context, stage string, payload any, session
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, "", fmt.Errorf("z.ai reader %s: request failed: %w", stage, err)
+		// Do not wrap arbitrary transport errors: they can echo headers or URLs.
+		if errors.Is(err, context.Canceled) {
+			return nil, "", fmt.Errorf("z.ai reader %s: %w", stage, context.Canceled)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, "", fmt.Errorf("z.ai reader %s: %w", stage, context.DeadlineExceeded)
+		}
+		return nil, "", fmt.Errorf("z.ai reader %s: request failed", stage)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, "", fmt.Errorf("z.ai reader %s: http status %d", stage, resp.StatusCode)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		failure := classifyZAIReaderFailure(stage, resp.StatusCode, 0, string(raw))
+		r.cooldown.mu.Lock()
+		failure.retryAfter = parseZAIReaderRetryAfter(resp.Header.Get("Retry-After"), r.cooldown.clock())
+		r.cooldown.mu.Unlock()
+		return nil, "", failure
 	}
 	returnedSessionID := resp.Header.Get("Mcp-Session-Id")
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, zaiReaderBodyLimit+1))

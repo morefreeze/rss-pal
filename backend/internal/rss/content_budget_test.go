@@ -27,6 +27,8 @@ func TestContentFetcherDeadlineReservesTimeForJina(t *testing.T) {
 		{name: "fast direct leaves unused time", reader: "configured", wantDirect: 15 * time.Second, wantReader: 22500 * time.Millisecond, wantJina: 22500 * time.Millisecond},
 		{name: "nil reader has two routes", slowDirect: true, wantDirect: 22500 * time.Millisecond, wantJina: 22500 * time.Millisecond},
 		{name: "empty key has two routes", reader: "empty", slowDirect: true, wantDirect: 22500 * time.Millisecond, wantJina: 22500 * time.Millisecond},
+		{name: "cooling reader reclaims budget", reader: "cooling", slowDirect: true, wantDirect: 22500 * time.Millisecond, wantJina: 22500 * time.Millisecond},
+		{name: "probing reader reclaims budget", reader: "probing", slowDirect: true, wantDirect: 22500 * time.Millisecond, wantJina: 22500 * time.Millisecond},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -87,10 +89,17 @@ func TestContentFetcherDeadlineReservesTimeForJina(t *testing.T) {
 				fetcher := &ContentFetcher{client: client, jinaBaseURL: "https://jina.invalid/"}
 				if tt.reader != "" {
 					key := ""
-					if tt.reader == "configured" {
+					if tt.reader != "empty" {
 						key = "reader-key"
 					}
 					fetcher.reader = newZAIReader(key, "https://reader.invalid/mcp", client)
+					if tt.reader == "cooling" {
+						fetcher.reader.cooldown.cooldownUntil = time.Now().Add(time.Hour)
+					}
+					if tt.reader == "probing" {
+						fetcher.reader.cooldown.cooldownUntil = time.Now().Add(-time.Second)
+						fetcher.reader.cooldown.probing = true
+					}
 				}
 				got, err := fetcher.FetchContentFreshWithMetadata(ctx, "https://source.invalid/article")
 				if err != nil || got.Content != want {
