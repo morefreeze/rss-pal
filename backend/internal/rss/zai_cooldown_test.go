@@ -169,7 +169,7 @@ func TestZAIReaderControlledClassification(t *testing.T) {
 			t.Errorf("rate keyword %q missed", message)
 		}
 	}
-	for _, message := range []string{"insufficient balance", "quota exceeded", "quota exhausted", "out of quota", "usage limit", "plan limit", "package expired", "billing", "credit exhausted", "余额不足", "额度不足", "额度已用完", "配额已用完", "配额超限", "套餐已到期", "欠费", "次数已用完", `"\u4f59\u989d\u4e0d\u8db3"`} {
+	for _, message := range []string{"insufficient balance", "quota exceeded", "quota exhausted", "out of quota", "usage limit", "plan limit", "package expired", "billing limit", "billing quota", "billing hard limit", "credit exhausted", "余额不足", "额度不足", "额度已用完", "配额已用完", "配额超限", "套餐已到期", "欠费", "次数已用完", `"\u4f59\u989d\u4e0d\u8db3"`} {
 		if got := classifyZAIReaderFailure("tool call", 0, 0, message); got.class != "quota_or_auth" {
 			t.Errorf("quota keyword %q missed", message)
 		}

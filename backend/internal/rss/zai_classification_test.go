@@ -26,6 +26,57 @@ func TestZAIReaderClassificationRejectsIncidentalNumbers(t *testing.T) {
 	}
 }
 
+func TestZAIReaderURLAndBillingAreNotProviderEvidence(t *testing.T) {
+	for _, message := range []string{
+		"failed to fetch https://example.com/article?code=1308: 404 Not Found",
+		"failed to fetch https://example.com/?errcode=1302: 404 Not Found",
+		"GET /article?code=1308 returned 404",
+		"GET /p?a=1&errcode=1302 returned 404",
+		"foo&errcode=1302",
+		"target url https://example.com/billing returned 404 Not Found",
+		"target site returned 429 Too Many Requests; see /billing",
+		"failed to fetch HTTPS://example.com/额度不足?code=1308",
+		"failed to fetch https://example.com/insufficient-balance/billing",
+		"billing page is missing",
+	} {
+		t.Run(message, func(t *testing.T) {
+			payloads := []string{message}
+			for _, field := range []string{"message", "msg", "detail", "error"} {
+				raw, _ := json.Marshal(map[string]string{field: message})
+				payloads = append(payloads, string(raw))
+			}
+			for _, payload := range payloads {
+				if got := classifyZAIReaderToolFailure("tool call", payload); got.class != "" {
+					t.Errorf("target metadata classified as %s: %q", got.class, payload)
+				}
+			}
+		})
+	}
+}
+
+func TestZAIReaderExplicitProviderEvidenceStillCools(t *testing.T) {
+	for _, tt := range []struct{ message, class string }{
+		{`{"code":1113}`, "quota_or_auth"}, {`{"error":{"code":"1308"}}`, "quota_or_auth"},
+		{"error code: 1308", "quota_or_auth"}, {"MCP failed (code=1113)", "quota_or_auth"},
+		{"错误码：1302", "rate_limit"}, {"insufficient balance", "quota_or_auth"},
+		{"billing limit", "quota_or_auth"}, {"billing quota", "quota_or_auth"}, {"billing hard limit", "quota_or_auth"},
+		{"余额不足", "quota_or_auth"}, {"https://example.com/ignored?code=1302 error code: 1308", "quota_or_auth"},
+	} {
+		t.Run(tt.message, func(t *testing.T) {
+			failure := classifyZAIReaderToolFailure("tool call", tt.message)
+			if failure.class != tt.class {
+				t.Fatalf("class=%s want=%s", failure.class, tt.class)
+			}
+			reader := newZAIReader("key", "https://reader.invalid", nil)
+			epoch, _ := reader.cooldown.acquire()
+			reader.cooldown.finish(epoch, false, failure)
+			if reader.isAvailable() {
+				t.Fatal("provider failure did not cool reader")
+			}
+		})
+	}
+}
+
 func TestZAIReaderRPCCodePrecedesText(t *testing.T) {
 	for _, message := range []string{"target site returned 429 Too Many Requests", "error code 1302", "rate limit", "quota exceeded"} {
 		for _, code := range []int{1113, 1308, 1302} {
@@ -50,6 +101,13 @@ func TestZAIReaderToolSiteFailureDoesNotDisableHealthyArticle(t *testing.T) {
 			"failed to fetch https://example.com/posts/1308: 404 Not Found",
 			"dial tcp example.com:1302: connection refused",
 			`{"url":"https://example.com/1111","message":"404 Not Found"}`,
+			"failed to fetch https://example.com/article?code=1308: 404 Not Found",
+			"failed to fetch https://example.com/?errcode=1302: 404 Not Found",
+			`{"message":"failed to fetch https://example.com/article?code=1308: 404 Not Found"}`,
+			"GET /article?code=1308 returned 404",
+			"GET /p?a=1&errcode=1302 returned 404",
+			"target url https://example.com/billing returned 404 Not Found",
+			"target site returned 429 Too Many Requests; see /billing",
 		} {
 			t.Run(kind+"/"+message, func(t *testing.T) {
 				var toolCalls, jinaCalls int

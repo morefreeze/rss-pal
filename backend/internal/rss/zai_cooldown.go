@@ -125,7 +125,8 @@ func (e *zaiReaderFailure) Error() string {
 }
 
 // Bare numbers are never provider codes: they may be ports or article IDs.
-var zaiExplicitCode = regexp.MustCompile(`(?i)(?:\berror code|\berrcode|\bcode|错误码)[\s:=：]+(1302|1303|1305|1111|1112|1113|1308|1309|1310)\b`)
+var zaiExplicitCode = regexp.MustCompile(`(?i)(?:^|[\s,(\[{;])(?:error code|errcode|code|错误码)[\s:=：]+(1302|1303|1305|1111|1112|1113|1308|1309|1310)\b`)
+var zaiErrorURL = regexp.MustCompile(`(?i)\bhttps?://\S+`)
 
 func zaiReaderCodeClass(code int) string {
 	switch code {
@@ -190,6 +191,9 @@ func zaiReaderErrorEvidence(raw string, depth int) (codes []int, messages []stri
 	if json.Valid([]byte(raw)) || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		return nil, nil
 	}
+	// A message can quote a target URL whose path/query contains code labels or
+	// quota words. Remove the complete token before either kind of matching.
+	raw = zaiErrorURL.ReplaceAllString(raw, " ")
 	for _, match := range zaiExplicitCode.FindAllStringSubmatch(raw, -1) {
 		code, _ := strconv.Atoi(match[1])
 		codes = append(codes, code)
@@ -234,7 +238,7 @@ func classifyZAIReaderEvidence(stage string, status, code int, provider bool, ra
 		messages = append(messages, texts...)
 	}
 	for _, text := range messages {
-		for _, keyword := range []string{"insufficient balance", "quota exceeded", "quota exhausted", "out of quota", "usage limit", "plan limit", "package expired", "billing", "credit exhausted", "余额不足", "额度不足", "额度已用完", "配额已用完", "配额超限", "套餐已到期", "欠费", "次数已用完"} {
+		for _, keyword := range []string{"insufficient balance", "quota exceeded", "quota exhausted", "out of quota", "usage limit", "plan limit", "package expired", "billing limit", "billing quota", "billing hard limit", "credit exhausted", "余额不足", "额度不足", "额度已用完", "配额已用完", "配额超限", "套餐已到期", "欠费", "次数已用完"} {
 			if strings.Contains(text, keyword) {
 				failure.class = "quota_or_auth"
 				return failure
