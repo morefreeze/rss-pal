@@ -212,6 +212,19 @@ func (f *FeishuAppChannel) Send(ctx context.Context, n Notice) error {
 	return f.SendText(ctx, target.ReceiveIDType, target.ReceiveID, n.text())
 }
 
+// SendResolvedText sends plain text to the effective recipient: the dynamic
+// TargetStore target when present, otherwise the static environment fallback.
+func (f *FeishuAppChannel) SendResolvedText(ctx context.Context, text string) error {
+	target, _, err := f.ResolveTarget(ctx)
+	if err != nil {
+		return err
+	}
+	if !target.Configured() {
+		return errors.New("Feishu app recipient not configured")
+	}
+	return f.SendText(ctx, target.ReceiveIDType, target.ReceiveID, text)
+}
+
 func (f *FeishuAppChannel) SendText(ctx context.Context, receiveIDType, receiveID, text string) error {
 	receiveIDType = strings.TrimSpace(receiveIDType)
 	receiveID = strings.TrimSpace(receiveID)

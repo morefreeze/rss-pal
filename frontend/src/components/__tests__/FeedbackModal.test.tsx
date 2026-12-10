@@ -10,6 +10,9 @@ import RegistrationChallenge from '../RegistrationChallenge'
 import { MemoryRouter } from 'react-router-dom'
 import { useState } from 'react'
 import LandingPage from '../../pages/LandingPage'
+import LoginPage from '../../pages/LoginPage'
+import RegisterPage from '../../pages/RegisterPage'
+import AccountAuthComplete from '../../pages/AccountAuthComplete'
 import SettingsPage from '../../pages/SettingsPage'
 import PublicArticleReader from '../PublicArticleReader'
 import MobileTabBar from '../MobileTabBar'
@@ -47,7 +50,7 @@ it('submits exact multipart fields with an authenticated 60s request and inline 
   send()
   expect(await screen.findByText('反馈已提交 #42')).toBeTruthy()
   const [path, data, config] = vi.mocked(api.post).mock.calls[0]
-  expect(path).toBe('/feedback'); expect(config).toEqual({ timeout: 60000 })
+  expect(path).toBe('/feedback'); expect(config).toEqual({ timeout: 60000, signal: expect.any(AbortSignal) })
   const form = data as FormData
   expect(form.get('content')).toBe('无法加载文章 😀')
   expect(form.get('title')).toBe('加载错误')
@@ -99,7 +102,11 @@ it('uses feedback Turnstile action, bare axios, header proof and no JWT', async 
   expect(challenge.action).toBe('feedback')
   act(() => challenge.callback('proof'))
   send(); await screen.findByText('反馈已提交 #42')
-  expect(axios.post).toHaveBeenCalledWith('/api/public/feedback', expect.any(FormData), { timeout: 60000, headers: { 'X-Captcha-Response': 'proof' } })
+  expect(axios.post).toHaveBeenCalledWith('/api/public/feedback', expect.any(FormData), {
+    timeout: 60000,
+    headers: { 'X-Captcha-Response': 'proof' },
+    signal: expect.any(AbortSignal),
+  })
   expect(api.post).not.toHaveBeenCalled()
 })
 
@@ -144,6 +151,69 @@ it('closes with Escape/overlay and restores focus, resets state on reopen', asyn
   view.rerender(<FeedbackModal open onClose={onClose} anonymous={false} />)
   expect((screen.getByLabelText('反馈内容') as HTMLTextAreaElement).value).toBe('')
   trigger.remove()
+})
+
+it('maps 413 payload-too-large errors to Chinese without losing the draft', async () => {
+  vi.mocked(api.post).mockRejectedValueOnce({ response: { status: 413, data: '<html>413 Request Entity Too Large</html>' } })
+  open(); fill(); send()
+  expect((await screen.findByRole('alert')).textContent).toBe('截图总大小超出服务器限制，请减少数量或压缩后重试')
+  expect((screen.getByLabelText('反馈内容') as HTMLTextAreaElement).value).toContain('无法加载文章')
+})
+
+it('redacts /share/<token> and /s/<code> capability tokens from page_url', async () => {
+  window.history.replaceState(null, '', '/share/secret-share-token')
+  const first = open(); fill(); send()
+  await screen.findByText('反馈已提交 #42')
+  expect((vi.mocked(api.post).mock.calls[0][1] as FormData).get('page_url')).toBe('/share/:token')
+  first.unmount()
+
+  window.history.replaceState(null, '', '/s/AbCdEf123456')
+  open(); fill(); send()
+  await screen.findByText('反馈已提交 #42')
+  expect((vi.mocked(api.post).mock.calls[1][1] as FormData).get('page_url')).toBe('/s/:code')
+})
+
+it('aborts in-flight uploads on close/unmount and silently ignores cancellation errors', async () => {
+  let capturedSignal: AbortSignal | undefined
+  let rejectUpload!: (err: unknown) => void
+  vi.mocked(api.post).mockImplementationOnce((_url, _data, config) => {
+    capturedSignal = config?.signal as AbortSignal | undefined
+    return new Promise((_resolve, reject) => { rejectUpload = reject })
+  })
+  const view = open(); fill(); send()
+  await waitFor(() => expect(capturedSignal).toBeDefined())
+  expect(capturedSignal?.aborted).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: '取消' }))
+  expect(capturedSignal?.aborted).toBe(true)
+  expect(onClose).toHaveBeenCalledTimes(1)
+  await act(async () => {
+    rejectUpload(new axios.CanceledError('canceled'))
+  })
+  expect(screen.queryByRole('alert')).toBeNull()
+  view.unmount()
+})
+
+it('forces anonymous mode on public pages even when a stale token remains in localStorage', async () => {
+  localStorage.setItem('token', 'expired-token')
+  const authMock = vi.spyOn(api, 'get').mockResolvedValue({ data: {} })
+  try {
+    const pages = [
+      () => render(<MemoryRouter><LoginPage onLogin={vi.fn()} /></MemoryRouter>),
+      () => render(<MemoryRouter><RegisterPage onLogin={vi.fn()} /></MemoryRouter>),
+      () => render(<MemoryRouter initialEntries={['/auth/complete?error=oauth_failed']}><AccountAuthComplete onLogin={vi.fn()} /></MemoryRouter>),
+      () => render(<PublicArticleReader article={{ title: 'Article', url: 'https://example.com/post', content: '', snapshotted_at: '' }} shareURL="https://rss.morefreeze.top/share/tok" />),
+    ]
+    for (const renderPage of pages) {
+      vi.mocked(window.turnstile!.render).mockClear()
+      const view = renderPage()
+      const button = screen.queryByRole('button', { name: '意见反馈' }) || screen.getByRole('button', { name: '联系支持' })
+      fireEvent.click(button)
+      await waitFor(() => expect(window.turnstile?.render).toHaveBeenCalled())
+      view.unmount()
+    }
+  } finally {
+    authMock.mockRestore()
+  }
 })
 
 it('preserves signup as the default challenge action', async () => {

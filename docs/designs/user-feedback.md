@@ -10,7 +10,7 @@ RSS Pal has no user-facing channel to report bugs, propose features, or flag log
 
 ## Overview
 
-This design adds an end-to-end user feedback system supporting both logged-in users and anonymous visitors (`1B`), backed by PostgreSQL tables and an admin triage console at `/admin/feedback` (`2A`), with up to 3 image screenshots per submission and in-app status/reply visibility for logged-in users (`3A`). New submissions trigger an asynchronous Feishu robot notification that reuses the existing operations alert webhook (`OPS_ALERT_FEISHU_WEBHOOK_URL` / `OPS_ALERT_FEISHU_SECRET`) unless overridden by dedicated `FEEDBACK_FEISHU_*` variables.
+This design adds an end-to-end user feedback system supporting both logged-in users and anonymous visitors (`1B`), backed by PostgreSQL tables and an admin triage console at `/admin/feedback` (`2A`), with up to 3 image screenshots per submission and in-app status/reply visibility for logged-in users (`3A`). New submissions trigger an asynchronous Feishu notification that reuses all configured operations alert Feishu channels (`OPS_ALERT_FEISHU_APP_*` with `SQLFeishuTargetStore` and/or `OPS_ALERT_FEISHU_WEBHOOK_URL` / `OPS_ALERT_FEISHU_SECRET`) unless overridden by a dedicated `FEEDBACK_FEISHU_WEBHOOK_URL`.
 
 ```mermaid
 flowchart LR
@@ -100,9 +100,10 @@ CREATE INDEX IF NOT EXISTS idx_user_feedback_attachments_feedback
 
 - **Upload concurrency guard**: Non-blocking 6-slot semaphore channel shared by `POST /api/feedback` and `POST /api/public/feedback`; if full, immediately return `429` with `Retry-After: 5` and `{"error": "当前提交人数较多，请稍后重试", "code": "rate_limited"}`.
 - **Persistent DB-backed rate limits** (reusing existing `AuthRateLimitRepository` / `auth_rate_limits` and `authClientNetwork(c.ClientIP())` IPv6 `/64` masking):
-  - `POST /api/public/feedback` (checked **before** captcha verification and **before** reading request body):
-    - Per-network: `5` requests / `15m` (`feedback:pub:net:<hashed_net>`)
-    - Global public cap: `30` requests / `1h` (`feedback:pub:global`)
+  - `POST /api/public/feedback` (all checked **before** reading request body):
+    - Per-network (checked before captcha): `5` requests / `15m` (`feedback:pub:net:<hashed_net>`)
+    - Captcha verification (`X-Captcha-Response`)
+    - Global public cap (charged only **after** captcha succeeds so unverified floods cannot exhaust it): `30` requests / `1h` (`feedback:pub:global`)
   - `POST /api/feedback` (checked after JWT auth, **before** parsing multipart body):
     - Per-user: `10` requests / `1h` (`feedback:user:<user_id>`)
   - Exceeding any limit returns `429` with `Retry-After` header and `{"error": "提交过于频繁，请稍后再试", "code": "rate_limited"}`.
@@ -117,7 +118,7 @@ CREATE INDEX IF NOT EXISTS idx_user_feedback_attachments_feedback
 
 ### 3. Attachment Validation, Atomic Storage & Serving
 
-- **Nginx (`frontend/nginx.conf`)**: Add narrow `location = /api/feedback` and `location = /api/public/feedback` blocks inside the `rss.morefreeze.top` server block with `client_max_body_size 18m;` and `proxy_read_timeout 60s;` (keeping the global `5m` limit intact).
+- **Nginx (`frontend/nginx.conf`, `deploy/nginx/rss-pal-tencent.conf`, `scripts/ensure_image_proxy_nginx.py`)**: Add narrow `location = /api/feedback` and `location = /api/public/feedback` blocks inside the `rss.morefreeze.top` server block (and ensure `ensure_image_proxy_nginx.py` patches private container `nginx.prod.conf` accordingly) with `client_max_body_size 18m;` and `proxy_read_timeout 60s;` (keeping the global `5m` limit intact).
 - **Multipart-only submission** (handles 0–3 screenshots uniformly):
   - `http.MaxBytesReader(w, r.Body, 16<<20 + 512<<10)` (16.5 MiB hard cap -> `413` `{"error": "请求体过大，最多支持 3 张 5MB 以内截图", "code": "payload_too_large"}`).
   - Call `ParseMultipartForm(4 << 20)` and immediately `defer c.Request.MultipartForm.RemoveAll()` so `/tmp` spill files never leak.
@@ -258,18 +259,22 @@ Multipart form fields:
 
 ### 5. Feishu Notification (Reusing Alert Robot)
 
-- **`backend/internal/opsmonitor/notifications.go`**:
+- **`backend/internal/opsmonitor/feishu_app.go` & `notifications.go`**:
   - Extract `func (f *FeishuChannel) sendTextAt(ctx context.Context, text string, at time.Time) error` (preserving exact `at.Unix()` signing so `TestFeishuPayloadSignatureAndResponse` stays 100% deterministic).
   - `Send(ctx, n)` delegates to `f.sendTextAt(ctx, n.text(), n.At)`.
   - Add exported `func (f *FeishuChannel) SendText(ctx context.Context, text string) error` delegating to `f.sendTextAt(ctx, text, time.Now())`.
-  - Export `ValidateFeishuWebhookURL(raw string) (string, error)` (HTTPS, non-empty host, no userinfo) and reuse in both `alertChannels()` and feedback notifier.
-- **Config (`backend/internal/config/config.go`, `.env.example`, `docker-compose.yml`)**:
-  - `FEEDBACK_FEISHU_ENABLED` (default `true`), `FEEDBACK_FEISHU_WEBHOOK_URL` (falls back to `OPS_ALERT_FEISHU_WEBHOOK_URL`), `FEEDBACK_FEISHU_SECRET` (falls back to `OPS_ALERT_FEISHU_SECRET` ONLY when `FEEDBACK_FEISHU_WEBHOOK_URL` is unset).
+  - Export `ValidateFeishuWebhookURL(raw string) (string, error)` (HTTPS, non-empty host, no userinfo) and `NewFeishuAppChannelFromEnv(store FeishuTargetStore) (*FeishuAppChannel, string)` so both `alertChannelsWithTargetStore()` and the feedback notifier share identical validation and env parsing.
+  - Export `func (f *FeishuAppChannel) SendResolvedText(ctx context.Context, text string) error` to resolve the dynamic `SQLFeishuTargetStore` target (or static env fallback) and deliver text.
+- **Config & Notifier Routing (`backend/internal/config/config.go`, `backend/internal/feedback/notifier.go`, `.env.example`, `docker-compose.yml`)**:
+  - `FEEDBACK_FEISHU_ENABLED` (default `true`): when `false`, notifications are disabled.
+  - When `FEEDBACK_FEISHU_WEBHOOK_URL` is explicitly set (`FeishuDedicated = true`), notifications go **only** to that dedicated webhook (using `FEEDBACK_FEISHU_SECRET` only, never inheriting `OPS_ALERT_FEISHU_SECRET`).
+  - Otherwise (default), the notifier assembles every valid ops alert Feishu channel: `OPS_ALERT_FEISHU_WEBHOOK_URL` (`FeishuChannel`) and/or `OPS_ALERT_FEISHU_APP_*` (`FeishuAppChannel` backed by `opsmonitor.NewSQLFeishuTargetStore(adminDB)`), logging only channel names at startup (never URLs or secrets).
   - Forward all three `FEEDBACK_FEISHU_*` variables in `docker-compose.yml` under `api.environment` (while `OPS_ALERT_FEISHU_*` is already forwarded via `x-monitoring-environment`).
-- **Safety & Rate Protection (`backend/internal/feedback/notifier.go`)**:
+- **Safety & Rate Protection (`backend/internal/feedback/notifier.go`, `redact.go`)**:
   - Non-blocking concurrency semaphore (`cap = 4`; full -> drop & log).
   - Local token/window cap (`20` messages / `10m`) so feedback spikes cannot rate-limit critical ops alerts sharing the same robot.
   - Sanitize all untrusted text before building message: replace `<` and `>` with full-width `＜` / `＞` (preventing `<at user_id="all">` mention injection), strip ASCII control chars (`\x00-\x1f` except `\n`), collapse newlines in single-line fields, and truncate `content` preview to 200 UTF-8 runes.
+  - Redact share capability tokens (`/share/<token>` -> `/share/:token`, `/s/<code>` -> `/s/:code`) in `page_url` before DB persistence (`api/feedback.go`), before Feishu delivery (`feedback/notifier.go`), and in the frontend modal (`FeedbackModal.tsx`).
 
 ### 6. Frontend Integration & UX
 

@@ -293,7 +293,7 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
           {primaryIntent.kind === 'subscribe' && <a href={registerURL} onClick={() => emitFunnel('cta_click', 'share')}>订阅原始来源</a>}
         </div>
       </footer>
-      {!isShortShareHost && <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />}
+      {!isShortShareHost && <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} anonymous />}
     </main>
   )
 }

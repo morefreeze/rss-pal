@@ -62,14 +62,16 @@ export interface AdminFeedbackFilters extends FeedbackPagination {
 }
 export interface FeedbackUpdate { status?: FeedbackStatus; admin_reply?: string; admin_note?: string }
 
-export const submitFeedback = (formData: FormData) =>
-  api.post<UserFeedbackDTO>('/feedback', formData, { timeout: 60000 }).then(res => res.data)
+export const submitFeedback = (formData: FormData, signal?: AbortSignal) =>
+  api.post<UserFeedbackDTO>('/feedback', formData, { timeout: 60000, ...(signal ? { signal } : {}) }).then(res => res.data)
 
 // Do not use the authenticated client here: anonymous submissions carry only captcha proof.
 // Let the browser generate the multipart Content-Type and its boundary.
-export const submitPublicFeedback = (formData: FormData, captchaResponse: string) =>
+export const submitPublicFeedback = (formData: FormData, captchaResponse: string, signal?: AbortSignal) =>
   axios.post<PublicFeedbackReceiptDTO>('/api/public/feedback', formData, {
-    timeout: 60000, headers: { 'X-Captcha-Response': captchaResponse },
+    timeout: 60000,
+    headers: { 'X-Captcha-Response': captchaResponse },
+    ...(signal ? { signal } : {}),
   }).then(res => res.data)
 
 export const listMyFeedback = (params: FeedbackPagination = {}) =>

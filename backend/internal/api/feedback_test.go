@@ -399,3 +399,77 @@ func TestFeedbackTurnstileActionAndFactory(t *testing.T) {
 		t.Fatal("tencent factory")
 	}
 }
+
+func TestFeedbackCaptchaFailureDoesNotConsumeGlobalBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name      string
+		proof     string
+		verifyErr error
+	}{
+		{name: "missing proof"},
+		{name: "rejected", proof: "token", verifyErr: ErrVerificationRequired},
+		{name: "unavailable", proof: "token", verifyErr: ErrVerificationUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &feedbackBudget{}
+			h := NewFeedbackHandler(nil, nil, b, &feedbackVerifier{err: tc.verifyErr}, t.TempDir(), nil)
+			r := gin.New()
+			r.POST("/api/public/feedback", h.CreatePublic)
+			req := httptest.NewRequest("POST", "/api/public/feedback", unreadableFeedbackBody{t})
+			req.Header.Set("X-Captcha-Response", tc.proof)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != 403 && w.Code != 503 {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			if len(b.keys) != 1 || !strings.HasPrefix(b.keys[0], "feedback:pub:net:") || b.limits[0] != 5 || b.windows[0] != 15*time.Minute {
+				t.Fatalf("captcha failure consumed unexpected budgets: %v", b.keys)
+			}
+		})
+	}
+	b := &feedbackBudget{}
+	h := NewFeedbackHandler(nil, nil, b, &feedbackVerifier{}, t.TempDir(), nil)
+	r := gin.New()
+	r.POST("/api/public/feedback", h.CreatePublic)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, feedbackRequest(t, "/api/public/feedback", map[string]string{"category": "bad", "content": "x"}, 0))
+	if len(b.keys) != 2 || !strings.HasPrefix(b.keys[0], "feedback:pub:net:") || b.keys[1] != "feedback:pub:global" || b.limits[1] != 30 || b.windows[1] != time.Hour {
+		t.Fatalf("verified request must charge net then global budget: %v", b.keys)
+	}
+}
+
+func TestFeedbackRedactsShareTokensInPageURL(t *testing.T) {
+	r, _, db, _, _ := newFeedbackTestRouter(t)
+	w := feedbackDo(r, feedbackRequest(t, "/api/feedback", map[string]string{"category": "bug", "content": "x", "page_url": "/share/secret-share-token"}, 0))
+	if w.Code != 201 {
+		t.Fatalf("create %d %s", w.Code, w.Body.String())
+	}
+	var item model.UserFeedbackDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.PageURL != "/share/:token" {
+		t.Fatalf("page_url %q", item.PageURL)
+	}
+	pub := feedbackDo(r, feedbackRequest(t, "/api/public/feedback", map[string]string{"category": "bug", "content": "x", "page_url": "https://rss.example.com/s/shortcode9"}, 0))
+	if pub.Code != 201 {
+		t.Fatalf("public %d %s", pub.Code, pub.Body.String())
+	}
+	rows, err := db.Query(`SELECT page_url FROM user_feedback ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var stored []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		stored = append(stored, v)
+	}
+	if strings.Join(stored, ",") != "/share/:token,https://rss.example.com/s/:code" {
+		t.Fatalf("stored page_url %v", stored)
+	}
+}

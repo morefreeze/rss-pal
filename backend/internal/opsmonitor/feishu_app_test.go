@@ -329,3 +329,66 @@ func TestFeishuAppTokenWaitRespectsCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNewFeishuAppChannelFromEnvAndSendResolvedText(t *testing.T) {
+	var mu sync.Mutex
+	var recipients []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"token-never-log","expire":7200}`)
+		case "/open-apis/im/v1/messages":
+			var body struct {
+				ReceiveID string `json:"receive_id"`
+				Content   string `json:"content"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			recipients = append(recipients, r.URL.Query().Get("receive_id_type")+":"+body.ReceiveID)
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":0}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("OPS_ALERT_FEISHU_APP_ID", "")
+	t.Setenv("OPS_ALERT_FEISHU_APP_SECRET", "")
+	t.Setenv("OPS_ALERT_FEISHU_RECEIVE_ID", "")
+	t.Setenv("OPS_ALERT_FEISHU_RECEIVE_ID_TYPE", "")
+	t.Setenv("OPS_ALERT_FEISHU_BASE_URL", srv.URL)
+	if ch, issue := NewFeishuAppChannelFromEnv(nil); ch != nil || issue != "" {
+		t.Fatal("unconfigured app channel must be a silent no-op")
+	}
+	t.Setenv("OPS_ALERT_FEISHU_APP_ID", "test-app")
+	t.Setenv("OPS_ALERT_FEISHU_APP_SECRET", "secret-never-log")
+	if ch, issue := NewFeishuAppChannelFromEnv(nil); ch != nil || issue != "" {
+		t.Fatal("app without recipient or store must be a no-op")
+	}
+	store := &memoryFeishuTargetStore{}
+	ch, issue := NewFeishuAppChannelFromEnv(store)
+	if ch == nil || issue != "" {
+		t.Fatalf("store-backed app channel rejected: %q", issue)
+	}
+	if err := ch.SendResolvedText(context.Background(), "hello"); err == nil || strings.Contains(err.Error(), "never-log") {
+		t.Fatalf("missing target must fail without leaking: %v", err)
+	}
+	store.target = FeishuTarget{ReceiveIDType: "chat_id", ReceiveID: "oc_dynamic"}
+	if err := ch.SendResolvedText(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPS_ALERT_FEISHU_RECEIVE_ID", "ou_fallback")
+	fallback, _ := NewFeishuAppChannelFromEnv(&memoryFeishuTargetStore{})
+	if err := fallback.SendResolvedText(context.Background(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPS_ALERT_FEISHU_RECEIVE_ID_TYPE", "unsupported")
+	if ch, issue := NewFeishuAppChannelFromEnv(nil); ch != nil || issue != "invalid Feishu app configuration" {
+		t.Fatalf("invalid config accepted: %q", issue)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(recipients, ",") != "chat_id:oc_dynamic,open_id:ou_fallback" {
+		t.Fatalf("recipients = %v", recipients)
+	}
+}

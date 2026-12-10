@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
+import axios from 'axios'
 import { getRegistrationConfig } from '../api/client'
 import { feedbackCategoryLabels, submitFeedback, submitPublicFeedback, type FeedbackCategory } from '../api/feedback'
 import { verifyTencentCaptcha } from '../utils/tencentCaptcha'
@@ -16,6 +17,27 @@ interface Props {
   onSubmitted?: () => void
 }
 interface Screenshot { file: File; url: string }
+
+// Redact share capability tokens (/share/<token>, /s/<code>) before attaching page_url.
+export function redactFeedbackPageURL(pathname: string): string {
+  const segments = pathname.split('/')
+  for (let i = 0; i + 1 < segments.length; i += 1) {
+    if (segments[i] === 'share' && segments[i + 1]) {
+      segments[i + 1] = ':token'
+      i += 1
+    } else if (segments[i] === 's' && segments[i + 1]) {
+      segments[i + 1] = ':code'
+      i += 1
+    }
+  }
+  return [...segments.join('/')].slice(0, 500).join('')
+}
+
+function isCanceledError(cause: unknown): boolean {
+  if (axios.isCancel(cause)) return true
+  const err = cause as { code?: string; name?: string } | null | undefined
+  return err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError'
+}
 
 // Mount a fresh form for each opening; closing also disposes previews and captcha.
 export default function FeedbackModal(props: Props) {
@@ -44,6 +66,10 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
   const dialog = useRef<HTMLElement>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  const handleClose = () => {
+    controller.current?.abort()
+    closeRef.current()
+  }
 
   useEffect(() => {
     disposed.current = false
@@ -52,7 +78,7 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
     document.body.style.overflow = 'hidden'
     dialog.current?.querySelector<HTMLElement>('button')?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return }
+      if (event.key === 'Escape') { event.preventDefault(); handleClose(); return }
       if (event.key !== 'Tab') return
       const nodes = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], iframe, [tabindex="0"]') || [])
       const first = nodes[0], last = nodes[nodes.length - 1]
@@ -113,8 +139,8 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
       form.append('content', content.trim())
       form.append('contact', contact.trim())
       if (includeContext) {
-        // Never include query/hash: share tokens, OAuth tickets and other credentials may live there.
-        form.append('page_url', [...window.location.pathname].slice(0, 500).join(''))
+        // Never include query/hash or share capability tokens in page_url.
+        form.append('page_url', redactFeedbackPageURL(window.location.pathname))
         form.append('client_context', JSON.stringify({
           viewport: `${window.innerWidth}x${window.innerHeight}`,
           user_agent: [...navigator.userAgent].slice(0, 300).join(''),
@@ -124,12 +150,15 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
         }))
       }
       screenshotsRef.current.forEach(({ file }) => form.append('attachments', file))
-      controller.current = new AbortController()
+      const abortController = new AbortController()
+      controller.current = abortController
       const captcha = anonymous && config?.provider === 'tencent'
-        ? await verifyTencentCaptcha(config.site_key, controller.current.signal) : proof
-      if (disposed.current || controller.current.signal.aborted) return
-      const receipt = anonymous ? await submitPublicFeedback(form, captcha) : await submitFeedback(form)
-      if (disposed.current) return
+        ? await verifyTencentCaptcha(config.site_key, abortController.signal) : proof
+      if (disposed.current || abortController.signal.aborted) return
+      const receipt = anonymous
+        ? await submitPublicFeedback(form, captcha, abortController.signal)
+        : await submitFeedback(form, abortController.signal)
+      if (disposed.current || abortController.signal.aborted) return
       setReceiptId(receipt.id)
       screenshotsRef.current.forEach(image => URL.revokeObjectURL(image.url))
       screenshotsRef.current = []
@@ -137,9 +166,10 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
       if (!anonymous) toast.success(`反馈已提交 #${receipt.id}`)
       onSubmitted?.()
     } catch (cause) {
-      if (disposed.current) return
+      if (disposed.current || controller.current?.signal.aborted || isCanceledError(cause)) return
       const response = (cause as { response?: { status?: number; data?: { code?: string; error?: string } } })?.response
-      setError(response?.status === 429 ? '提交过于频繁，请稍后再试'
+      setError(response?.status === 413 ? '截图总大小超出服务器限制，请减少数量或压缩后重试'
+        : response?.status === 429 ? '提交过于频繁，请稍后再试'
         : response?.status === 403 && response.data?.code === 'captcha_required' ? '请重新完成人机验证'
         : response?.data?.error || (cause instanceof Error && anonymous && config?.provider === 'tencent' ? cause.message : '提交失败，请检查网络后重试'))
     } finally {
@@ -152,17 +182,17 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
     }
   }
 
-  return <div className="share-dialog-overlay feedback-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+  return <div className="share-dialog-overlay feedback-overlay" onMouseDown={event => { if (event.target === event.currentTarget) handleClose() }}>
     <section className="share-dialog feedback-dialog" role="dialog" aria-modal="true" aria-labelledby="feedback-title" ref={dialog}>
       <header className="share-dialog-header feedback-header">
         <h2 id="feedback-title">意见反馈</h2>
-        <button type="button" className="btn-ghost" aria-label="关闭反馈" onClick={onClose}><UiIcon name="close" /></button>
+        <button type="button" className="btn-ghost" aria-label="关闭反馈" onClick={handleClose}><UiIcon name="close" /></button>
       </header>
       <div className="share-dialog-body feedback-body">
         {receiptId !== null ? <div className="feedback-success" role="status">
           <h3>反馈已提交 #{receiptId}</h3>
           <p>感谢你帮助改进 RSS Pal。{anonymous ? '请保存反馈编号；匿名反馈暂不支持在线查看处理进度。' : '可在设置 → 意见反馈中查看处理进度和管理员回复。'}</p>
-          <button className="btn-primary" type="button" onClick={onClose}>完成</button>
+          <button className="btn-primary" type="button" onClick={handleClose}>完成</button>
         </div> : <form aria-label="反馈表单" onSubmit={submit} onPaste={event => {
           const files = Array.from(event.clipboardData.items).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => file !== null)
           if (files.length) { event.preventDefault(); addScreenshots(files) }
@@ -187,7 +217,7 @@ function FeedbackForm({ onClose, anonymous = !localStorage.getItem('token'), def
           {anonymous && config?.provider === 'turnstile' && <RegistrationChallenge key={attempt} action="feedback" siteKey={config.site_key} onVerify={setProof} />}
           {anonymous && config?.provider === 'tencent' && <p className="text-muted text-sm">提交时将进行人机验证。</p>}
           {error && <p className="feedback-error" role="alert">{error}</p>}
-          <div className="feedback-actions"><button type="button" className="btn-ghost" onClick={onClose}>取消</button><button className="btn-primary" type="submit" disabled={busy || (anonymous && (!config || configError || (config.provider === 'turnstile' && !proof)))}>{busy ? '提交中…' : '提交反馈'}</button></div>
+          <div className="feedback-actions"><button type="button" className="btn-ghost" onClick={handleClose}>取消</button><button className="btn-primary" type="submit" disabled={busy || (anonymous && (!config || configError || (config.provider === 'turnstile' && !proof)))}>{busy ? '提交中…' : '提交反馈'}</button></div>
         </form>}
       </div>
     </section>

@@ -112,7 +112,7 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
           <a className="login-privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
         </footer>
       </div>
-      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} anonymous />
     </main>
   )
 }

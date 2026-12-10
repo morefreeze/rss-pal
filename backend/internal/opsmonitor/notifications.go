@@ -194,28 +194,15 @@ func alertChannels() (map[string]AlertChannel, []string) {
 func alertChannelsWithTargetStore(store FeishuTargetStore) (map[string]AlertChannel, []string) {
 	channels := map[string]AlertChannel{}
 	issues := []string{}
-	app := &FeishuAppChannel{
-		AppID:         strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_APP_ID")),
-		AppSecret:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_APP_SECRET")),
-		ReceiveID:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_RECEIVE_ID")),
-		ReceiveIDType: envDefault("OPS_ALERT_FEISHU_RECEIVE_ID_TYPE", "open_id"),
-		BaseURL:       envDefault("OPS_ALERT_FEISHU_BASE_URL", "https://open.feishu.cn"),
-		TargetStore:   store,
+	if app, issue := NewFeishuAppChannelFromEnv(store); app != nil {
+		channels["feishu_app"] = app
+	} else if issue != "" {
+		issues = append(issues, issue)
 	}
-	if app.AppID != "" && app.AppSecret != "" && (app.ReceiveID != "" || store != nil) {
-		if validFeishuAppConfig(app) {
-			channels["feishu_app"] = app
-		} else {
-			issues = append(issues, "invalid Feishu app configuration")
-		}
-	}
-	if endpoint := os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL"); endpoint != "" {
-		endpoint, err := ValidateFeishuWebhookURL(endpoint)
-		if err != nil {
-			issues = append(issues, "invalid Feishu webhook configuration")
-		} else {
-			channels["feishu"] = &FeishuChannel{URL: endpoint, Secret: os.Getenv("OPS_ALERT_FEISHU_SECRET")}
-		}
+	if webhook, issue := NewFeishuWebhookChannelFromEnv(); webhook != nil {
+		channels["feishu"] = webhook
+	} else if issue != "" {
+		issues = append(issues, issue)
 	}
 	if host := os.Getenv("OPS_ALERT_SMTP_HOST"); host != "" {
 		s := &SMTPChannel{Host: host, Port: envDefault("OPS_ALERT_SMTP_PORT", "587"), User: os.Getenv("OPS_ALERT_SMTP_USER"), Pass: os.Getenv("OPS_ALERT_SMTP_PASS"), From: os.Getenv("OPS_ALERT_SMTP_FROM"), Mode: envDefault("OPS_ALERT_SMTP_TLS_MODE", "starttls")}
@@ -240,6 +227,44 @@ func alertChannelsWithTargetStore(store FeishuTargetStore) (map[string]AlertChan
 	}
 	return channels, issues
 }
+
+// NewFeishuAppChannelFromEnv builds the Feishu app alert channel from the
+// OPS_ALERT_FEISHU_APP_* environment exactly as the alert dispatcher does.
+// It returns (nil, "") when the channel is not configured and (nil, issue)
+// when it is configured but invalid. The issue never contains credentials.
+func NewFeishuAppChannelFromEnv(store FeishuTargetStore) (*FeishuAppChannel, string) {
+	app := &FeishuAppChannel{
+		AppID:         strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_APP_ID")),
+		AppSecret:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_APP_SECRET")),
+		ReceiveID:     strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_RECEIVE_ID")),
+		ReceiveIDType: envDefault("OPS_ALERT_FEISHU_RECEIVE_ID_TYPE", "open_id"),
+		BaseURL:       envDefault("OPS_ALERT_FEISHU_BASE_URL", "https://open.feishu.cn"),
+		TargetStore:   store,
+	}
+	if app.AppID == "" || app.AppSecret == "" || (app.ReceiveID == "" && store == nil) {
+		return nil, ""
+	}
+	if !validFeishuAppConfig(app) {
+		return nil, "invalid Feishu app configuration"
+	}
+	return app, ""
+}
+
+// NewFeishuWebhookChannelFromEnv builds the custom-bot webhook alert channel
+// from OPS_ALERT_FEISHU_WEBHOOK_URL / OPS_ALERT_FEISHU_SECRET. It returns
+// (nil, "") when unconfigured and (nil, issue) when the URL is invalid.
+func NewFeishuWebhookChannelFromEnv() (*FeishuChannel, string) {
+	endpoint := os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL")
+	if endpoint == "" {
+		return nil, ""
+	}
+	endpoint, err := ValidateFeishuWebhookURL(endpoint)
+	if err != nil {
+		return nil, "invalid Feishu webhook configuration"
+	}
+	return &FeishuChannel{URL: endpoint, Secret: os.Getenv("OPS_ALERT_FEISHU_SECRET")}, ""
+}
+
 func envDefault(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v

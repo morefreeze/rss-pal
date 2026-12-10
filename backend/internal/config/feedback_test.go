@@ -9,13 +9,13 @@ func TestFeedbackConfigFallback(t *testing.T) {
 	t.Setenv("OPS_ALERT_FEISHU_WEBHOOK_URL", "https://open.feishu.cn/ops")
 	t.Setenv("OPS_ALERT_FEISHU_SECRET", "ops-secret")
 	got := Load().Feedback
-	if !got.FeishuEnabled || got.FeishuWebhookURL != "https://open.feishu.cn/ops" || got.FeishuSecret != "ops-secret" {
+	if !got.FeishuEnabled || got.FeishuDedicated || got.FeishuWebhookURL != "https://open.feishu.cn/ops" || got.FeishuSecret != "ops-secret" {
 		t.Fatalf("fallback: %+v", got)
 	}
 	t.Setenv("FEEDBACK_FEISHU_WEBHOOK_URL", "https://open.feishu.cn/feedback")
 	got = Load().Feedback
-	if got.FeishuSecret != "" {
-		t.Fatal("inherited unrelated robot secret")
+	if got.FeishuSecret != "" || !got.FeishuDedicated || got.FeishuWebhookURL != "https://open.feishu.cn/feedback" {
+		t.Fatal("inherited unrelated robot secret or lost dedicated webhook")
 	}
 	t.Setenv("FEEDBACK_FEISHU_ENABLED", "false")
 	t.Setenv("FEEDBACK_FEISHU_SECRET", "own")

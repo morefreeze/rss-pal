@@ -133,6 +133,8 @@ func parseFeedback(c *gin.Context) (model.AdminFeedbackDTO, []feedback.Validated
 		feedbackError(c, 400, "反馈字段无效，请检查分类、字数和页面地址", "validation_error")
 		return item, nil, false
 	}
+	// Share links are bearer capabilities: never persist /share/<token> or /s/<code>.
+	item.PageURL = feedback.RedactPageURL(item.PageURL)
 	contextJSON := c.Request.FormValue("client_context")
 	if strings.TrimSpace(contextJSON) == "" {
 		contextJSON = "{}"
@@ -282,7 +284,10 @@ func (h *FeedbackHandler) CreatePublic(c *gin.Context) {
 	}
 	defer func() { <-h.slots }()
 	sum := sha256.Sum256([]byte(authClientNetwork(c.ClientIP())))
-	if !h.take(c, "feedback:pub:net:"+hex.EncodeToString(sum[:]), 5, 15*time.Minute) || !h.take(c, "feedback:pub:global", 30, time.Hour) || !h.verify(c) {
+	// Order matters: the per-network budget throttles a single source first, and
+	// the shared global anonymous budget is charged only after captcha success
+	// so unverified floods cannot exhaust it for real visitors.
+	if !h.take(c, "feedback:pub:net:"+hex.EncodeToString(sum[:]), 5, 15*time.Minute) || !h.verify(c) || !h.take(c, "feedback:pub:global", 30, time.Hour) {
 		return
 	}
 	item, files, ok := parseFeedback(c)

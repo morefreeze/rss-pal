@@ -23,8 +23,15 @@ type Config struct {
 	Feedback          FeedbackConfig
 }
 
+// FeedbackConfig controls Feishu notifications for new user feedback.
+// FeishuDedicated is true only when FEEDBACK_FEISHU_WEBHOOK_URL is explicitly
+// set; then notifications go solely to that webhook. Otherwise the notifier
+// reuses every configured ops alert Feishu channel (OPS_ALERT_FEISHU_WEBHOOK_URL
+// and/or OPS_ALERT_FEISHU_APP_*), and FeishuWebhookURL/FeishuSecret hold the
+// fallback ops webhook values (possibly empty).
 type FeedbackConfig struct {
 	FeishuEnabled    bool
+	FeishuDedicated  bool
 	FeishuWebhookURL string
 	FeishuSecret     string
 }
@@ -32,7 +39,8 @@ type FeedbackConfig struct {
 func loadFeedback() FeedbackConfig {
 	endpoint := strings.TrimSpace(os.Getenv("FEEDBACK_FEISHU_WEBHOOK_URL"))
 	secret := os.Getenv("FEEDBACK_FEISHU_SECRET")
-	if endpoint == "" {
+	dedicated := endpoint != ""
+	if !dedicated {
 		endpoint = strings.TrimSpace(os.Getenv("OPS_ALERT_FEISHU_WEBHOOK_URL"))
 		if secret == "" {
 			secret = os.Getenv("OPS_ALERT_FEISHU_SECRET")
@@ -43,7 +51,7 @@ func loadFeedback() FeedbackConfig {
 	if err != nil {
 		enabled = true
 	}
-	return FeedbackConfig{FeishuEnabled: enabled, FeishuWebhookURL: endpoint, FeishuSecret: secret}
+	return FeedbackConfig{FeishuEnabled: enabled, FeishuDedicated: dedicated, FeishuWebhookURL: endpoint, FeishuSecret: secret}
 }
 
 type BackupConfig struct {

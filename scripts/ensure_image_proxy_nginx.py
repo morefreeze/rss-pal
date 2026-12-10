@@ -84,10 +84,11 @@ def parse(source):
 
 ALLOWED = {"set", "proxy_pass", "proxy_http_version", "proxy_set_header", "proxy_cache_bypass",
            "proxy_read_timeout", "proxy_connect_timeout", "proxy_send_timeout"}
+FEEDBACK_ALLOWED = ALLOWED | {"client_max_body_size"}
 
 
-def proxy_contract(node):
-    if any(child.opening >= 0 or child.words[0] not in ALLOWED for child in node.children):
+def _proxy_contract(node, allowed, *, require_timeout=True):
+    if any(child.opening >= 0 or child.words[0] not in allowed for child in node.children):
         raise Refused("unrecognized API proxy directives")
     directives = {}
     for child in node.children:
@@ -115,16 +116,40 @@ def proxy_contract(node):
         headers[header.words[1].lower()] = header.words[2]
     if not {"host", "x-real-ip", "x-forwarded-for"}.issubset(headers):
         raise Refused("API identity headers are incomplete")
-    for name in ALLOWED - {"set", "proxy_pass", "proxy_set_header"}:
+    for name in allowed - {"set", "proxy_pass", "proxy_set_header"}:
         if len(directives.get(name, [])) > 1:
             raise Refused("duplicate API proxy directive")
     timeouts = directives.get("proxy_read_timeout", [])
-    if len(timeouts) != 1 or len(timeouts[0].words) != 2 or not re.fullmatch(r"\d+[smh]?", timeouts[0].words[1]):
+    timeout = None
+    if timeouts:
+        if len(timeouts[0].words) != 2 or not re.fullmatch(r"\d+[smh]?", timeouts[0].words[1]):
+            raise Refused("API read timeout is not explicit")
+        timeout = timeouts[0]
+    elif require_timeout:
         raise Refused("API read timeout is not explicit")
-    return upstream, headers, timeouts[0]
+    body_sizes = directives.get("client_max_body_size", [])
+    body_size = None
+    if body_sizes:
+        if len(body_sizes[0].words) != 2 or not re.fullmatch(r"\d+[kKmMgG]?", body_sizes[0].words[1]):
+            raise Refused("invalid client_max_body_size directive")
+        body_size = body_sizes[0]
+    return upstream, headers, timeout, body_size
+
+
+def proxy_contract(node):
+    upstream, headers, timeout, _ = _proxy_contract(node, ALLOWED, require_timeout=True)
+    return upstream, headers, timeout
+
+
+def feedback_proxy_contract(node):
+    return _proxy_contract(node, FEEDBACK_ALLOWED, require_timeout=False)
 
 
 IMAGE_PATH = "/api/proxy/image"
+FEEDBACK_PATHS = ("/api/feedback", "/api/public/feedback")
+FEEDBACK_BODY_SIZE = "18m"
+FEEDBACK_READ_TIMEOUT = "60s"
+MANAGED_API_PATHS = (IMAGE_PATH, *FEEDBACK_PATHS)
 
 
 def location_token(token):
@@ -137,7 +162,7 @@ def location_token(token):
     return token
 
 
-def regex_matches_image(pattern, insensitive):
+def regex_matches_any_path(pattern, insensitive, target_paths):
     # Prove disjointness from a mandatory literal prefix without interpreting
     # the suffix's character classes as Python regexes. Reject ALL alternation
     # (even nested), escapes and PCRE extensions in this shortcut: they could
@@ -149,7 +174,8 @@ def regex_matches_image(pattern, insensitive):
             # A following quantifier can make the final literal optional.
             if pattern[literal.end():literal.end() + 1] in ("?", "*", "{"):
                 prefix = prefix[:-1]
-            if prefix and not IMAGE_PATH.startswith(prefix.lower() if insensitive else prefix):
+            check_prefix = prefix.lower() if insensitive else prefix
+            if check_prefix and all(not path.startswith(check_prefix) for path in target_paths):
                 return False
     # Only a small ASCII regex subset has equivalent nginx PCRE/Python
     # semantics here. Inline flags, lookarounds, verbs, character classes,
@@ -157,32 +183,32 @@ def regex_matches_image(pattern, insensitive):
     # Retain the established unquoted static-extension regex and simple
     # unrelated path regexes; refuse everything we cannot prove disjoint.
     if not pattern.isascii() or any(marker in pattern for marker in ("(?", "(*", "[", "]")):
-        raise Refused("unsupported regex location could match image endpoint")
+        raise Refused("unsupported regex location could match managed API endpoint")
     cursor = 0
     while cursor < len(pattern):
         if pattern[cursor] == "\\":
             cursor += 1
             if cursor == len(pattern) or pattern[cursor] not in ".-+*?^$(){}|/":
-                raise Refused("unsupported PCRE escape could match image endpoint")
+                raise Refused("unsupported PCRE escape could match managed API endpoint")
         cursor += 1
     try:
         flags = re.ASCII | (re.IGNORECASE if insensitive else 0)
-        return re.search(pattern, IMAGE_PATH, flags) is not None
+        return any(re.search(pattern, path, flags) is not None for path in target_paths)
     except re.error as error:
-        raise Refused("unsupported regex location could match image endpoint") from error
+        raise Refused("unsupported regex location could match managed API endpoint") from error
 
 
-def check_image_location_conflicts(server, api, image):
+def check_managed_location_conflicts(server, api, managed):
     api_path = api.words[-1]
     for node in server.children:
         if node.words[0] == "include":
-            raise Refused("included server routes could conflict with image endpoint")
-        if node.words[0] != "location" or node is api or node in image:
+            raise Refused("included server routes could conflict with managed API endpoints")
+        if node.words[0] != "location" or node is api or node in managed:
             continue
         words = [location_token(token) for token in node.words]
         if len(words) == 3 and words[1] in ("~", "~*"):
-            if regex_matches_image(words[2], words[1] == "~*"):
-                raise Refused("regex location conflicts with image endpoint")
+            if regex_matches_any_path(words[2], words[1] == "~*", MANAGED_API_PATHS):
+                raise Refused("regex location conflicts with managed API endpoint")
             continue
         if len(words) == 2:
             modifier, path = "", words[1]
@@ -191,15 +217,15 @@ def check_image_location_conflicts(server, api, image):
         elif len(words) == 3 and words[1] in ("=", "^~"):
             modifier, path = words[1:]
         else:
-            raise Refused("unrecognized location could match image endpoint")
+            raise Refused("unrecognized location could match managed API endpoint")
         if not path.startswith("/") or "\\" in path:
             raise Refused("unrecognized location URI")
         if modifier == "=":
-            conflict = path == IMAGE_PATH
+            conflict = path in MANAGED_API_PATHS
         else:
-            conflict = IMAGE_PATH.startswith(path) and len(path) > len(api_path)
+            conflict = any(target.startswith(path) and len(path) > len(api_path) for target in MANAGED_API_PATHS)
         if conflict:
-            raise Refused("more-specific location conflicts with image endpoint")
+            raise Refused("more-specific location conflicts with managed API endpoint")
 
 
 def missing_pwa_locations(server, indent):
@@ -230,6 +256,35 @@ def missing_pwa_locations(server, indent):
     return "".join(blocks)
 
 
+def exact_locations(server, path):
+    return [
+        node for node in server.children
+        if len(node.words) == 3 and node.words[0] == "location"
+        and location_token(node.words[1]) == "=" and location_token(node.words[2]) == path
+    ]
+
+
+def build_feedback_body(source, api, timeout):
+    body = source[api.opening:api.end]
+    start, end = timeout.start - api.opening, timeout.end - api.opening
+    body = body[:start] + f"proxy_read_timeout {FEEDBACK_READ_TIMEOUT};" + body[end:]
+    first = api.children[0]
+    child_line = source.rfind("\n", api.opening, first.start)
+    if child_line >= 0 and source[child_line + 1:first.start].strip() == "":
+        child_indent = source[child_line + 1:first.start]
+        ins_pos = child_line + 1 - api.opening
+        return body[:ins_pos] + f"{child_indent}client_max_body_size {FEEDBACK_BODY_SIZE};\n" + body[ins_pos:]
+    ins_pos = first.start - api.opening
+    return body[:ins_pos] + f"client_max_body_size {FEEDBACK_BODY_SIZE}; " + body[ins_pos:]
+
+
+def directive_indent(source, block_node, child):
+    line_start = source.rfind("\n", block_node.opening, child.start)
+    if line_start >= 0 and source[line_start + 1:child.start].strip() == "":
+        return line_start + 1, source[line_start + 1:child.start]
+    return -1, ""
+
+
 def patched(source):
     servers = []
 
@@ -251,31 +306,70 @@ def patched(source):
         found += 1
         api = api[0]
         upstream, headers, timeout = proxy_contract(api)
-        image = [node for node in server.children if node.words == ["location", "=", "/api/proxy/image"]]
+        identity = {key: value for key, value in headers.items() if key not in ("upgrade", "connection")}
+        image = exact_locations(server, IMAGE_PATH)
         if len(image) > 1:
             raise Refused("duplicate exact image locations")
-        check_image_location_conflicts(server, api, image)
+        feedback_nodes = {}
+        managed = list(image)
+        for path in FEEDBACK_PATHS:
+            matches = exact_locations(server, path)
+            if len(matches) > 1:
+                raise Refused(f"duplicate exact {path} locations")
+            if matches:
+                feedback_nodes[path] = matches[0]
+                managed.append(matches[0])
+        check_managed_location_conflicts(server, api, managed)
         line = source.rfind("\n", 0, api.start) + 1
         indent = source[line:api.start]
         pwa = missing_pwa_locations(server, indent)
-        if (pwa or not image) and indent.strip():
-            raise Refused("generic API block must start on its own line")
+        insertions = [pwa] if pwa else []
+        for path in FEEDBACK_PATHS:
+            node = feedback_nodes.get(path)
+            if node is not None:
+                fb_upstream, fb_headers, fb_timeout, fb_body_size = feedback_proxy_contract(node)
+                fb_identity = {key: value for key, value in fb_headers.items() if key not in ("upgrade", "connection")}
+                if fb_upstream != upstream or fb_identity != identity:
+                    raise Refused(f"existing {path} proxy has a different upstream or identity")
+                if fb_body_size is not None:
+                    if fb_body_size.words[1] != FEEDBACK_BODY_SIZE:
+                        edits.append((fb_body_size.start, fb_body_size.end, f"client_max_body_size {FEEDBACK_BODY_SIZE};"))
+                else:
+                    first_line, child_indent = directive_indent(source, node, node.children[0])
+                    if first_line >= 0:
+                        edits.append((first_line, first_line, f"{child_indent}client_max_body_size {FEEDBACK_BODY_SIZE};\n"))
+                    else:
+                        edits.append((node.children[0].start, node.children[0].start, f"client_max_body_size {FEEDBACK_BODY_SIZE}; "))
+                if fb_timeout is not None:
+                    if fb_timeout.words[1] != FEEDBACK_READ_TIMEOUT:
+                        edits.append((fb_timeout.start, fb_timeout.end, f"proxy_read_timeout {FEEDBACK_READ_TIMEOUT};"))
+                else:
+                    last = node.children[-1]
+                    last_line, child_indent = directive_indent(source, node, last)
+                    if last_line >= 0:
+                        edits.append((last.end, last.end, f"\n{child_indent}proxy_read_timeout {FEEDBACK_READ_TIMEOUT};"))
+                    else:
+                        edits.append((last.end, last.end, f" proxy_read_timeout {FEEDBACK_READ_TIMEOUT};"))
+            else:
+                insertions.append(indent + f"location = {path} " + build_feedback_body(source, api, timeout) + "\n\n")
         if image:
-            if pwa:
-                edits.append((line, line, pwa))
             image_upstream, image_headers, image_timeout = proxy_contract(image[0])
             # Upgrade/Connection are websocket-only. All origin identity
             # headers must agree even if an existing image location omits them.
-            identity = {key: value for key, value in headers.items() if key not in ("upgrade", "connection")}
             if image_upstream != upstream or any(image_headers.get(key) != value for key, value in identity.items()):
                 raise Refused("existing image proxy has a different upstream or identity")
             if image_timeout.words[1] != "120s":
                 edits.append((image_timeout.start, image_timeout.end, "proxy_read_timeout 120s;"))
-            continue
-        body = source[api.opening:api.end]
-        start, end = timeout.start - api.opening, timeout.end - api.opening
-        body = body[:start] + "proxy_read_timeout 120s;" + body[end:]
-        edits.append((line, line, pwa + indent + "location = /api/proxy/image " + body + "\n\n"))
+        else:
+            body = source[api.opening:api.end]
+            start, end = timeout.start - api.opening, timeout.end - api.opening
+            body = body[:start] + "proxy_read_timeout 120s;" + body[end:]
+            insertions.append(indent + "location = /api/proxy/image " + body + "\n\n")
+        inserted = "".join(insertions)
+        if inserted:
+            if indent.strip():
+                raise Refused("generic API block must start on its own line")
+            edits.append((line, line, inserted))
     if not found:
         raise Refused("no recognized generic API proxy")
     for start, end, replacement in sorted(edits, reverse=True):
@@ -319,7 +413,7 @@ def main():
     if sys.argv[1:] == ["--check-stdin"]:
         source = sys.stdin.read()
         if patched(source) != source:
-            raise Refused("running nginx lacks the required image proxy or PWA asset locations")
+            raise Refused("running nginx lacks the required image proxy, feedback, or PWA asset locations")
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--restore":
         backup, path = map(pathlib.Path, sys.argv[2:])

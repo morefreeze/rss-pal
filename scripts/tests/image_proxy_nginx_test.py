@@ -239,6 +239,86 @@ class ImageProxyNginxTest(unittest.TestCase):
         self.assertNotEqual(self.run_helper(self.path).returncode, 0)
         self.assertEqual(target.read_text(), self.original)
 
+    def test_feedback_locations_cloned_with_18m_limit_and_60s_timeout(self):
+        source = self.original.replace("proxy_read_timeout 60s;", "proxy_read_timeout 90s;")
+        source = source.replace("http://api:8080", "http://private-api:18080")
+        source = source.replace("proxy_set_header Host $host;", "proxy_set_header Host internal.example;")
+        self.path.write_text(source)
+        result = self.run_helper(self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = self.path.read_text()
+        for path in ("/api/feedback", "/api/public/feedback"):
+            with self.subTest(path=path):
+                start = updated.index(f"    location = {path} {{")
+                block = updated[start:updated.index("    }", start)]
+                self.assertIn("client_max_body_size 18m;", block)
+                self.assertIn("proxy_pass $upstream_api;", block)
+                self.assertIn("http://private-api:18080", block)
+                self.assertIn("proxy_set_header Host internal.example;", block)
+                self.assertIn("proxy_read_timeout 60s;", block)
+        self.assertEqual(self.run_helper("--check-stdin", stdin=updated).returncode, 0)
+        again = self.run_helper(self.path)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(again.stdout, "")
+
+    def test_existing_feedback_locations_repaired_and_checked(self):
+        self.assertEqual(self.run_helper(self.path).returncode, 0)
+        valid = self.path.read_text()
+        # Wrong body size and wrong read timeout are repaired in place.
+        stale_size = valid.replace("client_max_body_size 18m;", "client_max_body_size 5m;", 1)
+        self.assertNotEqual(self.run_helper("--check-stdin", stdin=stale_size).returncode, 0)
+        self.path.write_text(stale_size)
+        self.assertEqual(self.run_helper(self.path).returncode, 0)
+        self.assertEqual(self.path.read_text(), valid)
+
+        # Missing client_max_body_size and missing proxy_read_timeout are inserted cleanly.
+        minimal_feedback = valid.replace(
+            "        client_max_body_size 18m;\n", "", 1
+        ).replace(
+            "        proxy_read_timeout 60s;\n", "", 1
+        )
+        self.assertNotEqual(self.run_helper("--check-stdin", stdin=minimal_feedback).returncode, 0)
+        self.path.write_text(minimal_feedback)
+        repaired_run = self.run_helper(self.path)
+        self.assertEqual(repaired_run.returncode, 0, repaired_run.stderr)
+        repaired = self.path.read_text()
+        self.assertEqual(self.run_helper("--check-stdin", stdin=repaired).returncode, 0)
+        start = repaired.index("    location = /api/feedback {")
+        block = repaired[start:repaired.index("    }", start)]
+        self.assertIn("client_max_body_size 18m;", block)
+        self.assertIn("proxy_read_timeout 60s;", block)
+
+        # Missing one of the two feedback locations fails --check-stdin.
+        missing_public = valid.replace("location = /api/public/feedback {", "location = /api/other {", 1)
+        self.assertNotEqual(self.run_helper("--check-stdin", stdin=missing_public).returncode, 0)
+
+    def test_refuses_feedback_conflicts_mismatches_and_body_size_on_other_routes(self):
+        self.assertEqual(self.run_helper(self.path).returncode, 0)
+        valid = self.path.read_text()
+        cases = [
+            # client_max_body_size must remain forbidden on generic /api and /api/proxy/image.
+            self.original.replace(
+                "    location ^~ /api {\n",
+                "    location ^~ /api {\n        client_max_body_size 18m;\n",
+            ),
+            valid.replace(
+                "    location = /api/proxy/image {\n",
+                "    location = /api/proxy/image {\n        client_max_body_size 18m;\n",
+            ),
+            # Conflicting prefix or regex locations for feedback endpoints.
+            self.original.replace("    # API proxy.", "    location ^~ /api/public/ { return 403; }\n\n    # API proxy."),
+            self.original.replace("    # API proxy.", '    location ~ "^/api/feedback$" { return 403; }\n\n    # API proxy.'),
+            # Existing feedback location with unexpected directive or mismatched upstream.
+            self.original.replace("    # API proxy.", "    location = /api/feedback { return 404; }\n\n    # API proxy."),
+            valid.replace(
+                "    location = /api/feedback {\n        client_max_body_size 18m;\n        set $upstream_api http://api:8080;",
+                "    location = /api/feedback {\n        client_max_body_size 18m;\n        set $upstream_api http://other:8080;",
+            ),
+        ]
+        for source in cases:
+            with self.subTest(source=source[-160:]):
+                self.assert_refused_without_write(source)
+
 
 if __name__ == "__main__":
     unittest.main()

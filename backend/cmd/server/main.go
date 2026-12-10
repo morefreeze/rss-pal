@@ -236,7 +236,7 @@ func main() {
 	router.POST("/api/s/funnel", trafficLimiter, trafficHandler.PostFunnel)
 	authBudgetRepo := repository.NewAuthRateLimitRepository(db)
 	feedbackHandler := api.NewFeedbackHandler(repository.NewFeedbackRepository(db), adminDB, authBudgetRepo,
-		api.NewRegistrationVerifier(cfg.Auth), cfg.Backup.Dir, feedback.NewNotifier(cfg.Feedback))
+		api.NewRegistrationVerifier(cfg.Auth), cfg.Backup.Dir, feedback.NewNotifier(cfg.Feedback, opsmonitor.NewSQLFeishuTargetStore(adminDB)))
 	router.POST("/api/public/feedback", feedbackHandler.CreatePublic)
 	authGuard := api.NewAuthAbuseGuard(authBudgetRepo, cfg.JWT.Secret)
 	authHandler.SetAuthAbuseGuard(authGuard)

@@ -89,7 +89,7 @@ export default function AccountAuthComplete({
       ) : (
         <p role="status">正在安全完成验证…</p>
       )}
-      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} defaultCategory="bug" />
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} anonymous defaultCategory="bug" />
     </div>
   )
 }
