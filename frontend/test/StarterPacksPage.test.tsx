@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import StarterPacksPage from '../src/pages/StarterPacksPage'
 import FeedListPage from '../src/pages/FeedListPage'
-import { starterPacks } from '../src/data/starterPacks'
+import { buildPacksOPML, starterPacks } from '../src/data/starterPacks'
 import { importStarterPack, normalizeFeedURL } from '../src/utils/starterPackImport'
 import { getRoutePageTitle } from '../src/utils/pageTitle'
 
@@ -41,19 +41,30 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-it('renders all three verified packs and nine source previews publicly', () => {
+it('renders all six verified packs and twenty-four source previews publicly', () => {
   renderPage()
-  expect(screen.getAllByRole('button', { name: '一键订阅这组源' })).toHaveLength(3)
-  expect(screen.getAllByRole('link', { name: '查看详情' }).map(link => link.getAttribute('href'))).toEqual(starterPacks.map(item => `/packs/${item.id}`))
+  expect(screen.getAllByRole('button', { name: '一键订阅这组源' })).toHaveLength(starterPacks.length)
+  expect(screen.getAllByRole('link', { name: /查看详情/ }).map(link => link.getAttribute('href'))).toEqual(starterPacks.map(item => `/packs/${item.id}`))
   for (const item of starterPacks) for (const feed of item.feeds) expect(screen.getByText(feed.title)).toBeTruthy()
   expect(mocks.getFeeds).not.toHaveBeenCalled()
+})
+
+it('builds valid OPML 2.0 export for all curated packs without login', () => {
+  const xml = buildPacksOPML(starterPacks)
+  expect(xml).toContain('<opml version="2.0">')
+  for (const item of starterPacks) {
+    expect(xml).toContain(`text="${item.title}"`)
+    for (const feed of item.feeds) {
+      expect(xml).toContain(`xmlUrl="${feed.url}"`)
+    }
+  }
 })
 
 it.each(starterPacks)('preserves the public CTA and auth navigation intent for $id', async item => {
   renderPage(`/packs/${item.id}`)
   expect(getRoutePageTitle(`/packs/${item.id}`)).toBe(item.title)
   expect(screen.getByRole('link', { name: '登录' }).getAttribute('href')).toBe(`/login?intent=pack&pack=${item.id}`)
-  fireEvent.click(screen.getByRole('button', { name: '一键订阅这组源（3 个来源）' }))
+  fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${item.feeds.length} 个来源）` }))
   expect(screen.getByTestId('location').textContent).toBe(`/register?intent=pack&pack=${item.id}`)
   expect(mocks.emitFunnel).toHaveBeenCalledWith('cta_click', 'landing')
   expect(mocks.addFeed).not.toHaveBeenCalled()
@@ -77,23 +88,23 @@ it('recovers from an unknown slug without offering an invalid subscription', () 
 
 it('imports in place and makes repeated imports idempotent with normalized URLs', async () => {
   signIn(); renderPage('/packs/engineering')
-  fireEvent.click(screen.getByRole('button', { name: '一键订阅这组源（3 个来源）' }))
-  await screen.findByText('已订阅「AI 与工程前沿」中的 3 个来源，跳过 0 个已订阅来源')
-  expect(mocks.addFeed).toHaveBeenCalledTimes(3)
+  fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${pack.feeds.length} 个来源）` }))
+  await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length} 个来源，跳过 0 个已订阅来源`)
+  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
   expect(mocks.emitFunnelOnce).toHaveBeenCalledWith('first_subscribe')
   expect(mocks.markCurrentUserActivated).toHaveBeenCalled()
   mocks.getFeeds.mockResolvedValue(existing.map(feed => ({ ...feed, url: feed.url.replace(/\/$/, '') + '#ignored' })))
-  fireEvent.click(screen.getByRole('button', { name: '一键订阅这组源（3 个来源）' }))
+  fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${pack.feeds.length} 个来源）` }))
   await screen.findByText('这组来源你已全部订阅')
-  expect(mocks.addFeed).toHaveBeenCalledTimes(3)
+  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
   expect(screen.getByRole('link', { name: '进入阅读台 →' }).getAttribute('href')).toBe('/articles')
 })
 
 it('skips existing sources, isolates failures, and does not activate existing subscribers', async () => {
   signIn(); mocks.getFeeds.mockResolvedValue([existing[0]])
-  mocks.addFeed.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValueOnce(existing[2])
+  mocks.addFeed.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValueOnce(existing[2]).mockResolvedValueOnce(existing[3])
   const result = await importStarterPack(pack)
-  expect(result).toMatchObject({ added: 1, skipped: 1, failed: 1, cancelled: false })
+  expect(result).toMatchObject({ added: 2, skipped: 1, failed: 1, cancelled: false })
   expect(mocks.addFeed.mock.calls.map(([url]) => url)).toEqual(pack.feeds.slice(1).map(feed => feed.url))
   expect(mocks.emitFunnelOnce).not.toHaveBeenCalled()
   expect(normalizeFeedURL(' HTTPS://GITHUB.BLOG:443/feed/#fragment ')).toBe('https://github.blog/feed')
@@ -102,7 +113,7 @@ it('skips existing sources, isolates failures, and does not activate existing su
 it('reconciles a concurrent subscription instead of reporting duplicate failure', async () => {
   signIn(); mocks.getFeeds.mockResolvedValueOnce([]).mockResolvedValue(existing)
   mocks.addFeed.mockRejectedValue(new Error('already subscribed'))
-  expect(await importStarterPack(pack)).toMatchObject({ added: 0, skipped: 3, failed: 0 })
+  expect(await importStarterPack(pack)).toMatchObject({ added: 0, skipped: pack.feeds.length, failed: 0 })
 })
 
 it('serializes concurrent imports and re-reads server subscriptions', async () => {
@@ -111,8 +122,8 @@ it('serializes concurrent imports and re-reads server subscriptions', async () =
   mocks.getFeeds.mockImplementation(async () => [...feeds])
   mocks.addFeed.mockImplementation(async (url: string) => { const feed = existing.find(item => item.url === url)!; feeds.push(feed); return feed })
   const results = await Promise.all([importStarterPack(pack), importStarterPack(pack)])
-  expect(results.map(result => [result.added, result.skipped])).toEqual([[3, 0], [0, 3]])
-  expect(mocks.addFeed).toHaveBeenCalledTimes(3)
+  expect(results.map(result => [result.added, result.skipped])).toEqual([[pack.feeds.length, 0], [0, pack.feeds.length]])
+  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
 })
 
 it.each(['list', 'add', 'fetch'])('stops requests and UI side effects after account switch during %s', async stage => {
@@ -135,7 +146,7 @@ it('does not continue a batch after the page unmounts', async () => {
   signIn(); let release!: (value: unknown) => void
   mocks.addFeed.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
   const view = renderPage('/packs/engineering')
-  fireEvent.click(screen.getByRole('button', { name: '一键订阅这组源（3 个来源）' }))
+  fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${pack.feeds.length} 个来源）` }))
   await waitFor(() => expect(mocks.addFeed).toHaveBeenCalledTimes(1))
   view.unmount()
   await act(async () => release(existing[0]))
@@ -159,16 +170,16 @@ it('clears a cancelled import after same-route navigation and allows retry', asy
   expect(mocks.fetchFeedNow).not.toHaveBeenCalled()
   mocks.getFeeds.mockResolvedValue([existing[0]])
   fireEvent.click(subscribe)
-  await screen.findByText('已订阅「AI 与工程前沿」中的 2 个来源，跳过 1 个已订阅来源')
-  expect(mocks.addFeed).toHaveBeenCalledTimes(3)
+  await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length - 1} 个来源，跳过 1 个已订阅来源`)
+  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
 })
 
 it('keeps partial import feedback with retry and article links on the feed page', async () => {
   signIn()
-  mocks.addFeed.mockResolvedValueOnce(existing[0]).mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValueOnce(existing[2])
+  mocks.addFeed.mockResolvedValueOnce(existing[0]).mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValueOnce(existing[2]).mockResolvedValueOnce(existing[3])
   mocks.getArticles.mockResolvedValue([{ id: 42 }])
   renderPage('/feeds?pack=engineering')
-  await screen.findByText('已订阅「AI 与工程前沿」中的 2 个来源，跳过 0 个已订阅来源；1 个来源暂未成功，请重试。')
+  await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length - 1} 个来源，跳过 0 个已订阅来源；1 个来源暂未成功，请重试。`)
   await waitFor(() => expect(mocks.getArticles).toHaveBeenCalled())
   expect(screen.getByTestId('location').textContent).toBe('/feeds')
   expect(screen.getByRole('link', { name: '重试这个合集' }).getAttribute('href')).toBe('/packs/engineering')
@@ -180,12 +191,12 @@ it('consumes post-auth pack intent once in StrictMode and opens an article even 
   renderPage('/feeds?pack=engineering', true)
   await screen.findByText('first article destination')
   expect(screen.getByTestId('location').textContent).toBe('/articles/42')
-  expect(mocks.addFeed).toHaveBeenCalledTimes(3)
+  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
 })
 
 it('strips the intent while preserving other URL state and shows a slow-fetch success summary', async () => {
   signIn(); renderPage('/feeds?pack=engineering&view=all#opml')
-  await screen.findByText('已订阅「AI 与工程前沿」中的 3 个来源，跳过 0 个已订阅来源')
+  await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length} 个来源，跳过 0 个已订阅来源`)
   expect(screen.getByTestId('location').textContent).toBe('/feeds?view=all#opml')
   expect(screen.getByRole('link', { name: '进入阅读台 →' }).getAttribute('href')).toBe('/articles')
 })

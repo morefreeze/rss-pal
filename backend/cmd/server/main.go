@@ -290,6 +290,8 @@ func main() {
 	router.GET("/api/share/:token/assets/:asset", shareAssetLimit, shareHandler.GetAsset)
 	router.GET("/api/s/:short_code", sharePageLimit, shareHandler.GetShortPublic)
 	router.GET("/api/s/:short_code/assets/:asset", shareAssetLimit, shareHandler.GetShortAsset)
+	publicTryHandler := api.NewPublicTrySummaryHandler(contentFetcher, summarizerService, authBudgetRepo, cfg.JWT.Secret)
+	router.POST("/api/public/try-summary", publicTryHandler.Handle)
 
 	shortcutHandler := api.NewShortcutHandler(repository.NewShortcutRepository(db))
 	router.POST("/api/shortcuts/connect", shortcutHandler.Connect)
