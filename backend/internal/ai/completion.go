@@ -104,7 +104,16 @@ type completionError struct{ reason string }
 func (e *completionError) Error() string {
 	return fmt.Sprintf("AI 输出未完成（%s），请重试生成总结", e.reason)
 }
-func isCompletionError(err error) bool { var e *completionError; return errors.As(err, &e) }
+func (e *completionError) ContentFiltered() bool { return e.reason == "content_filter" }
+func isCompletionError(err error) bool           { var e *completionError; return errors.As(err, &e) }
+
+// IsContentFiltered reports whether an AI call was rejected by the upstream
+// provider's content safety / moderation filter (HTTP 400 contentFilter /
+// code 1301 or finish_reason="content_filter").
+func IsContentFiltered(err error) bool {
+	var e *completionError
+	return errors.As(err, &e) && e.ContentFiltered()
+}
 func checkFinishReason(reason string) error {
 	// Empty is supported for older OpenAI-compatible providers that omit it.
 	if reason == "" || reason == "stop" {

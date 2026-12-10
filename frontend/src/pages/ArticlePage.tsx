@@ -1682,6 +1682,7 @@ function ArticlePageContent() {
         {summaryOpen && <>
         {!selectedHistory && streamPhase === 'idle' && summaryJob?.state === 'running' && <p role="status" className="text-muted text-sm">总结正在生成，完成后会自动更新。</p>}
         {streamPhase === 'idle' && (summaryError || summaryJob?.state === 'failed') && <p role="alert" className="text-sm">{summaryError || summaryJob?.last_error || '上次生成失败，可以重试。'}</p>}
+        {streamPhase === 'idle' && !summaryError && summaryJob?.state === 'skipped' && <p className="text-muted text-sm">{summaryJob.last_error || '当前 AI 服务商内容审核拦截，暂无法生成总结。'}</p>}
         {viewingPending ? (
           <div className="markdown-body">
             {streamingBrief && (

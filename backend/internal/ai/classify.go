@@ -93,6 +93,12 @@ func (s *Summarizer) ClassifyArticle(ctx context.Context, title, content string,
 	// reasoning on GLM 5.3/5.4 so classification does not spend the output
 	// budget or worker deadline on chain-of-thought prose.
 	raw, err := s.callJSONWithSystem(ctx, classificationSystemGuardrail, prompt, 1500)
+	if err != nil && IsContentFiltered(err) && strings.TrimSpace(title) != "" && strings.TrimSpace(content) != "" {
+		// Upstream content-safety filters (e.g. Z.AI code 1301) can reject body
+		// text on benign articles. Retry once using title-only classification.
+		titlePrompt := buildClassificationPrompt(title, "", recommendedTopics)
+		raw, err = s.callJSONWithSystem(ctx, classificationSystemGuardrail, titlePrompt, 1500)
+	}
 	if err != nil {
 		return nil, err
 	}
