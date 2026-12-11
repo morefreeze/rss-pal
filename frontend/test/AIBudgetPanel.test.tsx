@@ -4,6 +4,7 @@ import { AxiosError } from 'axios'
 import AIBudgetPanel from '../src/components/AIBudgetPanel'
 import {
   getAdminAIBudgets,
+  releaseAdminAIBacklog,
   updateAdminAIBudgets,
   type AdminAIBudgetsResponse,
 } from '../src/api/adminAI'
@@ -11,6 +12,7 @@ import {
 vi.mock('../src/api/adminAI', () => ({
   getAdminAIBudgets: vi.fn(),
   updateAdminAIBudgets: vi.fn(),
+  releaseAdminAIBacklog: vi.fn(),
 }))
 
 function makeSampleResponse(overrides?: Partial<AdminAIBudgetsResponse>): AdminAIBudgetsResponse {
@@ -84,6 +86,7 @@ describe('AIBudgetPanel', () => {
   beforeEach(() => {
     vi.mocked(getAdminAIBudgets).mockReset()
     vi.mocked(updateAdminAIBudgets).mockReset()
+    vi.mocked(releaseAdminAIBacklog).mockReset()
   })
 
   it('renders 3 AI buckets with exhausted and warning badges and collapsed system buckets section', async () => {
@@ -240,5 +243,143 @@ describe('AIBudgetPanel', () => {
     await waitFor(() =>
       expect((within(autoCard).getByLabelText(/全局每日上限/) as HTMLInputElement).value).toBe('500'),
     )
+  })
+
+  it('renders backlog summary bar and opens confirmation panel on manual click', async () => {
+    vi.mocked(getAdminAIBudgets).mockResolvedValue(
+      makeSampleResponse({
+        ai_backlog: {
+          summary_quota_deferred: 120,
+          summary_ready_pending: 8,
+          classification_quota_deferred: 15,
+          ai_auto_remaining_today: 80,
+        },
+      }),
+    )
+
+    render(<AIBudgetPanel />)
+    await screen.findByText('自动总结')
+
+    const backlogBar = screen.getByLabelText('近 7 天 AI 积压状态')
+    expect(backlogBar.textContent).toContain('因额度暂停：总结 120 篇')
+    expect(backlogBar.textContent).toContain('分类 15 篇')
+    expect(backlogBar.textContent).toContain('待自动处理：8 篇')
+    expect(backlogBar.textContent).toContain('今日 ai_auto 剩余额度：80 次')
+
+    const triggerBtn = within(backlogBar).getByRole('button', { name: '释放积压重试' }) as HTMLButtonElement
+    expect(triggerBtn.disabled).toBe(false)
+    fireEvent.click(triggerBtn)
+
+    const dialog = screen.getByRole('dialog', { name: '确认释放 AI 积压任务' })
+    expect(dialog).toBeTruthy()
+    expect((within(dialog).getByLabelText('本次最多释放篇数') as HTMLInputElement).value).toBe('50')
+    expect(releaseAdminAIBacklog).not.toHaveBeenCalled()
+  })
+
+  it('disables manual release button when there are no quota-deferred backlog items', async () => {
+    vi.mocked(getAdminAIBudgets).mockResolvedValue(
+      makeSampleResponse({
+        ai_backlog: {
+          summary_quota_deferred: 0,
+          summary_ready_pending: 3,
+          classification_quota_deferred: 0,
+          ai_auto_remaining_today: 200,
+        },
+      }),
+    )
+
+    render(<AIBudgetPanel />)
+    await screen.findByText('自动总结')
+
+    const triggerBtn = screen.getByRole('button', { name: '释放积压重试' }) as HTMLButtonElement
+    expect(triggerBtn.disabled).toBe(true)
+  })
+
+  it('auto-opens confirmation prompt after raising ai_auto global_daily without auto-calling release API', async () => {
+    const initial = makeSampleResponse({
+      ai_backlog: {
+        summary_quota_deferred: 180,
+        summary_ready_pending: 4,
+        classification_quota_deferred: 0,
+        ai_auto_remaining_today: 0,
+      },
+    })
+    const updated = makeSampleResponse({
+      revision: 6,
+      ai_backlog: {
+        summary_quota_deferred: 180,
+        summary_ready_pending: 4,
+        classification_quota_deferred: 0,
+        ai_auto_remaining_today: 120,
+      },
+    })
+    updated.buckets[0].effective.global_daily = 620
+    updated.buckets[0].overridden = true
+
+    vi.mocked(getAdminAIBudgets).mockResolvedValue(initial)
+    vi.mocked(updateAdminAIBudgets).mockResolvedValue(updated)
+
+    render(<AIBudgetPanel />)
+    const autoCard = await screen.findByRole('article', { name: '自动总结（ai_auto）' })
+    fireEvent.change(within(autoCard).getByLabelText(/全局每日上限/), { target: { value: '620' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存额度配置' }))
+
+    const dialog = await screen.findByRole('dialog', { name: '确认释放 AI 积压任务' })
+    expect(dialog.textContent).toContain('不会自动一次性全部重新生成')
+    expect(releaseAdminAIBacklog).not.toHaveBeenCalled()
+
+    // Dismissing via 暂不释放 closes without calling API
+    fireEvent.click(within(dialog).getByRole('button', { name: '暂不释放' }))
+    expect(screen.queryByRole('dialog', { name: '确认释放 AI 积压任务' })).toBeNull()
+    expect(releaseAdminAIBacklog).not.toHaveBeenCalled()
+  })
+
+  it('confirms capped backlog release, warns when limit exceeds remaining quota, and updates counts', async () => {
+    vi.mocked(getAdminAIBudgets).mockResolvedValue(
+      makeSampleResponse({
+        ai_backlog: {
+          summary_quota_deferred: 250,
+          summary_ready_pending: 2,
+          classification_quota_deferred: 0,
+          ai_auto_remaining_today: 120,
+        },
+      }),
+    )
+    vi.mocked(releaseAdminAIBacklog).mockResolvedValue({
+      released_summary: 200,
+      released_classification: 0,
+      ai_backlog: {
+        summary_quota_deferred: 50,
+        summary_ready_pending: 202,
+        classification_quota_deferred: 0,
+        ai_auto_remaining_today: 120,
+      },
+    })
+
+    render(<AIBudgetPanel />)
+    await screen.findByText('自动总结')
+
+    fireEvent.click(screen.getByRole('button', { name: '释放积压重试' }))
+    const dialog = screen.getByRole('dialog', { name: '确认释放 AI 积压任务' })
+
+    // Pick 200 (> remaining 120) -> should show quota warning
+    fireEvent.click(within(dialog).getByRole('button', { name: '200 篇' }))
+    expect(within(dialog).getByText(/释放数量超过今日剩余 ai_auto 额度（120 次）/)).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认释放 200 篇' }))
+
+    await waitFor(() =>
+      expect(releaseAdminAIBacklog).toHaveBeenCalledWith({
+        task: 'summary',
+        limit: 200,
+      }),
+    )
+
+    await screen.findByText(/已释放 200 篇总结积压，worker 将按每分钟 5 篇节奏逐步生成/)
+    expect(screen.queryByRole('dialog', { name: '确认释放 AI 积压任务' })).toBeNull()
+
+    const backlogBar = screen.getByLabelText('近 7 天 AI 积压状态')
+    expect(backlogBar.textContent).toContain('因额度暂停：总结 50 篇')
+    expect(backlogBar.textContent).toContain('待自动处理：202 篇')
   })
 })

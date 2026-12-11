@@ -2,16 +2,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import {
   getAdminAIBudgets,
+  releaseAdminAIBacklog,
   updateAdminAIBudgets,
+  type AdminAIBacklogCounts,
   type AdminAIBudgetBucket,
   type AdminAIBudgetLimits,
   type AdminAIBudgetsResponse,
+  type ReleaseAIBacklogResponse,
+  type ReleaseAIBacklogTask,
 } from '../api/adminAI'
 import { clampPercentage, formatLocalTime, formatResetCountdown } from './zaiQuotaUtils'
 import './AIBudgetPanel.css'
 
 const MIN_LIMIT = 1
 const MAX_LIMIT = 1_000_000
+const MIN_RELEASE_LIMIT = 1
+const MAX_RELEASE_LIMIT = 5000
+const QUICK_PICK_LIMITS = [50, 100, 200] as const
 
 type LimitField = keyof AdminAIBudgetLimits
 type BudgetDraft = Record<LimitField, string>
@@ -77,6 +84,57 @@ function budgetErrorMessage(error: unknown, isSave = false): string {
   if (status === 403) return '仅管理员可操作任务额度配置。'
   if (status === 400) return '额度配置未通过校验，请检查各项数值范围及上限关系。'
   return isSave ? '保存额度配置失败，请稍后重试。' : '获取任务额度配置失败，请稍后重试。'
+}
+
+function parseReleaseLimit(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const value = Number(trimmed)
+  if (!Number.isSafeInteger(value) || value < MIN_RELEASE_LIMIT || value > MAX_RELEASE_LIMIT) return null
+  return value
+}
+
+function defaultReleaseTask(backlog: AdminAIBacklogCounts): ReleaseAIBacklogTask {
+  if (backlog.summary_quota_deferred > 0) return 'summary'
+  if (backlog.classification_quota_deferred > 0) return 'classification'
+  return 'summary'
+}
+
+function getMaxDeferredForTask(backlog: AdminAIBacklogCounts, task: ReleaseAIBacklogTask): number {
+  if (task === 'summary') return backlog.summary_quota_deferred
+  if (task === 'classification') return backlog.classification_quota_deferred
+  return Math.max(backlog.summary_quota_deferred, backlog.classification_quota_deferred)
+}
+
+function computeSmartReleaseLimit(backlog: AdminAIBacklogCounts, task: ReleaseAIBacklogTask): number {
+  const maxDeferredForTask = getMaxDeferredForTask(backlog, task)
+  const cappedDeferred = Math.min(MAX_RELEASE_LIMIT, Math.max(MIN_RELEASE_LIMIT, maxDeferredForTask))
+  return Math.max(
+    MIN_RELEASE_LIMIT,
+    Math.min(50, cappedDeferred, Math.max(MIN_RELEASE_LIMIT, backlog.ai_auto_remaining_today)),
+  )
+}
+
+function releaseErrorMessage(error: unknown): string {
+  const status = isAxiosError(error) ? error.response?.status : undefined
+  const detail = isAxiosError(error) ? error.response?.data?.error : undefined
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (status === 403) return '仅管理员可释放 AI 积压任务。'
+  if (status === 400) return '释放参数未通过校验，请检查任务类型与释放篇数。'
+  return '释放 AI 积压任务失败，请稍后重试。'
+}
+
+function formatReleaseSuccess(res: ReleaseAIBacklogResponse): string {
+  if (res.released_summary > 0 && res.released_classification > 0) {
+    return `已释放 ${res.released_summary} 篇总结积压与 ${res.released_classification} 篇分类积压，worker 将按每分钟 5 篇节奏逐步生成。`
+  }
+  if (res.released_summary > 0) {
+    return `已释放 ${res.released_summary} 篇总结积压，worker 将按每分钟 5 篇节奏逐步生成。`
+  }
+  if (res.released_classification > 0) {
+    return `已释放 ${res.released_classification} 篇分类积压，worker 将按每分钟 5 篇节奏逐步生成。`
+  }
+  return '当前没有可释放的积压任务。'
 }
 
 function validateBucketDraft(bucket: AdminAIBudgetBucket, draft: BudgetDraft | undefined): string[] {
@@ -223,8 +281,27 @@ export default function AIBudgetPanel() {
   const [success, setSuccess] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
+  const [releasePromptSource, setReleasePromptSource] = useState<null | 'manual' | 'quota_increase'>(null)
+  const [releaseTask, setReleaseTask] = useState<ReleaseAIBacklogTask>('summary')
+  const [releaseLimitDraft, setReleaseLimitDraft] = useState('50')
+  const [releasing, setReleasing] = useState(false)
+  const [releaseError, setReleaseError] = useState('')
+  const [releaseSuccess, setReleaseSuccess] = useState('')
+
   const controllerRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
+
+  const openReleasePrompt = useCallback(
+    (backlog: AdminAIBacklogCounts, source: 'manual' | 'quota_increase') => {
+      const task = defaultReleaseTask(backlog)
+      const limit = computeSmartReleaseLimit(backlog, task)
+      setReleaseTask(task)
+      setReleaseLimitDraft(String(limit))
+      setReleaseError('')
+      setReleasePromptSource(source)
+    },
+    [],
+  )
 
   const acceptBudgets = useCallback((res: AdminAIBudgetsResponse, autoOpenExhausted = false) => {
     setData(res)
@@ -247,6 +324,9 @@ export default function AIBudgetPanel() {
       else setLoading(true)
       setError('')
       setSuccess(false)
+      setReleaseError('')
+      setReleaseSuccess('')
+      setReleasePromptSource(null)
 
       try {
         const result = await getAdminAIBudgets(controller.signal)
@@ -340,6 +420,8 @@ export default function AIBudgetPanel() {
     setError('')
     setSuccess(false)
 
+    const prevAutoGlobalDaily = data.buckets.find(b => b.bucket === 'ai_auto')?.effective.global_daily
+
     const overrides: Record<string, AdminAIBudgetLimits | null> = {}
     for (const bucket of data.buckets) {
       const parsed = parseDraft(drafts[bucket.bucket])
@@ -363,6 +445,22 @@ export default function AIBudgetPanel() {
       if (!mountedRef.current) return
       acceptBudgets(updated, false)
       setSuccess(true)
+      setReleaseSuccess('')
+      setReleaseError('')
+
+      const nextAutoGlobalDaily = updated.buckets.find(b => b.bucket === 'ai_auto')?.effective.global_daily
+      const updatedBacklog = updated.ai_backlog
+      const hasDeferred =
+        !!updatedBacklog &&
+        (updatedBacklog.summary_quota_deferred > 0 || updatedBacklog.classification_quota_deferred > 0)
+      if (
+        prevAutoGlobalDaily !== undefined &&
+        nextAutoGlobalDaily !== undefined &&
+        nextAutoGlobalDaily > prevAutoGlobalDaily &&
+        hasDeferred
+      ) {
+        openReleasePrompt(updatedBacklog, 'quota_increase')
+      }
     } catch (err) {
       if (!mountedRef.current) return
       if (isAxiosError(err) && err.response?.status === 409) {
@@ -376,10 +474,50 @@ export default function AIBudgetPanel() {
     }
   }
 
+  const handleReleaseTaskChange = useCallback(
+    (nextTask: ReleaseAIBacklogTask) => {
+      setReleaseTask(nextTask)
+      setReleaseError('')
+      if (data?.ai_backlog) {
+        setReleaseLimitDraft(String(computeSmartReleaseLimit(data.ai_backlog, nextTask)))
+      }
+    },
+    [data?.ai_backlog],
+  )
+
+  const handleConfirmRelease = async () => {
+    const parsedLimit = parseReleaseLimit(releaseLimitDraft)
+    if (parsedLimit === null || releasing) return
+    setReleasing(true)
+    setReleaseError('')
+    setReleaseSuccess('')
+
+    try {
+      const res = await releaseAdminAIBacklog({
+        task: releaseTask,
+        limit: parsedLimit,
+      })
+      if (!mountedRef.current) return
+      setData(prev => (prev ? { ...prev, ai_backlog: res.ai_backlog } : prev))
+      setReleasePromptSource(null)
+      setReleaseSuccess(formatReleaseSuccess(res))
+    } catch (err) {
+      if (!mountedRef.current) return
+      setReleaseError(releaseErrorMessage(err))
+    } finally {
+      if (mountedRef.current) setReleasing(false)
+    }
+  }
+
   const busy = loading || refreshing
   const countdown = formatResetCountdown(data?.next_reset_at, nowMs)
   const exactReset = formatLocalTime(data?.next_reset_at)
   const updatedLabel = formatLocalTime(data?.updated_at)
+  const backlog = data?.ai_backlog
+  const hasDeferredBacklog =
+    !!backlog && (backlog.summary_quota_deferred > 0 || backlog.classification_quota_deferred > 0)
+  const maxDeferredForTask = backlog ? getMaxDeferredForTask(backlog, releaseTask) : 0
+  const parsedReleaseLimit = parseReleaseLimit(releaseLimitDraft)
 
   return (
     <section className="card ai-budget-panel" aria-labelledby="ai-budget-heading">
@@ -429,6 +567,181 @@ export default function AIBudgetPanel() {
               重新加载配置
             </button>
           )}
+        </div>
+      )}
+
+      {backlog && (
+        <div className="ai-backlog-bar" aria-label="近 7 天 AI 积压状态">
+          <div className="ai-backlog-stats">
+            <span className="ai-backlog-stat">
+              因额度暂停：总结 <strong>{backlog.summary_quota_deferred}</strong> 篇
+              {backlog.classification_quota_deferred > 0 && (
+                <>
+                  {' '}· 分类 <strong>{backlog.classification_quota_deferred}</strong> 篇
+                </>
+              )}
+            </span>
+            <span className="ai-backlog-stat">
+              待自动处理：<strong>{backlog.summary_ready_pending}</strong> 篇
+            </span>
+            <span className="ai-backlog-stat">
+              今日 ai_auto 剩余额度：<strong>{backlog.ai_auto_remaining_today}</strong> 次
+            </span>
+          </div>
+          <button
+            type="button"
+            className="secondary ai-backlog-trigger-btn"
+            disabled={!hasDeferredBacklog || busy || saving || releasing}
+            onClick={() => openReleasePrompt(backlog, 'manual')}
+          >
+            释放积压重试
+          </button>
+        </div>
+      )}
+
+      {releaseSuccess && (
+        <div className="ai-budget-notice is-success ai-backlog-feedback" role="status">
+          <span>{releaseSuccess}</span>
+        </div>
+      )}
+
+      {backlog && releasePromptSource && (
+        <div
+          className="ai-backlog-confirm"
+          role="dialog"
+          aria-labelledby="ai-backlog-confirm-title"
+        >
+          <div className="ai-backlog-confirm-header">
+            <h4 id="ai-backlog-confirm-title">确认释放 AI 积压任务</h4>
+            <p className="text-muted text-sm ai-backlog-confirm-desc">
+              {releasePromptSource === 'quota_increase'
+                ? '已调高 ai_auto 每日额度。为避免瞬间耗尽新额度，此前因额度不足暂停的文章不会自动一次性全部重新生成。请确认是否立即释放一批积压任务：'
+                : '为避免瞬间耗尽今日额度，因额度不足暂停的文章不会自动一次性全部重新生成。请选择要释放的任务类型与本次最大篇数：'}
+            </p>
+          </div>
+
+          <fieldset className="ai-backlog-task-group" disabled={releasing}>
+            <legend className="ai-backlog-field-label">释放任务范围</legend>
+            <label className="ai-backlog-radio-option">
+              <input
+                type="radio"
+                name="ai-backlog-release-task"
+                value="summary"
+                checked={releaseTask === 'summary'}
+                onChange={() => handleReleaseTaskChange('summary')}
+              />
+              <span>仅释放 AI 总结（{backlog.summary_quota_deferred} 篇）</span>
+            </label>
+            <label className="ai-backlog-radio-option">
+              <input
+                type="radio"
+                name="ai-backlog-release-task"
+                value="classification"
+                checked={releaseTask === 'classification'}
+                onChange={() => handleReleaseTaskChange('classification')}
+              />
+              <span>仅释放 AI 分类（{backlog.classification_quota_deferred} 篇）</span>
+            </label>
+            <label className="ai-backlog-radio-option">
+              <input
+                type="radio"
+                name="ai-backlog-release-task"
+                value="both"
+                checked={releaseTask === 'both'}
+                onChange={() => handleReleaseTaskChange('both')}
+              />
+              <span>总结与分类同时释放</span>
+            </label>
+          </fieldset>
+
+          <div className="ai-backlog-limit-row">
+            <div className="ai-backlog-limit-input-wrap">
+              <label htmlFor="ai-backlog-release-limit" className="ai-backlog-field-label">
+                本次最多释放篇数
+              </label>
+              <input
+                id="ai-backlog-release-limit"
+                type="number"
+                min={MIN_RELEASE_LIMIT}
+                max={MAX_RELEASE_LIMIT}
+                step={1}
+                disabled={releasing}
+                value={releaseLimitDraft}
+                onChange={event => {
+                  setReleaseLimitDraft(event.target.value)
+                  setReleaseError('')
+                }}
+              />
+            </div>
+            <div className="ai-backlog-quick-picks" aria-label="快捷篇数选择">
+              {QUICK_PICK_LIMITS.map(count => (
+                <button
+                  key={count}
+                  type="button"
+                  className="secondary ai-backlog-quick-btn"
+                  disabled={releasing}
+                  onClick={() => {
+                    setReleaseLimitDraft(String(count))
+                    setReleaseError('')
+                  }}
+                >
+                  {count} 篇
+                </button>
+              ))}
+              <button
+                type="button"
+                className="secondary ai-backlog-quick-btn"
+                disabled={releasing || maxDeferredForTask <= 0}
+                onClick={() => {
+                  setReleaseLimitDraft(String(Math.min(MAX_RELEASE_LIMIT, maxDeferredForTask)))
+                  setReleaseError('')
+                }}
+              >
+                全部 ({maxDeferredForTask} 篇)
+              </button>
+            </div>
+          </div>
+
+          {parsedReleaseLimit === null && (
+            <p className="ai-backlog-inline-error" role="alert">
+              释放篇数须为 {MIN_RELEASE_LIMIT}–{MAX_RELEASE_LIMIT} 之间的整数。
+            </p>
+          )}
+
+          {parsedReleaseLimit !== null && parsedReleaseLimit > backlog.ai_auto_remaining_today && (
+            <div className="ai-budget-notice is-warning ai-backlog-quota-warning" role="status">
+              <span>
+                释放数量超过今日剩余 ai_auto 额度（{backlog.ai_auto_remaining_today} 次），超出部分会再次暂停。
+              </span>
+            </div>
+          )}
+
+          {releaseError && (
+            <div className="ai-budget-notice is-error" role="alert">
+              <span>{releaseError}</span>
+            </div>
+          )}
+
+          <div className="ai-backlog-confirm-actions">
+            <button
+              type="button"
+              disabled={releasing || parsedReleaseLimit === null}
+              onClick={() => void handleConfirmRelease()}
+            >
+              {releasing ? '正在释放…' : `确认释放 ${parsedReleaseLimit ?? '—'} 篇`}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={releasing}
+              onClick={() => {
+                setReleasePromptSource(null)
+                setReleaseError('')
+              }}
+            >
+              暂不释放
+            </button>
+          </div>
         </div>
       )}
 

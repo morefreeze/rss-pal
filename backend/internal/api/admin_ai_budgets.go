@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/bytedance/rss-pal/internal/taskbudget"
@@ -21,17 +22,36 @@ type AdminAIBudgetBucket struct {
 	Default       taskbudget.BucketLimits `json:"default"`
 }
 
+type AdminAIBacklog struct {
+	SummaryQuotaDeferred        int `json:"summary_quota_deferred"`
+	SummaryReadyPending         int `json:"summary_ready_pending"`
+	ClassificationQuotaDeferred int `json:"classification_quota_deferred"`
+	AIAutoRemainingToday        int `json:"ai_auto_remaining_today"`
+}
+
 type AdminAIBudgetsResponse struct {
 	Revision    int64                 `json:"revision"`
 	UTCDay      string                `json:"utc_day"`
 	NextResetAt string                `json:"next_reset_at"`
 	UpdatedAt   string                `json:"updated_at,omitempty"`
 	Buckets     []AdminAIBudgetBucket `json:"buckets"`
+	AIBacklog   AdminAIBacklog        `json:"ai_backlog"`
 }
 
 type UpdateAdminAIBudgetsRequest struct {
 	Revision  int64                               `json:"revision"`
 	Overrides map[string]*taskbudget.BucketLimits `json:"overrides"`
+}
+
+type ReleaseAIBacklogRequest struct {
+	Task  string `json:"task"`
+	Limit int    `json:"limit"`
+}
+
+type ReleaseAIBacklogResponse struct {
+	ReleasedSummary        int            `json:"released_summary"`
+	ReleasedClassification int            `json:"released_classification"`
+	AIBacklog              AdminAIBacklog `json:"ai_backlog"`
 }
 
 type AdminAIBudgetsHandler struct {
@@ -95,12 +115,31 @@ func (h *AdminAIBudgetsHandler) buildResponse(ctx context.Context, rec taskbudge
 		})
 	}
 
+	aiAutoRemaining := 0
+	for _, b := range buckets {
+		if b.Bucket == "ai_auto" {
+			aiAutoRemaining = max(0, b.Effective.GlobalDaily-b.TodayAttempts)
+			break
+		}
+	}
+
+	backlogCounts, err := h.store.QueryAIBacklog(ctx)
+	if err != nil {
+		return AdminAIBudgetsResponse{}, err
+	}
+
 	return AdminAIBudgetsResponse{
 		Revision:    rec.Revision,
 		UTCDay:      utcDay,
 		NextResetAt: nextResetAt,
 		UpdatedAt:   updatedAt,
 		Buckets:     buckets,
+		AIBacklog: AdminAIBacklog{
+			SummaryQuotaDeferred:        backlogCounts.SummaryQuotaDeferred,
+			SummaryReadyPending:         backlogCounts.SummaryReadyPending,
+			ClassificationQuotaDeferred: backlogCounts.ClassificationQuotaDeferred,
+			AIAutoRemainingToday:        aiAutoRemaining,
+		},
 	}, nil
 }
 
@@ -144,4 +183,40 @@ func (h *AdminAIBudgetsHandler) Save(c *gin.Context) {
 		return
 	}
 	c.JSON(200, resp)
+}
+
+func (h *AdminAIBudgetsHandler) ReleaseBacklog(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if h == nil || h.store == nil {
+		c.JSON(503, gin.H{"error": "任务额度配置暂时不可用，请稍后重试"})
+		return
+	}
+	var req ReleaseAIBacklogRequest
+	if !decodeAIConfig(c, &req) {
+		return
+	}
+	task := strings.TrimSpace(req.Task)
+	if task == "" {
+		task = "summary"
+	}
+	releasedSummary, releasedClassification, err := h.store.ReleaseQuotaDeferredBacklog(c.Request.Context(), task, req.Limit)
+	if err != nil {
+		adminBudgetError(c, err)
+		return
+	}
+	rec, err := h.store.Load(c.Request.Context())
+	if err != nil {
+		adminBudgetError(c, err)
+		return
+	}
+	resp, err := h.buildResponse(c.Request.Context(), rec)
+	if err != nil {
+		adminBudgetError(c, err)
+		return
+	}
+	c.JSON(200, ReleaseAIBacklogResponse{
+		ReleasedSummary:        releasedSummary,
+		ReleasedClassification: releasedClassification,
+		AIBacklog:              resp.AIBacklog,
+	})
 }

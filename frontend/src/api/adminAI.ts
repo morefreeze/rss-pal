@@ -75,17 +75,38 @@ export interface AdminAIBudgetBucket {
   default: AdminAIBudgetLimits
 }
 
+export interface AdminAIBacklogCounts {
+  summary_quota_deferred: number
+  summary_ready_pending: number
+  classification_quota_deferred: number
+  ai_auto_remaining_today: number
+}
+
 export interface AdminAIBudgetsResponse {
   revision: number
   utc_day: string
   next_reset_at: string
   updated_at?: string
   buckets: AdminAIBudgetBucket[]
+  ai_backlog?: AdminAIBacklogCounts
 }
 
 export interface UpdateAdminAIBudgetsRequest {
   revision: number
   overrides: Record<string, AdminAIBudgetLimits | null>
+}
+
+export type ReleaseAIBacklogTask = 'summary' | 'classification' | 'both'
+
+export interface ReleaseAIBacklogRequest {
+  task: ReleaseAIBacklogTask
+  limit: number
+}
+
+export interface ReleaseAIBacklogResponse {
+  released_summary: number
+  released_classification: number
+  ai_backlog: AdminAIBacklogCounts
 }
 
 export const getAdminAI = (signal?: AbortSignal) =>
@@ -104,3 +125,5 @@ export const getAdminAIBudgets = (signal?: AbortSignal) =>
   api.get<AdminAIBudgetsResponse>('/admin/ai/budgets', { signal }).then(res => res.data)
 export const updateAdminAIBudgets = (payload: UpdateAdminAIBudgetsRequest) =>
   api.put<AdminAIBudgetsResponse>('/admin/ai/budgets', payload).then(res => res.data)
+export const releaseAdminAIBacklog = (payload: ReleaseAIBacklogRequest) =>
+  api.post<ReleaseAIBacklogResponse>('/admin/ai/budgets/release-backlog', payload).then(res => res.data)

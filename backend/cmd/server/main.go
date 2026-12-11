@@ -382,6 +382,7 @@ func main() {
 	adminAIGroup.GET("/zai-quota", adminZAIQuota.Get)
 	adminAIGroup.GET("/budgets", adminAIBudgets.Get)
 	adminAIGroup.PUT("/budgets", adminAIBudgets.Save)
+	adminAIGroup.POST("/budgets/release-backlog", adminAIBudgets.ReleaseBacklog)
 	catalogService := feedcatalog.NewFeedCatalogService(repository.NewFeedCatalogRepository(adminDB), feedcatalog.CatalogRSSVerifier(cfg.RSSHub.BaseURL))
 	catalogHandler := api.NewFeedCatalogHandler(adminDB, catalogService)
 	apiGroup.GET("/source-directory", api.NewSourceDirectoryHandler(sourcedirectory.New()).Get)
