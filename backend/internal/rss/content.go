@@ -263,7 +263,7 @@ func (f *ContentFetcher) fetchContentWithMetadata(ctx context.Context, url strin
 		if readerErr == nil {
 			readerResult.Content = normalizeReaderMarkdown(readerResult.Content)
 			readerResult.PublishedAt = result.PublishedAt
-			if readerResult.Title == "" {
+			if readerResult.Title == "" && !IsGenericSiteTitle(result.Title, url) {
 				readerResult.Title = result.Title
 			}
 			return readerResult, nil
@@ -279,7 +279,7 @@ func (f *ContentFetcher) fetchContentWithMetadata(ctx context.Context, url strin
 		return ContentResult{}, ctxErr
 	}
 	if jerr == nil && jinaResult.Content != "" {
-		if jinaResult.Title == "" {
+		if jinaResult.Title == "" && !IsGenericSiteTitle(result.Title, url) {
 			jinaResult.Title = result.Title
 		}
 		if result.PublishedAt != nil {

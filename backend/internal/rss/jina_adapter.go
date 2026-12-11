@@ -3,9 +3,11 @@ package rss
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // errJinaTargetRejected indicates Jina Reader itself responded HTTP 200, but
@@ -42,9 +44,21 @@ func adaptJinaResponse(raw string) (ContentResult, error) {
 	if cleaned == "" {
 		return ContentResult{}, fmt.Errorf("%w: empty content", errJinaTargetRejected)
 	}
+	title := doc.title
+	sourceURL := doc.finalURL
+	if sourceURL == "" {
+		sourceURL = doc.urlSource
+	}
+	if doc.hasEnvelope && (title == "" || IsGenericSiteTitle(title, sourceURL)) {
+		if heading := extractLeadingMarkdownHeading(cleaned); heading != "" && !IsGenericSiteTitle(heading, sourceURL) {
+			title = heading
+		} else if IsGenericSiteTitle(title, sourceURL) {
+			title = ""
+		}
+	}
 	return ContentResult{
 		Content:     cleaned,
-		Title:       doc.title,
+		Title:       title,
 		PublishedAt: doc.publishedAt,
 	}, nil
 }
@@ -233,4 +247,79 @@ func isJinaLeadingNoiseLine(trimmed string) bool {
 	return jinaSkipLinkLineRE.MatchString(trimmed) ||
 		jinaEmptyAnchorRE.MatchString(trimmed) ||
 		jinaFaviconLineRE.MatchString(trimmed)
+}
+
+// IsGenericSiteTitle reports whether title is merely the bare hostname or
+// primary domain brand of rawURL (for example, "Socialhome" on
+// "https://socialhome.network/content/31594834"), as commonly emitted by SPA
+// shells whose static <title> is never updated per article.
+func IsGenericSiteTitle(title, rawURL string) bool {
+	normTitle := normalizeTitleToken(title)
+	if normTitle == "" {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimPrefix(parsed.Hostname(), "www."))
+	if host == "" {
+		return false
+	}
+	if normTitle == normalizeTitleToken(host) {
+		return true
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) >= 2 {
+		// Compare against the registrable domain label (e.g. "socialhome" for
+		// "socialhome.network", or "bbc" for "bbc.co.uk").
+		label := parts[len(parts)-2]
+		if len(parts) >= 3 && len(label) <= 3 && len(parts[len(parts)-1]) == 2 {
+			label = parts[len(parts)-3]
+		}
+		if len(label) >= 2 && normTitle == normalizeTitleToken(label) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeTitleToken(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+var jinaATXHeadingRE = regexp.MustCompile(`^#{1,6}\s+(.+?)\s*#*$`)
+
+func extractLeadingMarkdownHeading(md string) string {
+	lines := strings.Split(md, "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		if sub := jinaATXHeadingRE.FindStringSubmatch(trimmed); len(sub) == 2 {
+			return cleanHeadingInline(sub[1])
+		}
+		// Setext heading: non-empty line immediately followed by === or ---.
+		if i+1 < len(lines) {
+			next := strings.TrimSpace(lines[i+1])
+			if len(next) >= 3 && (strings.Trim(next, "=") == "" || strings.Trim(next, "-") == "") {
+				return cleanHeadingInline(trimmed)
+			}
+		}
+		break
+	}
+	return ""
+}
+
+func cleanHeadingInline(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, "*_`")
+	return strings.TrimSpace(s)
 }

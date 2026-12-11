@@ -308,9 +308,80 @@ func fetchLinkChild(ctx context.Context, repo *repository.ArticleRepository, fet
 	if content == "" {
 		return errors.New("empty content")
 	}
+	titleToStore, content := resolveLinkChildTitleAndContent(child.Title, result.Title, child.URL, content)
 	words, minutes := rss.ComputeMetrics(content)
-	_, err = repo.CompleteLinkFetch(child.ID, result.Title, content, words, minutes)
+	_, err = repo.CompleteLinkFetch(child.ID, titleToStore, content, words, minutes)
 	return err
+}
+
+// resolveLinkChildTitleAndContent preserves a curated link title from the
+// parent article instead of letting the target page overwrite it (especially
+// SPA shell titles like "Socialhome"). When the fetched page carries a real
+// distinct article title that is not already on the first line of the body,
+// that original title is prepended as a leading Markdown heading.
+func resolveLinkChildTitleAndContent(existingTitle, fetchedTitle, targetURL, content string) (string, string) {
+	existing := strings.TrimSpace(existingTitle)
+	fetched := strings.TrimSpace(fetchedTitle)
+	fetchedGeneric := rss.IsGenericSiteTitle(fetched, targetURL)
+
+	if isPlaceholderLinkTitle(existing, targetURL) {
+		if fetched != "" && !fetchedGeneric {
+			return fetched, content
+		}
+		return "", content
+	}
+
+	if fetched != "" && !fetchedGeneric && !sameLinkTitleFold(existing, fetched) && !contentStartsWithTitle(content, fetched) {
+		content = "# " + fetched + "\n\n" + content
+	}
+	return "", content
+}
+
+func isPlaceholderLinkTitle(title, targetURL string) bool {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return true
+	}
+	if rss.IsGenericSiteTitle(trimmed, targetURL) {
+		return true
+	}
+	switch lower {
+	case "link", "here", "click here", "read more", "source", "article", "more",
+		"原文", "原文链接", "链接", "这里", "点击查看", "查看原文", "详情":
+		return true
+	}
+	return false
+}
+
+func sameLinkTitleFold(a, b string) bool {
+	return normalizeComparableTitle(a) == normalizeComparableTitle(b)
+}
+
+func contentStartsWithTitle(content, title string) bool {
+	want := normalizeComparableTitle(title)
+	if want == "" {
+		return false
+	}
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		trimmed = strings.TrimLeft(trimmed, "#")
+		trimmed = strings.TrimSpace(strings.TrimRight(trimmed, "#"))
+		trimmed = strings.Trim(trimmed, "*_`")
+		return normalizeComparableTitle(trimmed) == want
+	}
+	return false
+}
+
+func normalizeComparableTitle(s string) string {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(s)))
+	return strings.Join(fields, " ")
 }
 
 // looksLikePDFURL returns true when the URL path ends in .pdf (case-
@@ -359,8 +430,9 @@ func processPDFChild(
 	if len(content) > 50000 {
 		content = content[:50000] + "..."
 	}
+	titleToStore, content := resolveLinkChildTitleAndContent(c.Title, r.Title, c.URL, content)
 	wc, rm := rss.ComputeMetrics(content)
-	saved, err := articleRepo.CompleteLinkFetch(c.ID, r.Title, content, wc, rm)
+	saved, err := articleRepo.CompleteLinkFetch(c.ID, titleToStore, content, wc, rm)
 	if !saved {
 		_ = pdfextract.RemoveImageDir(imageBaseDir, c.ID)
 	}

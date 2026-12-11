@@ -24,8 +24,8 @@ func TestAdaptJinaResponseStripsEnvelopeAndExtractsMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("adaptJinaResponse: %v", err)
 	}
-	if got.Title != "Socialhome" {
-		t.Fatalf("Title = %q, want %q", got.Title, "Socialhome")
+	if got.Title != "THE LAST THING THEY SAID" {
+		t.Fatalf("Title = %q, want %q", got.Title, "THE LAST THING THEY SAID")
 	}
 	if got.PublishedAt == nil {
 		t.Fatal("PublishedAt = nil, want parsed date")
@@ -37,6 +37,42 @@ func TestAdaptJinaResponseStripsEnvelopeAndExtractsMetadata(t *testing.T) {
 	wantContent := "## THE LAST THING THEY SAID\n\nThe first warning came from a phone."
 	if got.Content != wantContent {
 		t.Fatalf("Content = %q, want %q", got.Content, wantContent)
+	}
+}
+
+func TestAdaptJinaResponseGenericSiteTitleWithoutHeadingClearsShellTitle(t *testing.T) {
+	raw := "Title: Socialhome\n\n" +
+		"URL Source: https://socialhome.network/content/1\n\n" +
+		"Markdown Content:\n" +
+		"Just a plain paragraph without any markdown heading."
+
+	got, err := adaptJinaResponse(raw)
+	if err != nil {
+		t.Fatalf("adaptJinaResponse: %v", err)
+	}
+	if got.Title != "" {
+		t.Fatalf("Title = %q, want empty when only generic site name is present", got.Title)
+	}
+}
+
+func TestIsGenericSiteTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		url   string
+		want  bool
+	}{
+		{"Socialhome", "https://socialhome.network/content/31594834", true},
+		{"socialhome.network", "https://socialhome.network/content/31594834", true},
+		{"OpenAI", "https://openai.com/index/post", true},
+		{"GitHub", "https://www.github.com/org/repo", true},
+		{"OpenAI releases new model", "https://openai.com/index/post", false},
+		{"数字战争的一种起源", "https://socialhome.network/content/31594834", false},
+		{"THE LAST THING THEY SAID", "https://socialhome.network/content/31594834", false},
+	}
+	for _, tc := range cases {
+		if got := IsGenericSiteTitle(tc.title, tc.url); got != tc.want {
+			t.Errorf("IsGenericSiteTitle(%q, %q) = %t, want %t", tc.title, tc.url, got, tc.want)
+		}
 	}
 }
 
