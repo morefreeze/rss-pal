@@ -14,6 +14,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// AdminUsersHeadersMiddleware protects analytics responses even when JWT
+// authentication aborts the request before the handler is reached.
+func AdminUsersHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Vary", "Authorization")
+		c.Next()
+	}
+}
+
 type AdminUsersHandler struct {
 	db      *sql.DB
 	service *useranalytics.Service

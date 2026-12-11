@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"github.com/golang-jwt/jwt/v4"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bytedance/rss-pal/internal/config"
 	"github.com/bytedance/rss-pal/internal/repository"
@@ -24,6 +26,37 @@ func TestAdminUsersUnauthenticated(t *testing.T) {
 		r.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 		if w.Code != 401 || w.Body.String() != `{"error":"unauthorized"}` || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Authorization" {
 			t.Fatalf("%d %s %v", w.Code, w.Body.String(), w.Header())
+		}
+	}
+}
+
+func TestAdminUsersAuthFailuresHaveHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.JWT.Secret = "analytics-auth-failure-secret"
+	auth := NewAuthHandler(cfg, nil, nil)
+	expired, err := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{UserID: 1, IsAdmin: true, RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Hour))}}).SignedString([]byte(cfg.JWT.Secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewAdminUsersHandler(nil, nil)
+	r := gin.New()
+	group := r.Group("/api/admin/users", AdminUsersHeadersMiddleware(), auth.AuthMiddleware())
+	group.GET("/overview", h.Overview)
+	group.GET("/list", h.List)
+	for _, path := range []string{"/api/admin/users/overview", "/api/admin/users/list"} {
+		for _, token := range []string{"", "invalid-token", expired} {
+			t.Run(path+"/"+token[:min(len(token), 7)], func(t *testing.T) {
+				req := httptest.NewRequest("GET", path, nil)
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				if w.Code != 401 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Authorization" {
+					t.Fatalf("%d %s %v", w.Code, w.Body.String(), w.Header())
+				}
+			})
 		}
 	}
 }
@@ -89,7 +122,7 @@ func TestAdminUsersHTTPContract(t *testing.T) {
 	call := func(uid int, path string, want int) {
 		t.Helper()
 		r := gin.New()
-		r.Use(auth.AuthMiddleware())
+		r.Use(AdminUsersHeadersMiddleware(), auth.AuthMiddleware())
 		r.GET("/overview", h.Overview)
 		r.GET("/list", h.List)
 		w := httptest.NewRecorder()

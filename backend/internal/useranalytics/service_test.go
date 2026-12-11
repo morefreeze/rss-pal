@@ -72,6 +72,70 @@ func analyticsUser(t *testing.T, db *sql.DB, name string, created time.Time, adm
 	return id
 }
 
+func TestAdminUsersRetentionExactEndpoints(t *testing.T) {
+	db, done := testdb.New(t)
+	defer done()
+	s := NewService(db, WithCacheTTL(0))
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	today := midnight(now)
+	// Every endpoint and its adjacent excluded day is evaluated in isolation
+	// via the change in totals, so symmetric off-by-one errors cannot cancel.
+	prior := Retention{}
+	for _, tc := range []struct {
+		back       int
+		w1Only     bool
+		d1, w1, d7 int
+	}{{31, false, 1, 1, 1}, {32, false, 0, 1, 1}, {2, false, 1, 0, 0}, {1, false, 0, 0, 0}, {37, false, 0, 1, 1}, {38, false, 0, 0, 0}, {8, false, 1, 1, 1}, {7, false, 1, 0, 0}, {20, true, 1, 1, 0}} {
+		name := fmt.Sprintf("endpoint-%d", tc.back)
+		id := analyticsUser(t, db, name, today.AddDate(0, 0, -tc.back), false)
+		visits := []int{1, 7}
+		if tc.w1Only {
+			visits = []int{3}
+		}
+		for _, day := range visits {
+			analyticsExec(t, db, `INSERT INTO reading_history(user_id,explore_article_key,opened_at) VALUES($1,$2,$3)`, id, fmt.Sprintf("visit-%d", day), today.AddDate(0, 0, -tc.back+day).Add(time.Hour).UTC())
+		}
+		o, err := s.Overview(context.Background(), 7, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := o.Retention
+		retainedD1 := tc.d1
+		if tc.w1Only {
+			retainedD1 = 0
+		}
+		if r.D1Eligible-prior.D1Eligible != tc.d1 || r.D1Retained-prior.D1Retained != retainedD1 || r.W1Eligible-prior.W1Eligible != tc.w1 || r.W1Retained-prior.W1Retained != tc.w1 || r.D7Eligible-prior.D7Eligible != tc.w1 || r.D7Retained-prior.D7Retained != tc.d7 {
+			t.Fatalf("registration today-%d w1Only=%v: prior=%+v got=%+v", tc.back, tc.w1Only, prior, r)
+		}
+		prior = r
+	}
+	if prior.D1Eligible != 5 || prior.D1Retained != 4 || prior.W1Eligible != 5 || prior.W1Retained != 5 || prior.D7Eligible != 5 || prior.D7Retained != 4 {
+		t.Fatalf("final cohorts: %+v", prior)
+	}
+}
+
+func TestAdminUsersNewWindowExactEndpoints(t *testing.T) {
+	db, done := testdb.New(t)
+	defer done()
+	s := NewService(db, WithCacheTTL(0))
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	today := midnight(now)
+	for _, back := range []int{0, 6, 7, 13, 14, 29, 30} {
+		analyticsUser(t, db, fmt.Sprintf("window-%d", back), today.AddDate(0, 0, -back), false)
+	}
+	for _, days := range []int{7, 30, 90} {
+		o, err := s.Overview(context.Background(), days, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Summary.New7D != 2 || o.Summary.NewPrev7D != 2 || o.Summary.New30D != 6 || o.Summary.NewToday != 1 || o.Summary.NewYesterday != 0 {
+			t.Fatalf("days=%d summary=%+v", days, o.Summary)
+		}
+	}
+}
+
 func TestAdminUsersCalendarAndRetention(t *testing.T) {
 	db, done := testdb.New(t)
 	defer done()

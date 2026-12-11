@@ -348,6 +348,12 @@ func main() {
 
 	// Protected routes
 	apiGroup := router.Group("/api")
+	// Register analytics before the shared JWT chain so safety headers also
+	// cover authentication failures, without read cache, task budgets or RLS.
+	adminUsers := api.NewAdminUsersHandler(adminDB, useranalytics.NewService(adminDB))
+	adminUsersGroup := apiGroup.Group("/admin/users", api.AdminUsersHeadersMiddleware(), authHandler.AuthMiddleware())
+	adminUsersGroup.GET("/overview", adminUsers.Overview)
+	adminUsersGroup.GET("/list", adminUsers.List)
 	apiGroup.Use(api.ArticleImageCacheControl())
 	apiGroup.Use(authHandler.AuthMiddleware())
 	apiGroup.Use(readCache.Middleware())
@@ -355,9 +361,6 @@ func main() {
 	apiGroup.POST("/auth/identities/email/code", authGuard.Middleware("verified"), accountAuth.BindEmailCode)
 	apiGroup.POST("/auth/identities/email/verify", authGuard.Middleware("verified"), accountAuth.BindEmailVerify)
 	apiGroup.POST("/auth/identities/:provider/start", authGuard.Middleware("verified"), accountAuth.BindOAuthStart)
-	adminUsers := api.NewAdminUsersHandler(adminDB, useranalytics.NewService(adminDB))
-	apiGroup.GET("/admin/users/overview", adminUsers.Overview)
-	apiGroup.GET("/admin/users/list", adminUsers.List)
 	monitoringHandler := api.NewAdminMonitoringHandler(adminDB, monitorService)
 	apiGroup.GET("/admin/monitoring", monitoringHandler.Get)
 	apiGroup.POST("/admin/monitoring/ai-retries/reset", monitoringHandler.ResetAIRetries)
