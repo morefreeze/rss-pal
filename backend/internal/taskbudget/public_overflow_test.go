@@ -94,4 +94,26 @@ func TestLoadPoliciesBriefingDefaults(t *testing.T) {
 	if policies["ai_briefing"].Daily != 10 || policies["ai_briefing"].GlobalDaily != 200 {
 		t.Fatalf("unexpected ai_briefing defaults: %+v", policies["ai_briefing"])
 	}
+	if policies["background_fetch"].PublicOverflow {
+		t.Fatalf("background_fetch should disable PublicOverflow by default: %+v", policies["background_fetch"])
+	}
+	if !policies["subscription_fetch"].PublicOverflow {
+		t.Fatalf("subscription_fetch should keep global TASK_PUBLIC_OVERFLOW default: %+v", policies["subscription_fetch"])
+	}
+}
+
+func TestBackgroundFetchPublicOverflowEnvOverride(t *testing.T) {
+	t.Setenv("TASK_PUBLIC_OVERFLOW", "true")
+	t.Setenv("TASK_BACKGROUND_FETCH_PUBLIC_OVERFLOW", "true")
+	policies, err := taskbudget.LoadPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policies["background_fetch"].PublicOverflow {
+		t.Fatalf("expected TASK_BACKGROUND_FETCH_PUBLIC_OVERFLOW=true to enable overflow: %+v", policies["background_fetch"])
+	}
+	t.Setenv("TASK_BACKGROUND_FETCH_PUBLIC_OVERFLOW", "not-a-bool")
+	if _, err := taskbudget.LoadPolicies(); err == nil {
+		t.Fatal("expected error for invalid TASK_BACKGROUND_FETCH_PUBLIC_OVERFLOW")
+	}
 }

@@ -266,6 +266,9 @@ func (r *ArticleRepository) LinkCheckPending(ctx context.Context, id int, sugges
 		SELECT 1 FROM articles a JOIN feeds f ON f.id=a.feed_id
 		WHERE a.id=$1 AND a.links_extendable IS NULL AND a.parent_article_id IS NULL
 		  AND CASE WHEN $2 THEN a.link_set_suggested IS NULL AND f.feed_type='rss'
+		                        AND f.status='active' AND f.is_active
+		                        AND a.fetched_at >= statement_timestamp() - interval '30 days'
+		                        AND COALESCE(a.published_at, a.fetched_at) >= statement_timestamp() - interval '30 days'
 		           ELSE f.feed_type IN ('link_set','clip') END
 	)`, id, suggestion).Scan(&pending)
 	return pending, err

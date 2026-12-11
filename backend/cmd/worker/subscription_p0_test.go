@@ -63,6 +63,11 @@ func TestSubscriptionDrainsBatchBeforeCachingValidators(t *testing.T) {
 	if err := repo.Create(&feed); err != nil {
 		t.Fatal(err)
 	}
+	// Mark feed as already initialized so this test exercises multi-batch burst
+	// draining on an established subscription rather than the initial-fetch cap.
+	if _, err := db.Exec(`UPDATE feeds SET last_fetched_at=NOW()-interval '2 hours' WHERE id=$1`, feed.ID); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 3; i++ {
 		if _, err := db.Exec(`UPDATE feeds SET next_attempt_at=NOW()-interval '1 second' WHERE id=$1`, feed.ID); err != nil {
 			t.Fatal(err)
@@ -117,6 +122,9 @@ func TestSubscriptionBaselineRSSDatabaseAndArticleAPI(t *testing.T) {
 	articles := repository.NewArticleRepository(db)
 	feed := model.Feed{URL: server.URL, OwnerID: &owner, FeedType: "podcast", FetchIntervalMin: 60}
 	if err := feeds.Create(&feed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE feeds SET last_fetched_at=NOW()-interval '2 hours' WHERE id=$1`, feed.ID); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {

@@ -257,10 +257,20 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 		if htmlFeed.Title != "" {
 			bestEffort(c, "feed auto-title", func() error { return feedRepo.UpdateTitle(feed.ID, htmlFeed.Title) })
 		}
+		now := time.Now().UTC()
+		isInitialFetch := feed.LastFetchedAt == nil
+		items := htmlFeed.Items
+		var subsequentCutoff time.Time
+		if isInitialFetch {
+			items = rss.SelectInitialFeedItems(items, now)
+		} else {
+			subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
+		}
 		newCount := 0
 		pending := false
+		seenStored := false
 		attempts := 0
-		for _, item := range htmlFeed.Items {
+		for _, item := range items {
 			if item.Link == "" {
 				continue
 			}
@@ -270,7 +280,17 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 				return
 			}
 			if exists {
+				seenStored = true
 				continue
+			}
+			pubAt := publishedTime(item.PublishedParsed, item.UpdatedParsed)
+			if !isInitialFetch {
+				if pubAt != nil && pubAt.UTC().Before(subsequentCutoff) {
+					continue
+				}
+				if pubAt == nil && seenStored && feed.NextAttemptAt == nil {
+					break
+				}
 			}
 			if attempts >= 10 {
 				pending = true
@@ -283,7 +303,7 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 				Title:       item.Title,
 				URL:         item.Link,
 				Content:     content,
-				PublishedAt: publishedTime(item.PublishedParsed, item.UpdatedParsed),
+				PublishedAt: pubAt,
 			}
 			article.WordCount, article.ReadingMinutes = rss.ComputeMetrics(content)
 			if created, err := articleRepo.CreateSubscriptionArticle(article, ""); err != nil {
@@ -327,10 +347,21 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 		}
 	}
 
+	now := time.Now().UTC()
+	isInitialFetch := feed.LastFetchedAt == nil
+	items := result.Feed.Items
+	var subsequentCutoff time.Time
+	if isInitialFetch {
+		items = rss.SelectInitialFeedItems(items, now)
+	} else {
+		subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
+	}
+
 	newCount := 0
 	pending := false
+	seenStored := false
 	attempts := 0
-	for _, item := range result.Feed.Items {
+	for _, item := range items {
 		if item.Link == "" {
 			continue
 		}
@@ -341,6 +372,7 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 			return
 		}
 		if storedURL != "" && storedURL != item.Link {
+			seenStored = true
 			continue
 		}
 		mediaInfo := rss.ExtractVideoMedia(item.Link)
@@ -348,6 +380,7 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 			mediaInfo = rss.ExtractMedia(item)
 		}
 		if storedURL != "" {
+			seenStored = true
 			if err := articleRepo.RememberSubscriptionGUID(feed.ID, item.Link, item.GUID); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "无法记录订阅条目标识"})
 				return
@@ -374,6 +407,16 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 			continue
 		}
 
+		pubAt := publishedTime(item.PublishedParsed, item.UpdatedParsed)
+		if !isInitialFetch {
+			if pubAt != nil && pubAt.UTC().Before(subsequentCutoff) {
+				continue
+			}
+			if pubAt == nil && seenStored && feed.NextAttemptAt == nil {
+				break
+			}
+		}
+
 		if attempts >= 10 {
 			pending = true
 			break
@@ -397,7 +440,7 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 			Title:       item.Title,
 			URL:         item.Link,
 			Content:     content,
-			PublishedAt: publishedTime(item.PublishedParsed, item.UpdatedParsed),
+			PublishedAt: pubAt,
 		}
 		article.WordCount, article.ReadingMinutes = rss.ComputeMetrics(content)
 		if mediaInfo != nil {

@@ -990,12 +990,15 @@ func (r *ArticleRepository) GetArticlesWithShortContent(minLength int) ([]model.
 		  AND (a.refetch_next_attempt_at IS NULL OR a.refetch_next_attempt_at <= statement_timestamp())
 		  AND (a.refetch_retry_started_at + interval '72 hours' > statement_timestamp()
 		       OR a.refetch_retry_started_at IS NULL AND a.refetch_attempts < 5)
-		  AND f.feed_type NOT IN ('youtube', 'podcast')
+		  AND f.feed_type NOT IN ('youtube', 'podcast', 'twitter:user', 'twitter:list')
 		  AND (a.media_type IS NULL OR (a.media_type NOT LIKE 'video/%' AND a.media_type NOT LIKE 'audio/%'))
 		  AND COALESCE(a.processing_state, 'ready') NOT IN ('stub', 'queued', 'processing', 'failed')
-		  AND ((LENGTH(a.content) < $1 OR a.content IS NULL AND a.fetched_at > NOW() - INTERVAL '7 days')
-		       OR (a.content LIKE '%<%>%' AND a.fetched_at > NOW() - INTERVAL '30 days'))
-		ORDER BY a.fetched_at DESC
+		  AND (
+		       (COALESCE(LENGTH(a.content), 0) < $1 AND a.fetched_at > NOW() - INTERVAL '7 days')
+		       OR (a.content LIKE '%<%>%' AND a.fetched_at > NOW() - INTERVAL '30 days')
+		  )
+		  AND (a.is_clip OR COALESCE(a.published_at, a.fetched_at) >= NOW() - INTERVAL '30 days')
+		ORDER BY ROW_NUMBER() OVER (PARTITION BY f.owner_id ORDER BY a.fetched_at DESC, a.id DESC), a.fetched_at DESC, a.id DESC
 		LIMIT 50
 	`
 	rows, err := r.db.Query(query, minLength)
@@ -2122,9 +2125,10 @@ func (r *ArticleRepository) SetLinksExtendable(id int, val bool) error {
 	return err
 }
 
-// FindArticlesNeedingSuggestionCheck returns rss-typed articles that have
-// not yet been checked by the link-set suggestion detector. Excludes
-// articles already promoted to link_set (links_extendable IS NOT NULL).
+// FindArticlesNeedingSuggestionCheck returns recent rss-typed articles that
+// have not yet been checked by the link-set suggestion detector. Excludes
+// articles already promoted to link_set (links_extendable IS NOT NULL),
+// inactive feeds, and historical articles older than 30 days.
 func (r *ArticleRepository) FindArticlesNeedingSuggestionCheck(limit int) ([]model.Article, error) {
 	query := `
 		SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at,
@@ -2138,7 +2142,10 @@ func (r *ArticleRepository) FindArticlesNeedingSuggestionCheck(limit int) ([]mod
 		  AND a.links_extendable IS NULL
 		  AND a.parent_article_id IS NULL
 		  AND f.feed_type = 'rss'
-		ORDER BY a.fetched_at DESC
+		  AND f.status = 'active' AND f.is_active
+		  AND a.fetched_at >= NOW() - INTERVAL '30 days'
+		  AND COALESCE(a.published_at, a.fetched_at) >= NOW() - INTERVAL '30 days'
+		ORDER BY ROW_NUMBER() OVER (PARTITION BY f.owner_id ORDER BY a.fetched_at DESC, a.id DESC), a.fetched_at DESC, a.id DESC
 		LIMIT $1
 	`
 	rows, err := r.db.Query(query, limit)

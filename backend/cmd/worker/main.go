@@ -615,8 +615,9 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 		return
 	}
 
+	canShareFetch := feedRepo.CanShareFetch(ctx, feed)
 	fetch := fetcher.Fetch
-	if feedRepo.CanShareFetch(ctx, feed) {
+	if canShareFetch {
 		fetch = fetcher.FetchShared
 	}
 	result, err := fetch(ctx, feed.URL, feed.ETag, feed.LastModified)
@@ -641,16 +642,27 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 		}
 	}
 
+	now := time.Now().UTC()
+	isInitialFetch := feed.LastFetchedAt == nil
+	items := result.Feed.Items
+	var subsequentCutoff time.Time
+	if isInitialFetch {
+		items = rss.SelectInitialFeedItems(items, now)
+	} else {
+		subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
+	}
+
 	var (
 		wg            sync.WaitGroup
 		sem           = make(chan struct{}, maxConcurrentContent)
 		newCount      int64
 		queuedCount   int
 		pending       bool
+		seenStored    bool
 		storageFailed atomic.Bool
 	)
 
-	for _, item := range result.Feed.Items {
+	for _, item := range items {
 		if item.Link == "" {
 			continue
 		}
@@ -660,6 +672,7 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 			break
 		}
 		if storedURL != "" && storedURL != item.Link {
+			seenStored = true
 			continue
 		}
 		mediaInfo := rss.ExtractVideoMedia(item.Link)
@@ -667,6 +680,7 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 			mediaInfo = rss.ExtractMedia(item)
 		}
 		if storedURL != "" {
+			seenStored = true
 			if err := articleRepo.RememberSubscriptionGUID(feed.ID, item.Link, item.GUID); err != nil {
 				storageFailed.Store(true)
 				log.Printf("Failed to remember subscription item identity for feed %d: %v", feed.ID, err)
@@ -691,6 +705,16 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 			continue
 		}
 
+		if !isInitialFetch {
+			pubAt := parsePublishedTime(item.PublishedParsed, item.UpdatedParsed)
+			if pubAt != nil && pubAt.UTC().Before(subsequentCutoff) {
+				continue
+			}
+			if pubAt == nil && seenStored && feed.NextAttemptAt == nil {
+				break
+			}
+		}
+
 		if queuedCount >= maxNewArticlesPerFeed {
 			pending = true
 			break
@@ -710,13 +734,23 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 			}
 
 			if rss.ShouldDeepFetchArticle(feed.FeedType, item.Link, mediaType) && item.Link != "" {
-				log.Printf("Fetching full content for: %s", item.Link)
-				fullContent, err := contentFetcher.FetchContent(ctx, item.Link)
-				if err != nil {
-					log.Printf("Failed to fetch content from %s: %v", item.Link, err)
-				} else if len(fullContent) > len(content) {
-					content = fullContent
-					log.Printf("Got full content: %d chars", len(content))
+				reused := ""
+				if canShareFetch {
+					if r, err := articleRepo.FindReusablePublicContent(ctx, feed.URL, item.Link, 300); err == nil {
+						reused = r
+					}
+				}
+				if len(reused) > len(content) {
+					content = reused
+				} else {
+					log.Printf("Fetching full content for: %s", item.Link)
+					fullContent, err := contentFetcher.FetchContent(ctx, item.Link)
+					if err != nil {
+						log.Printf("Failed to fetch content from %s: %v", item.Link, err)
+					} else if len(fullContent) > len(content) {
+						content = fullContent
+						log.Printf("Got full content: %d chars", len(content))
+					}
 				}
 			}
 
@@ -782,16 +816,27 @@ func processHTMLFeed(ctx context.Context, feedRepo *repository.FeedRepository, a
 		_ = feedRepo.UpdateTitle(feed.ID, htmlFeed.Title)
 	}
 
+	now := time.Now().UTC()
+	isInitialFetch := feed.LastFetchedAt == nil
+	items := htmlFeed.Items
+	var subsequentCutoff time.Time
+	if isInitialFetch {
+		items = rss.SelectInitialFeedItems(items, now)
+	} else {
+		subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
+	}
+
 	var (
 		wg            sync.WaitGroup
 		sem           = make(chan struct{}, maxConcurrentContent)
 		newCount      int64
 		queuedCount   int
 		pending       bool
+		seenStored    bool
 		storageFailed atomic.Bool
 	)
 
-	for _, item := range htmlFeed.Items {
+	for _, item := range items {
 		if item.Link == "" {
 			continue
 		}
@@ -802,8 +847,17 @@ func processHTMLFeed(ctx context.Context, feedRepo *repository.FeedRepository, a
 			break
 		}
 		if exists {
+			seenStored = true
 			articleRepo.UpdatePublishedAtIfNull(feed.ID, item.Link, publishedAt)
 			continue
+		}
+		if !isInitialFetch {
+			if publishedAt != nil && publishedAt.UTC().Before(subsequentCutoff) {
+				continue
+			}
+			if publishedAt == nil && seenStored && feed.NextAttemptAt == nil {
+				break
+			}
 		}
 		if queuedCount >= maxNewArticlesPerFeed {
 			pending = true
@@ -862,10 +916,18 @@ func refetchShortContent(ctx context.Context, articleRepo *repository.ArticleRep
 
 	log.Printf("Found %d articles with short content, re-fetching...", len(articles))
 
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, maxConcurrentContent)
+	var (
+		wg              sync.WaitGroup
+		sem             = make(chan struct{}, maxConcurrentContent)
+		exhaustedMu     sync.Mutex
+		exhaustedOwners = make(map[int]bool)
+		globalExhausted atomic.Bool
+	)
 
 	for i := range articles {
+		if globalExhausted.Load() {
+			break
+		}
 		if articles[i].URL == "" {
 			continue
 		}
@@ -889,14 +951,49 @@ func refetchShortContent(ctx context.Context, articleRepo *repository.ArticleRep
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
+			if reused, reuseErr := articleRepo.FindReusablePublicContentForArticle(ctx, article.ID, 300); reuseErr == nil && len(reused) > len(article.Content) {
+				wc, rm := rss.ComputeMetrics(reused)
+				replaced, err := articleRepo.ReplaceFetchedContent(article.ID, article.Content, reused, wc, rm)
+				if err != nil {
+					log.Printf("Failed to reuse public content for article %d: %v", article.ID, err)
+				} else if replaced {
+					log.Printf("Reused public content for article %d: %d chars", article.ID, len(reused))
+					if summarizer != nil {
+						asyncSummarize(summarizer, articleRepo, article.ID, article.Title, reused)
+					}
+					return
+				}
+			}
+
 			ownerCtx, ownerErr := articleRepo.TaskContext(ctx, article.ID)
 			if ownerErr != nil {
+				return
+			}
+			owner := taskbudget.Owner(ownerCtx)
+			if globalExhausted.Load() {
+				return
+			}
+			exhaustedMu.Lock()
+			ownerExhausted := exhaustedOwners[owner]
+			exhaustedMu.Unlock()
+			if ownerExhausted {
 				return
 			}
 			release, budgetErr := admitBackground(ownerCtx, "background_fetch", func(ctx context.Context) (bool, error) {
 				return articleRepo.ContentRefetchDue(ctx, article.ID, article.Content)
 			})
 			if budgetErr != nil {
+				var limitErr *taskbudget.LimitError
+				if errors.As(budgetErr, &limitErr) {
+					switch limitErr.Reason {
+					case "global_daily":
+						globalExhausted.Store(true)
+					case "user_daily":
+						exhaustedMu.Lock()
+						exhaustedOwners[owner] = true
+						exhaustedMu.Unlock()
+					}
+				}
 				return
 			}
 			defer release()

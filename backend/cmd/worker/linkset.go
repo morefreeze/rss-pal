@@ -16,6 +16,7 @@ import (
 	"github.com/bytedance/rss-pal/internal/pdfextract"
 	"github.com/bytedance/rss-pal/internal/repository"
 	"github.com/bytedance/rss-pal/internal/rss"
+	"github.com/bytedance/rss-pal/internal/taskbudget"
 )
 
 const (
@@ -129,16 +130,36 @@ func detectLinkSetSuggestions(
 	}
 	log.Printf("link_set suggest: checking %d rss articles", len(arts))
 
+	exhaustedOwners := make(map[int]bool)
 	for _, a := range arts {
+		if suggested, found, reuseErr := articleRepo.FindReusablePublicLinkSuggestion(ctx, a.ID); reuseErr == nil && found && !suggested {
+			if e := articleRepo.SetLinkSetSuggested(a.ID, false); e != nil {
+				log.Printf("link_set suggest: reuse mark false %d: %v", a.ID, e)
+			}
+			continue
+		}
 		ownerCtx, err := articleRepo.TaskContext(ctx, a.ID)
 		if err != nil {
 			log.Printf("link_set: resolve owner %d: %v", a.ID, err)
+			continue
+		}
+		owner := taskbudget.Owner(ownerCtx)
+		if exhaustedOwners[owner] {
 			continue
 		}
 		release, err := admitBackground(ownerCtx, "background_fetch", func(ctx context.Context) (bool, error) {
 			return articleRepo.LinkCheckPending(ctx, a.ID, true)
 		})
 		if err != nil {
+			var limitErr *taskbudget.LimitError
+			if errors.As(err, &limitErr) {
+				if limitErr.Reason == "global_daily" {
+					break
+				}
+				if limitErr.Reason == "user_daily" {
+					exhaustedOwners[owner] = true
+				}
+			}
 			// Admission is retryable; preserve unchecked flags.
 			continue
 		}

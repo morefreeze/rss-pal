@@ -38,6 +38,20 @@ func LoadPolicies() (Policies, error) {
 		}
 		out[key] = Policy{Daily: limits[0], GlobalDaily: limits[1], Concurrent: limits[2], GlobalConcurrent: limits[3], Lease: 15 * time.Minute, PublicOverflow: overflow}
 	}
+	// Keep background_fetch isolated per user by default so a single heavy
+	// importer cannot drain the global background_fetch budget via public overflow.
+	bgOverflow := false
+	if raw := os.Getenv("TASK_BACKGROUND_FETCH_PUBLIC_OVERFLOW"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("TASK_BACKGROUND_FETCH_PUBLIC_OVERFLOW must be a boolean")
+		}
+		bgOverflow = v
+	}
+	bg := out["background_fetch"]
+	bg.PublicOverflow = bgOverflow
+	out["background_fetch"] = bg
+
 	for _, bucket := range []string{"background_fetch", "subscription_fetch"} {
 		name := "TASK_" + strings.ToUpper(bucket) + "_ADMIN_DAILY"
 		adminDaily := 2000
