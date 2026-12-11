@@ -110,9 +110,9 @@ func TestJinaRejectsIncompleteResponses(t *testing.T) {
 			}))
 			defer server.Close()
 			fetcher := &ContentFetcher{client: server.Client(), jinaBaseURL: server.URL + "/"}
-			got, err := fetcher.fetchViaJina(context.Background(), "https://example.org/article")
-			if err == nil || got != "" {
-				t.Fatalf("incomplete response accepted: bytes = %d, error = %v", len(got), err)
+			got, err := fetcher.fetchViaJina(context.Background(), "https://example.org/article", false)
+			if err == nil || got.Content != "" {
+				t.Fatalf("incomplete response accepted: bytes = %d, error = %v", len(got.Content), err)
 			}
 		})
 	}

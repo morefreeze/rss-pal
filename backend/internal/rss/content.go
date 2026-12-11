@@ -274,12 +274,18 @@ func (f *ContentFetcher) fetchContentWithMetadata(ctx context.Context, url strin
 	}
 
 	// Reader is unavailable or failed — retain Jina as the final fallback.
-	jc, jerr := f.fetchViaJina(ctx, url)
+	jinaResult, jerr := f.fetchViaJina(ctx, url, noReaderCache)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ContentResult{}, ctxErr
 	}
-	if jerr == nil && jc != "" {
-		return ContentResult{Content: jc, Title: result.Title, PublishedAt: result.PublishedAt}, nil
+	if jerr == nil && jinaResult.Content != "" {
+		if jinaResult.Title == "" {
+			jinaResult.Title = result.Title
+		}
+		if result.PublishedAt != nil {
+			jinaResult.PublishedAt = result.PublishedAt
+		}
+		return jinaResult, nil
 	} else if jerr != nil {
 		log.Printf("Jina fallback failed for %s: %v", url, jerr)
 	}
@@ -430,23 +436,24 @@ func extractArticleSource(ctx context.Context, url string, client *http.Client) 
 // returns clean markdown — useful for Cloudflare-protected or JS-rendered
 // pages that block direct scraping. If an API key is configured but rejected
 // (auth error / out of balance), retries once anonymously so the fallback
-// still works on the free tier.
-func (f *ContentFetcher) fetchViaJina(ctx context.Context, target string) (string, error) {
+// still works on the free tier. Target-side rejections (e.g. CAPTCHA/404) are
+// not retried anonymously.
+func (f *ContentFetcher) fetchViaJina(ctx context.Context, target string, noCache bool) (ContentResult, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return ContentResult{}, err
 	}
-	content, err := f.jinaRequest(ctx, target, f.jinaAPIKey)
+	result, err := f.jinaRequest(ctx, target, f.jinaAPIKey, noCache)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return "", ctxErr
+		return ContentResult{}, ctxErr
 	}
-	if err == nil || f.jinaAPIKey == "" {
-		return content, err
+	if err == nil || f.jinaAPIKey == "" || errors.Is(err, errJinaTargetRejected) {
+		return result, err
 	}
 	log.Printf("Jina request with API key failed (%v), retrying anonymously", err)
-	return f.jinaRequest(ctx, target, "")
+	return f.jinaRequest(ctx, target, "", noCache)
 }
 
-func (f *ContentFetcher) jinaRequest(ctx context.Context, target, apiKey string) (string, error) {
+func (f *ContentFetcher) jinaRequest(ctx context.Context, target, apiKey string, noCache bool) (ContentResult, error) {
 	baseURL := f.jinaBaseURL
 	if baseURL == "" {
 		baseURL = defaultJinaReaderBaseURL
@@ -454,32 +461,35 @@ func (f *ContentFetcher) jinaRequest(ctx context.Context, target, apiKey string)
 	endpoint := baseURL + target
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
-		return "", err
+		return ContentResult{}, err
 	}
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	req.Header.Set("Accept", "text/plain")
+	if noCache {
+		req.Header.Set("X-No-Cache", "true")
+	}
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return "", err
+		return ContentResult{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("jina reader returned status %d", resp.StatusCode)
+		return ContentResult{}, fmt.Errorf("jina reader returned status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, jinaReaderBodyLimit+1))
 	if err != nil {
-		return "", err
+		return ContentResult{}, err
 	}
 	if len(body) > jinaReaderBodyLimit {
-		return "", fmt.Errorf("jina reader response exceeds %d bytes", jinaReaderBodyLimit)
+		return ContentResult{}, fmt.Errorf("jina reader response exceeds %d bytes", jinaReaderBodyLimit)
 	}
 
-	return normalizeReaderMarkdown(string(body)), nil
+	return adaptJinaResponse(string(body))
 }
 
 func normalizeReaderMarkdown(content string) string {
