@@ -518,6 +518,12 @@
   function queueStatusMeta(item) {
     const st = item.status || "pending_review";
     if (st === "pending_review") {
+      if (item.awaiting_human_approval) {
+        return { label: "已到点 · 必须人工批准", cls: "state-warn" };
+      }
+      if (item.require_human_approval) {
+        return { label: "长文 · 待人工批准", cls: "state-warn" };
+      }
       return item.is_due
         ? { label: "已到点 · 待 Reviewer 盲审", cls: "state-warn" }
         : { label: "待你 Review", cls: "state-warn" };
@@ -571,7 +577,11 @@
     listEl.innerHTML = filtered
       .map((it) => {
         const meta = queueStatusMeta(it);
-        const pfLabel = PLATFORM_LABELS[it.platform] || it.platform;
+        const basePfLabel = PLATFORM_LABELS[it.platform] || it.platform;
+        const pfLabel =
+          it.content_type === "long_form"
+            ? `${basePfLabel} · 长文${it.thread_segment_count ? ` (${it.thread_segment_count}段)` : ""}`
+            : basePfLabel;
         const remSec = it.remaining_seconds !== null && it.remaining_seconds !== undefined
           ? Math.max(0, it.remaining_seconds - elapsed)
           : null;

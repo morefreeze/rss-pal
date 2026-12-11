@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import tempfile
@@ -92,6 +94,69 @@ class PublishQueueUnitTest(unittest.TestCase):
             }
         )
         self.assertGreaterEqual(len(warnings), 4)
+
+    def test_long_form_x_thread_requires_human_approval_and_lints_segments(self) -> None:
+        thread_body = (
+            "1/ 都说 AI 总结让人变懒，其实真相是大家把初筛工具当成了精读替代品。\n"
+            "---\n"
+            "2/ 先看通勤碎片时间，再看收藏夹吃灰率，逻辑上根本站不住。\n"
+            "---\n"
+            "3/ 拆到底牌才发现，真正变的是信息信噪比，不是人的阅读耐心。\n"
+            "---\n"
+            "4/ 所以别急着下结论，用 30 秒初筛省下时间去读透 1 篇一手长文才是重点。"
+        )
+        created = create_queue_item(
+            self.tmpdir.name,
+            {
+                "platform": "x",
+                "content_type": "long_form",
+                "title": "X 串推长文：为什么 AI 总结不是用来替你读书的",
+                "body": thread_body,
+                "scheduled_at": "2026-12-09 11:30",
+            },
+            now_cst=self.now,
+        )
+        self.assertEqual(created["content_type"], "long_form")
+        self.assertTrue(created["require_human_approval"])
+        self.assertEqual(created["thread_segment_count"], 4)
+        self.assertEqual(created["compliance_warnings"], [])
+        # Past scheduled_at but pending_review -> MUST NOT be due until human approves
+        self.assertFalse(created["is_due"])
+        self.assertTrue(created["awaiting_human_approval"])
+        self.assertEqual(get_due_items(self.tmpdir.name, now_cst=self.now), [])
+
+        # Once human approves, it becomes due immediately
+        approved = review_queue_item(self.tmpdir.name, created["id"], decision="approved", now_cst=self.now)
+        self.assertTrue(approved["is_due"])
+        self.assertFalse(approved["awaiting_human_approval"])
+        self.assertEqual(len(get_due_items(self.tmpdir.name, now_cst=self.now)), 1)
+
+        # Unsplit overlong X thread emits warning
+        overlong = lint_queue_item(
+            {
+                "platform": "x",
+                "content_type": "long_form",
+                "title": "未分段长文",
+                "body": "这是一段很长的中文内容" * 20,
+            }
+        )
+        self.assertTrue(any("---" in w for w in overlong))
+
+    def test_wechat_defaults_to_long_form_and_requires_human_approval(self) -> None:
+        created = create_queue_item(
+            self.tmpdir.name,
+            {
+                "platform": "wechat",
+                "title": "深度长文：信息流降噪的本质",
+                "body": "正文内容" * 100,
+                "scheduled_at": "2026-12-09 11:00",
+            },
+            now_cst=self.now,
+        )
+        self.assertEqual(created["content_type"], "long_form")
+        self.assertTrue(created["require_human_approval"])
+        self.assertFalse(created["is_due"])
+        self.assertTrue(created["awaiting_human_approval"])
 
 
 class PublishQueueHTTPTest(unittest.TestCase):

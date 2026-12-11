@@ -16,6 +16,7 @@ QUEUE_FILENAME = "publish-queue.json"
 ASSETS_DIRNAME = "queue-assets"
 
 VALID_PLATFORMS = {"xiaohongshu", "x", "jike", "wechat"}
+VALID_CONTENT_TYPES = {"short", "long_form"}
 VALID_STATUSES = {
     "pending_review",
     "approved",
@@ -67,10 +68,36 @@ def normalize_scheduled_at(raw: str) -> str:
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
+def _x_weighted_len(text: str) -> int:
+    return sum(2 if "\u4e00" <= ch <= "\u9fff" else 1 for ch in text)
+
+
+def _split_x_thread(body: str) -> list[str]:
+    parts = [seg.strip() for seg in re.split(r"(?m)^\s*---\s*$", body) if seg.strip()]
+    return parts if parts else ([body.strip()] if body.strip() else [])
+
+
+def resolve_content_type(item: dict[str, Any]) -> str:
+    raw = str(item.get("content_type") or "").strip().lower()
+    if raw in VALID_CONTENT_TYPES:
+        return raw
+    if str(item.get("platform") or "").strip().lower() == "wechat":
+        return "long_form"
+    return "short"
+
+
+def requires_human_approval(item: dict[str, Any]) -> bool:
+    explicit = item.get("require_human_approval")
+    if isinstance(explicit, bool):
+        return explicit
+    return resolve_content_type(item) == "long_form" or str(item.get("platform") or "").strip().lower() == "wechat"
+
+
 def lint_queue_item(item: dict[str, Any]) -> list[str]:
     """Return non-fatal compliance warnings for an item (strict for Xiaohongshu)."""
     warnings: list[str] = []
     platform = str(item.get("platform") or "")
+    content_type = resolve_content_type(item)
     title = str(item.get("title") or "").strip()
     body = str(item.get("body") or "").strip()
 
@@ -87,10 +114,24 @@ def lint_queue_item(item: dict[str, Any]) -> list[str]:
         if not images:
             warnings.append("尚未挂载小红书配图（建议提前渲染 4 张 900×1200 卡片以便预览）")
     elif platform == "x":
-        if len(body) > 280 and not any("\u4e00" <= ch <= "\u9fff" for ch in body):
-            warnings.append("英文推文超过 280 字符限制")
-        elif len(body) > 140 and sum(2 if "\u4e00" <= ch <= "\u9fff" else 1 for ch in body) > 280:
-            warnings.append("中文推文加权长度超过 280 字符上限，建议精简")
+        if content_type == "long_form":
+            if not title:
+                warnings.append("X 串推长文建议填写标题，方便在看板审批与公众号配对")
+            segments = _split_x_thread(body)
+            if len(segments) == 1 and _x_weighted_len(segments[0]) > 280:
+                warnings.append("X 串推长文未用独立一行 --- 分段，单段超过 280 加权字符上限")
+            else:
+                if len(segments) < 3:
+                    warnings.append(f"X 串推长文建议至少 3 段（当前 {len(segments)} 段）")
+                for idx, seg in enumerate(segments, start=1):
+                    wlen = _x_weighted_len(seg)
+                    if wlen > 280:
+                        warnings.append(f"X 串推第 {idx} 段加权长度 {wlen} 超过 280 字符上限，建议精简")
+        else:
+            if len(body) > 280 and not any("\u4e00" <= ch <= "\u9fff" for ch in body):
+                warnings.append("英文推文超过 280 字符限制")
+            elif len(body) > 140 and _x_weighted_len(body) > 280:
+                warnings.append("中文推文加权长度超过 280 字符上限，建议精简")
     elif platform == "wechat":
         if not title:
             warnings.append("公众号文章必须填写标题")
@@ -174,24 +215,36 @@ def _sanitize_topics(topics: Any) -> list[str]:
 
 def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
     out = dict(item)
+    content_type = resolve_content_type(out)
+    req_human = requires_human_approval(out)
     sched_dt = parse_cst_time(out.get("scheduled_at"))
     status = str(out.get("status") or "pending_review")
     remaining_sec: int | None = None
     is_due = False
+    awaiting_human_approval = False
     within_3d = False
     if sched_dt is not None:
         delta = int((sched_dt - now).total_seconds())
         remaining_sec = max(0, delta)
-        is_due = delta <= 0 and status in DUE_ELIGIBLE_STATUSES
+        if req_human:
+            is_due = delta <= 0 and status == "approved"
+            awaiting_human_approval = delta <= 0 and status == "pending_review"
+        else:
+            is_due = delta <= 0 and status in DUE_ELIGIBLE_STATUSES
         within_3d = sched_dt <= (now + timedelta(days=3))
 
     images = _sanitize_images(out.get("images"))
+    out["content_type"] = content_type
+    out["require_human_approval"] = req_human
     out["images"] = images
     out["image_urls"] = [f"/api/queue-assets/{rel}" for rel in images]
     out["topics"] = _sanitize_topics(out.get("topics"))
     out["remaining_seconds"] = remaining_sec
     out["is_due"] = is_due
+    out["awaiting_human_approval"] = awaiting_human_approval
     out["within_3d"] = within_3d
+    if out.get("platform") == "x" and content_type == "long_form":
+        out["thread_segment_count"] = len(_split_x_thread(str(out.get("body") or "")))
     out["compliance_warnings"] = lint_queue_item(out)
     out["can_edit"] = status in EDITABLE_STATUSES
     return out
@@ -261,9 +314,20 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
         stamp = parse_cst_time(scheduled_at).strftime("%Y%m%d-%H%M")
         item_id = f"post-{stamp}-{platform}-{uuid.uuid4().hex[:6]}"
 
+    content_type = resolve_content_type({"platform": platform, "content_type": payload.get("content_type")})
+    req_human = requires_human_approval(
+        {
+            "platform": platform,
+            "content_type": content_type,
+            "require_human_approval": payload.get("require_human_approval"),
+        }
+    )
+
     item: dict[str, Any] = {
         "id": item_id,
         "platform": platform,
+        "content_type": content_type,
+        "require_human_approval": req_human,
         "title": title,
         "body": body,
         "topics": _sanitize_topics(payload.get("topics")),
@@ -341,6 +405,13 @@ def update_queue_item(
             target["scheduled_at"] = normalize_scheduled_at(str(payload["scheduled_at"] or ""))
         if "strategy_note" in payload:
             target["strategy_note"] = str(payload["strategy_note"] or "").strip()
+        if "content_type" in payload:
+            ct = str(payload["content_type"] or "").strip().lower()
+            if ct not in VALID_CONTENT_TYPES:
+                raise ValueError(f"不支持的内容类型: {ct}")
+            target["content_type"] = ct
+        if "require_human_approval" in payload and isinstance(payload["require_human_approval"], bool):
+            target["require_human_approval"] = payload["require_human_approval"]
 
         if target["platform"] in ("xiaohongshu", "wechat") and not target.get("title"):
             raise ValueError("小红书和公众号稿件必须填写标题")

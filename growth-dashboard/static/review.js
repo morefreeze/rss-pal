@@ -43,6 +43,12 @@
   function statusMeta(item) {
     const st = item.status || "pending_review";
     if (st === "pending_review") {
+      if (item.awaiting_human_approval) {
+        return { label: "已到点 · 必须人工批准", cls: "state-warn" };
+      }
+      if (item.require_human_approval) {
+        return { label: "长文 · 待人工批准", cls: "state-warn" };
+      }
       return item.is_due
         ? { label: "已到点 · 待 Reviewer 盲审", cls: "state-warn" }
         : { label: "待你 Review", cls: "state-warn" };
@@ -79,7 +85,11 @@
     }
 
     const it = currentItem;
-    const pf = PLATFORM_LABELS[it.platform] || it.platform;
+    const basePf = PLATFORM_LABELS[it.platform] || it.platform;
+    const pf =
+      it.content_type === "long_form"
+        ? `${basePf} · 长文${it.thread_segment_count ? ` (${it.thread_segment_count}段)` : ""}`
+        : basePf;
     const st = statusMeta(it);
     const elapsed = Math.max(0, Math.floor((Date.now() - loadedAtMs) / 1000));
     const remSec =
@@ -107,9 +117,13 @@
         )}）：</strong>${hr.decision === "approved" ? "已批准发布" : "已驳回/暂缓"}${
           hr.note ? ` — ${esc(hr.note)}` : ""
         }</div>`
-      : `<div class="q-meta-box"><strong>人工 Review：</strong>尚未审核（若到达 ${esc(
-          it.scheduled_at
-        )} CST 仍未审核，15 分钟计划发布执行器将自动发起独立只读 Reviewer 盲审，仅获 APPROVE 才发布）</div>`;
+      : it.require_human_approval
+        ? `<div class="q-meta-box is-warn"><strong>人工 Review（必填）：</strong>长文稿件必须由你在看板点击「批准」才会发布；到达 ${esc(
+            it.scheduled_at
+          )} CST 若仍未批准，发布执行器将暂停等待，不走 AI 自动盲审放行。</div>`
+        : `<div class="q-meta-box"><strong>人工 Review：</strong>尚未审核（若到达 ${esc(
+            it.scheduled_at
+          )} CST 仍未审核，15 分钟计划发布执行器将自动发起独立只读 Reviewer 盲审，仅获 APPROVE 才发布）</div>`;
 
     const ar = it.ai_review || {};
     const arHtml = ar.reviewed_at
