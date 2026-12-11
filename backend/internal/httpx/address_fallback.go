@@ -181,18 +181,13 @@ func bufferedGETWinner(response *http.Response) bool {
 }
 
 func (t *bufferedGETTransport) addresses(req *http.Request) ([]net.IPAddr, error) {
-	parsed, err := validateURL(req.Context(), req.URL.String(), t.base.resolver)
+	activeResolver, _, err := t.base.resolverForRequest(req)
 	if err != nil {
 		return nil, err
 	}
-	var addresses []net.IPAddr
-	if ip := net.ParseIP(parsed.Hostname()); ip != nil {
-		addresses = []net.IPAddr{{IP: ip}}
-	} else {
-		addresses, err = t.base.resolver.LookupIPAddr(req.Context(), parsed.Hostname())
-		if err != nil {
-			return nil, fmt.Errorf("dns: %w", err)
-		}
+	_, addresses, err := validateAndResolveURL(req.Context(), req.URL.String(), activeResolver)
+	if err != nil {
+		return nil, err
 	}
 	seen := make(map[string]bool)
 	candidates := make([]net.IPAddr, 0, maxGETAddressCandidates)

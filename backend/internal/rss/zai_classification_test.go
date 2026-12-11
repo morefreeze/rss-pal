@@ -275,3 +275,60 @@ func TestZAIReaderRetryAfterOverflowClamps(t *testing.T) {
 		}
 	}
 }
+
+func TestZAIReaderPrefixedMCPJSONQuotaErrorCools(t *testing.T) {
+	for _, payload := range []string{
+		`MCP error -429: {"error":{"code":"1310","message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-29 01:41:58"}}`,
+		`MCP error -429: {"error":{"message":"Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-29 01:41:58"}}`,
+	} {
+		t.Run(payload, func(t *testing.T) {
+			failure := classifyZAIReaderToolFailure("tool call", payload)
+			if failure.class != "quota_or_auth" {
+				t.Fatalf("class=%q want=quota_or_auth", failure.class)
+			}
+
+			var toolCalls int
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var call struct {
+					Method string `json:"method"`
+				}
+				_ = json.NewDecoder(req.Body).Decode(&call)
+				switch call.Method {
+				case "initialize":
+					resp := contentBudgetResponse(200, `{"result":{}}`)
+					resp.Header.Set("Mcp-Session-Id", "session")
+					return resp, nil
+				case "notifications/initialized":
+					return contentBudgetResponse(202, ""), nil
+				default:
+					toolCalls++
+					raw, _ := json.Marshal(toolResult(true, payload))
+					return contentBudgetResponse(200, string(raw)), nil
+				}
+			})}
+			reader := newZAIReader("key", "https://reader.invalid", client)
+			if _, err := reader.fetch(context.Background(), "https://example.com", false); err == nil {
+				t.Fatal("expected first call to fail")
+			}
+			if reader.isAvailable() {
+				t.Fatal("prefixed MCP quota error did not open cooldown")
+			}
+			if _, err := reader.fetch(context.Background(), "https://example.com", false); err == nil {
+				t.Fatal("expected second call to short-circuit")
+			}
+			if toolCalls != 1 {
+				t.Fatalf("toolCalls=%d want 1", toolCalls)
+			}
+		})
+	}
+
+	// Prefixed JSON whose only quota/code tokens live in non-error metadata must stay ignored.
+	for _, benign := range []string{
+		`MCP error -1: {"url":"https://example.com/quota exceeded","data":{"code":1308},"message":"404 Not Found"}`,
+		`MCP error -1: {"url":"https://example.com/weekly/monthly limit exhausted","detail":"target 404"}`,
+	} {
+		if got := classifyZAIReaderToolFailure("tool call", benign); got.class != "" {
+			t.Errorf("benign prefixed JSON opened circuit (%s): %s", got.class, benign)
+		}
+	}
+}

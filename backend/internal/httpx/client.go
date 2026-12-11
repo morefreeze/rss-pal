@@ -79,50 +79,55 @@ func ValidateURL(raw string) (*url.URL, error) {
 }
 
 func validateURL(ctx context.Context, raw string, resolver resolver) (*url.URL, error) {
+	u, _, err := validateAndResolveURL(ctx, raw, resolver)
+	return u, err
+}
+
+func validateAndResolveURL(ctx context.Context, raw string, resolver resolver) (*url.URL, []net.IPAddr, error) {
 	if raw == "" {
-		return nil, errors.New("empty url")
+		return nil, nil, errors.New("empty url")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("parse: %w", err)
+		return nil, nil, fmt.Errorf("parse: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("unsupported scheme %q", u.Scheme)
+		return nil, nil, fmt.Errorf("unsupported scheme %q", u.Scheme)
 	}
 	if u.Host == "" {
-		return nil, errors.New("missing host")
+		return nil, nil, errors.New("missing host")
 	}
 	if u.User != nil {
-		return nil, errors.New("credentials are not allowed")
+		return nil, nil, errors.New("credentials are not allowed")
 	}
 	host := u.Hostname()
 	if host == "" {
-		return nil, errors.New("missing host")
+		return nil, nil, errors.New("missing host")
 	}
 	if port := u.Port(); port != "" {
 		if err := validatePort(port); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if isBlockedIP(ip) || isSyntheticDNSIP(ip) {
-			return nil, errors.New("blocked address")
+			return nil, nil, errors.New("blocked address")
 		}
-		return u, nil
+		return u, []net.IPAddr{{IP: ip}}, nil
 	}
 	ips, err := resolver.LookupIPAddr(ctx, host)
 	if err != nil {
-		return nil, fmt.Errorf("dns: %w", err)
+		return nil, nil, fmt.Errorf("dns: %w", err)
 	}
 	if len(ips) == 0 {
-		return nil, errors.New("dns: no addresses")
+		return nil, nil, errors.New("dns: no addresses")
 	}
 	for _, ip := range ips {
-		if isBlockedIP(ip.IP) {
-			return nil, errors.New("blocked address")
+		if isBlockedIP(ip.IP) || isSyntheticDNSIP(ip.IP) {
+			return nil, nil, errors.New("blocked address")
 		}
 	}
-	return u, nil
+	return u, ips, nil
 }
 
 func validatePort(port string) error {
@@ -262,12 +267,17 @@ func newClientWithProxyAndTLS(timeout time.Duration, resolver resolver, dialer d
 		ResponseHeaderTimeout: boundedTimeout(timeout, 15*time.Second),
 		ExpectContinueTimeout: time.Second,
 	}
-	c := &http.Client{Timeout: timeout, Transport: &safeRoundTripper{direct: transport, resolver: resolver, dialer: dialer, proxy: proxy, tlsConfig: tlsConfig}}
+	rt := &safeRoundTripper{direct: transport, resolver: resolver, dialer: dialer, proxy: proxy, tlsConfig: tlsConfig}
+	c := &http.Client{Timeout: timeout, Transport: rt}
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
-		if _, err := validateURL(req.Context(), req.URL.String(), resolver); err != nil {
+		activeResolver, _, err := rt.resolverForRequest(req)
+		if err != nil {
+			return fmt.Errorf("redirect rejected: %w", err)
+		}
+		if _, err := validateURL(req.Context(), req.URL.String(), activeResolver); err != nil {
 			return fmt.Errorf("redirect rejected: %w", err)
 		}
 		return nil
@@ -287,21 +297,34 @@ type safeRoundTripper struct {
 	tlsConfig *tls.Config
 }
 
-func (t *safeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, err := validateURL(req.Context(), req.URL.String(), t.resolver); err != nil {
-		return nil, err
-	}
-
+func (t *safeRoundTripper) resolverForRequest(req *http.Request) (resolver, *url.URL, error) {
 	var proxyURL *url.URL
 	var err error
 	if t.proxy != nil {
 		proxyURL, err = t.proxy(req)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if proxyURL != nil {
-		pinned, serverName, err := pinRequest(req, t.resolver)
+		if pr, ok := t.resolver.(proxiedResolver); ok {
+			return resolverFunc(pr.LookupProxiedIPAddr), proxyURL, nil
+		}
+	}
+	return t.resolver, proxyURL, nil
+}
+
+func (t *safeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	activeResolver, proxyURL, err := t.resolverForRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	_, ips, err := validateAndResolveURL(req.Context(), req.URL.String(), activeResolver)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL != nil {
+		pinned, serverName, err := pinRequestWithIP(req, ips[0].IP)
 		if err != nil {
 			return nil, err
 		}
@@ -512,14 +535,6 @@ func tlsConfigForServerName(base *tls.Config, serverName string) *tls.Config {
 
 func pinRequest(req *http.Request, resolver resolver) (*http.Request, string, error) {
 	host := req.URL.Hostname()
-	port := req.URL.Port()
-	if port == "" {
-		if req.URL.Scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
 	var ip net.IP
 	if literal := net.ParseIP(host); literal != nil {
 		if isBlockedIP(literal) || isSyntheticDNSIP(literal) {
@@ -535,11 +550,27 @@ func pinRequest(req *http.Request, resolver resolver) (*http.Request, string, er
 			return nil, "", errors.New("dns: no addresses")
 		}
 		for _, candidate := range ips {
-			if isBlockedIP(candidate.IP) {
+			if isBlockedIP(candidate.IP) || isSyntheticDNSIP(candidate.IP) {
 				return nil, "", errors.New("blocked address")
 			}
 		}
 		ip = ips[0].IP
+	}
+	return pinRequestWithIP(req, ip)
+}
+
+func pinRequestWithIP(req *http.Request, ip net.IP) (*http.Request, string, error) {
+	if ip == nil || isBlockedIP(ip) || isSyntheticDNSIP(ip) {
+		return nil, "", errors.New("blocked address")
+	}
+	host := req.URL.Hostname()
+	port := req.URL.Port()
+	if port == "" {
+		if req.URL.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
 	}
 	pinned := req.Clone(req.Context())
 	pinned.URL.Host = net.JoinHostPort(ip.String(), port)
@@ -579,7 +610,7 @@ func safeDialContext(resolver resolver, dialer dialer) func(context.Context, str
 			return nil, errors.New("dns: no addresses")
 		}
 		for _, ip := range ips {
-			if isBlockedIP(ip.IP) {
+			if isBlockedIP(ip.IP) || isSyntheticDNSIP(ip.IP) {
 				return nil, errors.New("blocked address")
 			}
 		}

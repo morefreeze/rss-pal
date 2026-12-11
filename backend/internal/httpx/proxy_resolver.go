@@ -42,6 +42,18 @@ const defaultDoHEndpoint = "https://cloudflare-dns.com/dns-query"
 
 const maxDoHCacheEntries = 256
 
+var errUnsafeDoHAddress = errors.New("DoH lookup returned unsafe address")
+
+type proxiedResolver interface {
+	LookupProxiedIPAddr(context.Context, string) ([]net.IPAddr, error)
+}
+
+type resolverFunc func(context.Context, string) ([]net.IPAddr, error)
+
+func (f resolverFunc) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return f(ctx, host)
+}
+
 func isSyntheticDNSIP(ip net.IP) bool {
 	return ip != nil && syntheticDNSCIDR.Contains(ip)
 }
@@ -111,7 +123,7 @@ func (r *dohResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAd
 		}
 		ip := net.ParseIP(answer.Data)
 		if ip == nil || isBlockedIP(ip) || isSyntheticDNSIP(ip) {
-			return nil, errors.New("DoH lookup returned unsafe address")
+			return nil, errUnsafeDoHAddress
 		}
 		addresses = append(addresses, net.IPAddr{IP: ip})
 	}
@@ -151,6 +163,34 @@ func (r proxyFallbackResolver) LookupIPAddr(ctx context.Context, host string) ([
 	for _, address := range addresses {
 		if isSyntheticDNSIP(address.IP) {
 			return r.trusted.LookupIPAddr(ctx, host)
+		}
+	}
+	return addresses, nil
+}
+
+// LookupProxiedIPAddr resolves through the proxy-backed DoH resolver first so
+// explicit outbound proxies do not receive DNS-poisoned local answers. Confirmed
+// unsafe DoH records never fall back to system DNS.
+func (r proxyFallbackResolver) LookupProxiedIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	if r.trusted != nil {
+		addresses, err := r.trusted.LookupIPAddr(ctx, host)
+		if err == nil {
+			return addresses, nil
+		}
+		if errors.Is(err, errUnsafeDoHAddress) || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	if r.system == nil {
+		return nil, errors.New("resolver is not configured")
+	}
+	addresses, err := r.system.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, address := range addresses {
+		if isSyntheticDNSIP(address.IP) {
+			return nil, errors.New("blocked address")
 		}
 	}
 	return addresses, nil
