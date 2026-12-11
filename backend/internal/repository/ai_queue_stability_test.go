@@ -387,3 +387,76 @@ func TestContentFilteredArticlesAreSkippedWithoutTerminalExhaustion(t *testing.T
 		t.Fatalf("claim after explicit un-skip failed: %v", err)
 	}
 }
+
+func TestAutoAIBackfillSkipsArticlesOlderThanSevenDays(t *testing.T) {
+	repo, db, feed, recentID := seedLinkSetParent(t)
+	if _, err := db.Exec(`UPDATE articles SET content=repeat('body ',30), published_at=(now() AT TIME ZONE 'UTC')-interval '1 day' WHERE id=$1`, recentID); err != nil {
+		t.Fatal(err)
+	}
+	var oldID int
+	if err := db.QueryRow(`INSERT INTO articles(feed_id,title,url,content,published_at,fetched_at)
+ VALUES($1,'old','https://old.example/1',repeat('body ',30),(now() AT TIME ZONE 'UTC')-interval '15 days',now()) RETURNING id`, feed).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	sumRows, err := repo.GetArticlesWithoutSummary(10)
+	if err != nil || len(sumRows) != 1 || sumRows[0].ID != recentID {
+		t.Fatalf("summary backfill picked old article: %+v err=%v", sumRows, err)
+	}
+	clsRows, err := repo.FindArticlesNeedingClassification(10)
+	if err != nil || len(clsRows) != 1 || clsRows[0].ID != recentID {
+		t.Fatalf("classification backfill picked old article: %+v err=%v", clsRows, err)
+	}
+}
+
+func TestGetTopArticlesInRangeFiltersStubsIgnoresBriefClicksAndRanksByInterest(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	repo := NewArticleRepository(db)
+	var uid, feedA, feedB int
+	if err := db.QueryRow(`INSERT INTO users(username,password_hash) VALUES('briefing-rank','x') RETURNING id`).Scan(&uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`INSERT INTO feeds(url,title,owner_id) VALUES('https://a.example/rss','Feed A',$1) RETURNING id`, uid).Scan(&feedA); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`INSERT INTO feeds(url,title,owner_id) VALUES('https://b.example/rss','Feed B',$1) RETURNING id`, uid).Scan(&feedB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO interest_categories(user_id,category,weight) VALUES($1,'ai_eng',10.0)`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO interest_topics(user_id,topic,weight) VALUES($1,'AI工程',20.0)`, uid); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	longBody := "This is a substantive technical article body. " + fmt.Sprintf("%0250d", 1)
+	var stubID, briefClickID, interestID int
+	// Stub (41 chars) clicked for 9s -> must be excluded entirely.
+	if err := db.QueryRow(`INSERT INTO articles(feed_id,title,url,content,category,topic,published_at) VALUES($1,'Last Boring Slide','https://a.example/stub','Content is user-generated and unverified.','blog','文化',$2) RETURNING id`, feedA, now.Add(-10*time.Minute)).Scan(&stubID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_preferences(user_id,article_id,signal_type,signal_value) VALUES($1,$2,'read_duration',8.9)`, uid, stubID); err != nil {
+		t.Fatal(err)
+	}
+	// Low-interest article clicked briefly (12s < 30s) -> brief click must not boost it above high-interest article.
+	if err := db.QueryRow(`INSERT INTO articles(feed_id,title,url,content,category,topic,published_at) VALUES($1,'Brief Click','https://a.example/brief',$2,'news','时事',$3) RETURNING id`, feedA, longBody, now.Add(-5*time.Minute)).Scan(&briefClickID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_preferences(user_id,article_id,signal_type,signal_value) VALUES($1,$2,'read_duration',12.0)`, uid, briefClickID); err != nil {
+		t.Fatal(err)
+	}
+	// High-interest unread article -> must rank #1!
+	if err := db.QueryRow(`INSERT INTO articles(feed_id,title,url,content,category,topic,published_at) VALUES($1,'Deep AI Engineering','https://b.example/ai',$2,'ai_eng','AI工程',$3) RETURNING id`, feedB, longBody, now.Add(-2*time.Hour)).Scan(&interestID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetTopArticlesInRange(uid, now.Add(-24*time.Hour), now.Add(time.Hour), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d articles (stub should be excluded): %+v", len(got), got)
+	}
+	if got[0].ID != interestID {
+		t.Fatalf("top article=%d (%q), want high-interest %d", got[0].ID, got[0].Title, interestID)
+	}
+}

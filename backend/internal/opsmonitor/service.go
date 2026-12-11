@@ -258,9 +258,13 @@ func (s *Service) cost(ctx context.Context, r *Response) error {
 			allPriced = false
 		}
 		r.Cost.ByTask = append(r.Cost.ByTask, v)
-		if v.UsageRatio >= s.cfg.QuotaWarningRatio && v.UsageRatio < 1 {
+		if v.UsageRatio >= s.cfg.QuotaWarningRatio {
 			severity := "warning"
-			r.Alerts = append(r.Alerts, Alert{"quota_" + k, severity, k + " 今日 UTC 全局额度达到阈值", v.UsageRatio, s.cfg.QuotaWarningRatio})
+			msg := k + " 今日 UTC 全局额度达到阈值"
+			if v.UsageRatio >= 1 {
+				msg = k + " 今日 UTC 全局额度已耗尽"
+			}
+			r.Alerts = append(r.Alerts, Alert{"quota_" + k, severity, msg, v.UsageRatio, s.cfg.QuotaWarningRatio})
 		}
 	}
 	if hasPrice {

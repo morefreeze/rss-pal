@@ -126,7 +126,7 @@ func generateOneDaily(ctx context.Context, deps briefingDeps, userID int, day, s
 	for i, a := range arts {
 		cands[i] = ai.DailyCandidate{Idx: i, Title: a.Title, SummaryBrief: a.SummaryBrief}
 	}
-	cctx, cancel := context.WithTimeout(taskbudget.WithOwner(ctx, userID), 3*time.Minute)
+	cctx, cancel := context.WithTimeout(taskbudget.WithBucket(taskbudget.WithOwner(ctx, userID), "ai_briefing"), 3*time.Minute)
 	defer cancel()
 	select {
 	case <-cctx.Done():
@@ -215,7 +215,7 @@ func generateOneWeekly(ctx context.Context, deps briefingDeps, userID int, weekS
 	for i, a := range arts {
 		items[i] = ai.WeeklyDigestItem{Title: a.Title, SummaryBrief: a.SummaryBrief}
 	}
-	cctx, cancel := context.WithTimeout(taskbudget.WithOwner(ctx, userID), 3*time.Minute)
+	cctx, cancel := context.WithTimeout(taskbudget.WithBucket(taskbudget.WithOwner(ctx, userID), "ai_briefing"), 3*time.Minute)
 	defer cancel()
 	intro, err := deps.summarizer.GenerateWeeklyIntro(cctx, items)
 	if err != nil || intro == "" {

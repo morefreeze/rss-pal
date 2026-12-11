@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,13 +116,17 @@ func TestBuildDailyPrompt_IncludesCandidatesAndN(t *testing.T) {
 
 func TestGenerateDailyDigest_HappyPath(t *testing.T) {
 	body := `{"picks":[0,1,2,3,4],"intro":"` + strings.Repeat("主题", 50) + `"}`
+	var got chatRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, body)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}]}`, body)
 	}))
 	defer srv.Close()
 
-	s := NewSummarizerWithModel("k", srv.URL, "m")
+	s := NewSummarizerWithModel("k", srv.URL, "glm-5.3")
 	cands := make([]DailyCandidate, 20)
 	for i := range cands {
 		cands[i] = DailyCandidate{Idx: i, Title: fmt.Sprintf("T%d", i), SummaryBrief: "s"}
@@ -135,6 +140,15 @@ func TestGenerateDailyDigest_HappyPath(t *testing.T) {
 	}
 	if intro == "" {
 		t.Errorf("intro empty")
+	}
+	if got.MaxTokens != 1500 {
+		t.Errorf("max_tokens = %d, want 1500", got.MaxTokens)
+	}
+	if got.ResponseFormat == nil || got.ResponseFormat.Type != "json_object" {
+		t.Errorf("expected response_format=json_object, got %+v", got.ResponseFormat)
+	}
+	if len(got.Messages) == 0 || got.Messages[0].Content != dailyDigestSystemGuardrail {
+		t.Errorf("expected dailyDigestSystemGuardrail, got %+v", got.Messages)
 	}
 }
 

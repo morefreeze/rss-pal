@@ -146,12 +146,16 @@ func truncateContent(content string) string {
 }
 
 func (s *Summarizer) call(ctx context.Context, prompt string, maxTokens int) (string, error) {
+	return s.callWithSystem(ctx, systemGuardrail, prompt, maxTokens)
+}
+
+func (s *Summarizer) callWithSystem(ctx context.Context, systemPrompt, prompt string, maxTokens int) (string, error) {
 	req := chatRequest{
 		ReasoningEffort: s.summaryReasoningEffort(s.model),
 		Model:           s.model,
 		MaxTokens:       maxTokens,
 		Messages: []chatMessage{
-			{Role: "system", Content: systemGuardrail},
+			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: prompt},
 		},
 	}

@@ -117,7 +117,8 @@ func main() {
 	}
 	articleAI := airouting.NewStore(db, cfg.Share.Secret, cfg.Claude.APIKey, cfg.Claude.BaseURL, cfg.Claude.Model)
 	ai.ConfigureAdmission(func(ctx context.Context) (func(), error) {
-		return workerBudgets.Acquire(ctx, taskbudget.Owner(ctx), "ai_auto", 1, workerPolicies["ai_auto"])
+		bucket := taskbudget.Bucket(ctx, "ai_auto")
+		return workerBudgets.Acquire(ctx, taskbudget.Owner(ctx), bucket, 1, workerPolicies[bucket])
 	})
 
 	// Explicit maintenance invocation: one bounded refresh batch, followed by
