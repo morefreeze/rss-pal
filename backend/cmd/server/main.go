@@ -30,6 +30,7 @@ import (
 	"github.com/bytedance/rss-pal/internal/transcript"
 	"github.com/bytedance/rss-pal/internal/version"
 	"github.com/bytedance/rss-pal/internal/youtuberelay"
+	"github.com/bytedance/rss-pal/internal/zaiquota"
 	"github.com/gin-gonic/gin"
 )
 
@@ -359,6 +360,15 @@ func main() {
 	apiGroup.POST("/admin/integrations/englife/check", englifeHandler.Check)
 	apiGroup.DELETE("/admin/integrations/englife", englifeHandler.Disconnect)
 	adminAI := api.NewAdminAIHandler(adminDB, articleAI)
+	zaiQuotaService := zaiquota.NewService(articleAI, zaiquota.EnvConfig{
+		ClaudeAPIKey:    cfg.Claude.APIKey,
+		ClaudeBaseURL:   cfg.Claude.BaseURL,
+		FailoverAPIKey:  cfg.AI.Failover.APIKey,
+		FailoverBaseURL: cfg.AI.Failover.BaseURL,
+		ReaderAPIKey:    cfg.AI.Reader.APIKey,
+		ReaderMCPURL:    cfg.AI.Reader.MCPURL,
+	})
+	adminZAIQuota := api.NewAdminZAIQuotaHandler(zaiQuotaService)
 	redditAdmin := apiGroup.Group("/admin/explore/subreddits", adminAI.RequireAdmin)
 	redditAdmin.GET("", redditBrowserHandler.ListManagedSubreddits)
 	redditAdmin.DELETE("/:name", redditBrowserHandler.RemoveManagedSubreddit)
@@ -366,6 +376,7 @@ func main() {
 	adminAIGroup.GET("", adminAI.Get)
 	adminAIGroup.PUT("", adminAI.Save)
 	adminAIGroup.POST("/models", adminAI.Models)
+	adminAIGroup.GET("/zai-quota", adminZAIQuota.Get)
 	catalogService := feedcatalog.NewFeedCatalogService(repository.NewFeedCatalogRepository(adminDB), feedcatalog.CatalogRSSVerifier(cfg.RSSHub.BaseURL))
 	catalogHandler := api.NewFeedCatalogHandler(adminDB, catalogService)
 	apiGroup.GET("/source-directory", api.NewSourceDirectoryHandler(sourcedirectory.New()).Get)

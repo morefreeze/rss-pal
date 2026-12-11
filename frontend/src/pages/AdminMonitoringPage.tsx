@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { getAdminMonitoring, resetAdminMonitoringAIRetries, type MonitoringResponse } from '../api/monitoring'
 import FunnelPanel from '../components/FunnelPanel'
+import ZAIQuotaPanel from '../components/ZAIQuotaPanel'
 import './AdminMonitoringPage.css'
 
 const labels: Record<string, string> = {
@@ -262,6 +263,7 @@ export default function AdminMonitoringPage({ user }: { user?: { is_admin: boole
             <small className="text-muted">{q.note} · {when(q.snapshot_at)}</small></div>
         })}
       </section>
+      <ZAIQuotaPanel mode="compact" />
       <section className="card monitor-section"><h3>AI token 用量与成本</h3>
         {tokenRate && <p>平均 {number(tokenRate.rate)} token／小时{tokenRate.partial && '（按已采集用量估算）'}</p>}
         <p className="text-muted text-sm">按所选时间段统计。输入 token 包含缓存命中；费用 =（输入 − 缓存）× 输入单价 + 缓存 × 缓存单价 + 输出 × 输出单价，再除以一百万。历史未采集的用量无法补算。</p>

@@ -110,6 +110,12 @@ type ClaudeConfig struct {
 type AIConfig struct {
 	Vision   VisionConfig
 	Failover FailoverConfig
+	Reader   ReaderConfig
+}
+
+type ReaderConfig struct {
+	APIKey string
+	MCPURL string
 }
 
 // VisionConfig groups everything the vision-summary path needs.
@@ -220,6 +226,10 @@ func Load() *Config {
 		},
 		AI: AIConfig{
 			Failover: loadFailover(),
+			Reader: ReaderConfig{
+				APIKey: getEnv("ZAI_READER_API_KEY", ""),
+				MCPURL: getEnv("ZAI_READER_MCP_URL", ""),
+			},
 			Vision: VisionConfig{
 				Model:           getEnv("AI_VISION_MODEL", "glm-5v-turbo"),
 				MaxImages:       getEnvInt("AI_VISION_MAX_IMAGES", 6),

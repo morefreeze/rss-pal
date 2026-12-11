@@ -323,3 +323,50 @@ func (s *Store) Resolve(ctx context.Context, length int) (Target, error) {
 	}
 	return Target{Provider: p.ID, Model: sel.Model, APIKey: key, BaseURL: endpoint.BaseURL, Protocol: p.Protocol, Large: large}, nil
 }
+
+// ProviderCredential holds the configured endpoint, decrypted API key(s),
+// and platform_ai_config revision for a single provider.
+type ProviderCredential struct {
+	Provider     string
+	Endpoint     string
+	EndpointName string
+	BaseURL      string
+	APIKey       string
+	Inherited    bool
+	Revision     int64
+}
+
+// ProviderCredential returns the currently configured endpoint, decrypted API
+// key string, and config revision for provider.
+func (s *Store) ProviderCredential(ctx context.Context, provider string) (ProviderCredential, error) {
+	c, rev, err := s.load(ctx)
+	if err != nil {
+		return ProviderCredential{}, err
+	}
+	cred := c.Credentials[provider]
+	if cred.Endpoint == "" {
+		for _, p := range Providers {
+			if p.ID == provider && len(p.Endpoints) > 0 {
+				cred.Endpoint = p.Endpoints[0].ID
+				break
+			}
+		}
+	}
+	_, ep, err := Lookup(provider, cred.Endpoint)
+	if err != nil {
+		return ProviderCredential{}, err
+	}
+	key, err := s.keyFor(provider, cred)
+	if err != nil {
+		return ProviderCredential{}, err
+	}
+	return ProviderCredential{
+		Provider:     provider,
+		Endpoint:     ep.ID,
+		EndpointName: ep.Name,
+		BaseURL:      ep.BaseURL,
+		APIKey:       key,
+		Inherited:    cred.Inherited && cred.Ciphertext == "",
+		Revision:     rev,
+	}, nil
+}

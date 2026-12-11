@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminMonitoringPage from '../src/pages/AdminMonitoringPage'
 
 const api = vi.hoisted(() => ({ getAdminMonitoring: vi.fn(), resetAdminMonitoringAIRetries: vi.fn() }))
+const zaiApi = vi.hoisted(() => ({ getZAIQuota: vi.fn() }))
 vi.mock('../src/api/monitoring', () => api)
+vi.mock('../src/api/adminAI', () => zaiApi)
 
 describe('管理员运行监控', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    zaiApi.getZAIQuota.mockResolvedValue({ fetched_at: '2026-09-16T10:00:00Z', cached: true, cache_ttl_seconds: 120, keys: [] })
+  })
 
   it('普通用户不能请求管理员统计', () => {
     render(<AdminMonitoringPage user={{ is_admin: false }} />)
