@@ -28,6 +28,7 @@ import (
 	"github.com/bytedance/rss-pal/internal/sourcedirectory"
 	"github.com/bytedance/rss-pal/internal/taskbudget"
 	"github.com/bytedance/rss-pal/internal/transcript"
+	"github.com/bytedance/rss-pal/internal/useranalytics"
 	"github.com/bytedance/rss-pal/internal/version"
 	"github.com/bytedance/rss-pal/internal/youtuberelay"
 	"github.com/bytedance/rss-pal/internal/zaiquota"
@@ -354,6 +355,9 @@ func main() {
 	apiGroup.POST("/auth/identities/email/code", authGuard.Middleware("verified"), accountAuth.BindEmailCode)
 	apiGroup.POST("/auth/identities/email/verify", authGuard.Middleware("verified"), accountAuth.BindEmailVerify)
 	apiGroup.POST("/auth/identities/:provider/start", authGuard.Middleware("verified"), accountAuth.BindOAuthStart)
+	adminUsers := api.NewAdminUsersHandler(adminDB, useranalytics.NewService(adminDB))
+	apiGroup.GET("/admin/users/overview", adminUsers.Overview)
+	apiGroup.GET("/admin/users/list", adminUsers.List)
 	monitoringHandler := api.NewAdminMonitoringHandler(adminDB, monitorService)
 	apiGroup.GET("/admin/monitoring", monitoringHandler.Get)
 	apiGroup.POST("/admin/monitoring/ai-retries/reset", monitoringHandler.ResetAIRetries)
