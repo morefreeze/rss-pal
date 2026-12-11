@@ -29,6 +29,9 @@ test.beforeEach(async ({ page, app, context }, testInfo) => {
   await context.addInitScript(current => localStorage.setItem('user', JSON.stringify(current)), admin)
   await page.route('**/api/auth/me', route => route.fulfill({ json: admin }))
   await page.route('**/api/admin/monitoring?*', route => route.fulfill({ json: snapshot }))
+  await page.route('**/api/admin/ai/zai-quota*', route => route.fulfill({
+    json: { fetched_at: '2026-12-04T08:00:00Z', cached: false, cache_ttl_seconds: 60, keys: [] },
+  }))
   if (testInfo.project.name.startsWith('mobile')) await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/admin/monitoring')
 })
