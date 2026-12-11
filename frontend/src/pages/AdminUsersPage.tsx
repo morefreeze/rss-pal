@@ -5,7 +5,8 @@ import UiIcon from '../components/UiIcon'
 import './AdminUsersPage.css'
 
 const segments: [AdminUsersSegment, string][] = [['all', '全部'], ['active_7d', '近7天活跃'], ['inactive_30d', '30天未活跃'], ['subscribed', '已订阅'], ['no_feeds', '未订阅']]
-const initialFilters: AdminUsersListParams = { q: '', segment: 'all', exclude_admins: false, sort: 'created_desc', limit: 20, offset: 0 }
+const PAGE_SIZE = 20
+const initialFilters: AdminUsersListParams = { q: '', segment: 'all', exclude_admins: false, sort: 'created_desc', limit: PAGE_SIZE, offset: 0 }
 const number = (value: number) => value.toLocaleString('zh-CN')
 const percent = (value: number, total: number) => total > 0 ? `${(100 * value / total).toFixed(1)}%` : '—'
 const width = (value: number, total: number) => total > 0 ? `${Math.min(100, Math.max(0, 100 * value / total))}%` : '0%'
@@ -55,9 +56,12 @@ function DailyTrend({ points }: { points: AdminUsersDailyPoint[] }) {
       <div><dt>日均活跃</dt><dd>{points.length ? (activeTotal / points.length).toFixed(1) : '—'}</dd></div>
       <div><dt>峰值日 · {metric === 'new_users' ? '新增' : '活跃'}</dt><dd>{peak ? `${peak.day} · ${number(peak[metric])}` : '—'}</dd></div>
     </dl>
-    {points.length ? <div className="users-chart-scroll" tabIndex={0} aria-label="趋势图横向滚动区域">
+    {points.length ? <div className="users-chart-viewport">
+      <div className="users-chart-scroll" tabIndex={0} aria-label="趋势图横向滚动区域">
       <div className={`users-chart-canvas${points.length > 30 ? ' users-chart-dense' : ''}`}>
-        <div className="users-chart" role="group" aria-label="每日用户趋势" onPointerLeave={() => setActiveDay(undefined)}>
+        <div className="users-chart" role="group" aria-label="每日用户趋势" onPointerLeave={event => {
+          if (!event.currentTarget.contains(document.activeElement)) setActiveDay(undefined)
+        }}>
           {points.map((point, index) => <button key={point.day} type="button" className="users-bar"
             ref={element => { if (element) bars.current.set(point.day, element); else bars.current.delete(point.day) }}
             tabIndex={index === tabIndex ? 0 : -1}
@@ -74,16 +78,18 @@ function DailyTrend({ points }: { points: AdminUsersDailyPoint[] }) {
               }
             }}><span aria-hidden="true" style={{ height: `${100 * point[metric] / max}%` }} />
           </button>)}
-          {active && <div id={tooltipId} role="tooltip" className="users-tooltip" style={{ left: `clamp(min(110px, 50%), ${100 * (selected + .5) / points.length}%, calc(100% - min(110px, 50%)))` }}>
-            <strong>{active.day}</strong><dl>
-              <div><dt>每日新增</dt><dd>{number(active.new_users)}</dd></div>
-              <div><dt>累计用户</dt><dd>{number(active.cumulative_users)}</dd></div>
-              <div><dt>每日活跃</dt><dd>{number(active.active_users)}</dd></div>
-            </dl>
-          </div>}
         </div>
         <div className="users-chart-axis" aria-hidden="true"><span>{points[0].day}</span>{points.length > 2 && <span>{points[Math.floor(points.length / 2)].day}</span>}{points.length > 1 && <span>{points[points.length - 1].day}</span>}</div>
       </div>
+      </div>
+      {/* Keep the overlay outside the scrollport, centered within the visible viewport. */}
+      {active && <div id={tooltipId} role="tooltip" className="users-tooltip">
+        <strong>{active.day}</strong><dl>
+          <div><dt>每日新增</dt><dd>{number(active.new_users)}</dd></div>
+          <div><dt>累计用户</dt><dd>{number(active.cumulative_users)}</dd></div>
+          <div><dt>每日活跃</dt><dd>{number(active.active_users)}</dd></div>
+        </dl>
+      </div>}
     </div> : <p className="users-empty">暂无每日趋势数据</p>}
     <details><summary>查看每日趋势明细</summary><div className="users-table-scroll"><table>
       <caption className="users-sr-only">每日趋势明细</caption><thead><tr>{['日期', '每日新增', '累计用户', '每日活跃'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
@@ -167,7 +173,13 @@ export default function AdminUsersPage({ user }: { user?: { is_admin: boolean; i
     const generation = ++listGeneration.current
     setListLoading(true); setListError(''); setDirectory(null)
     listAdminUsers(filters, controller.signal).then(result => {
-      if (!controller.signal.aborted && generation === listGeneration.current) setDirectory(result)
+      if (controller.signal.aborted || generation !== listGeneration.current) return
+      if (result.offset > 0 && result.offset >= result.total) {
+        const offset = result.total === 0 ? 0 : Math.floor((result.total - 1) / PAGE_SIZE) * PAGE_SIZE
+        setFilters(current => ({ ...current, offset }))
+        return
+      }
+      setDirectory(result)
     }).catch(cause => {
       if (!controller.signal.aborted && generation === listGeneration.current) setListError(errorMessage(cause, '加载用户列表失败，请稍后重试'))
     }).finally(() => {
@@ -217,9 +229,9 @@ export default function AdminUsersPage({ user }: { user?: { is_admin: boolean; i
             <td>{number(item.active_feed_count)} / {number(item.feed_count)}</td><td>{number(item.read_count)}</td>
           </tr>)}</tbody>
         </table></div> : <div className="users-empty"><p>{filtered ? '当前筛选条件下无匹配用户' : '暂无用户'}</p>{filtered && <button className="secondary" onClick={resetFilters}>重置筛选</button>}</div>}
-        <div className="users-pagination"><span>第 {directory.items.length ? directory.offset + 1 : 0}–{directory.offset + directory.items.length} 条，共 {number(directory.total)} 位用户</span><div>
-          <button className="secondary" disabled={listLoading || filters.offset === 0} onClick={() => setFilters(current => ({ ...current, offset: Math.max(0, current.offset - 20) }))}>上一页</button>
-          <button className="secondary" disabled={listLoading || filters.offset + 20 >= directory.total || filters.offset >= 100000} onClick={() => setFilters(current => ({ ...current, offset: current.offset + 20 }))}>下一页</button>
+        <div className="users-pagination"><span>{directory.items.length ? `第 ${directory.offset + 1}–${directory.offset + directory.items.length} 条，共 ${number(directory.total)} 位用户` : `共 ${number(directory.total)} 位用户`}</span><div>
+          <button className="secondary" disabled={listLoading || filters.offset === 0} onClick={() => setFilters(current => ({ ...current, offset: Math.max(0, current.offset - PAGE_SIZE) }))}>上一页</button>
+          <button className="secondary" disabled={listLoading || filters.offset + PAGE_SIZE >= directory.total || filters.offset >= 100000} onClick={() => setFilters(current => ({ ...current, offset: current.offset + PAGE_SIZE }))}>下一页</button>
         </div></div>
       </>}
     </section>

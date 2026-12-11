@@ -27,6 +27,7 @@
 .users-window-stats { display: flex; flex-wrap: wrap; gap: 16px 32px; margin: 20px 0 0; padding: 12px 0; }
 .users-window-stats dt, .users-adoption dt { font-size: 13px; color: var(--fg-muted); }
 .users-window-stats dd, .users-adoption dd { margin: 4px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.users-chart-viewport { position: relative; }
 .users-chart-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
 .users-chart-canvas { padding-top: 16px; }
 .users-chart-dense { min-width: 720px; }
@@ -35,7 +36,7 @@
 .users-bar span { display: block; background: var(--accent); min-height: 2px; flex-shrink: 0; border-radius: 2px 2px 0 0; opacity: .8; }
 .users-chart .users-bar:hover, .users-chart .users-bar[aria-describedby] { background: var(--accent-soft); }
 .users-bar:hover span, .users-bar[aria-describedby] span { opacity: 1; }
-.users-tooltip { position: absolute; z-index: 2; top: 4px; transform: translateX(-50%); width: min(220px, 100%); padding: 10px 12px; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; font-size: 13px; pointer-events: none; font-variant-numeric: tabular-nums; }
+.users-tooltip { position: absolute; z-index: 2; top: 20px; left: 50%; transform: translateX(-50%); width: min(220px, 100%); padding: 10px 12px; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; font-size: 13px; pointer-events: none; font-variant-numeric: tabular-nums; }
 .users-tooltip dl { margin-top: 6px; }
 .users-tooltip dl div { display: flex; justify-content: space-between; gap: 12px; }
 .users-tooltip dd { margin: 0; font-weight: 600; }
