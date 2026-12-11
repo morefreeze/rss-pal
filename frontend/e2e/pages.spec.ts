@@ -63,7 +63,7 @@ test('anonymous homepage offers real samples and registration without horizontal
   await expect(page).toHaveTitle('中文 AI 摘要与个人 RSS 阅读台 - RSS Pal')
   await expect(page.getByRole('heading', { level: 1 })).toContainText('30 秒')
   await expectNoHorizontalOverflow(page)
-  await activate(page.getByRole('link', { name: /先看真实样例/ }))
+  await expect(page.getByRole('link', { name: /浏览 6 组精选源/ })).toHaveAttribute('href', '/packs')
   const preview = page.getByRole('article', { name: '样例预览' })
   for (const sample of landingSamples) {
     await activate(page.getByRole('group', { name: '选择样例文章' }).getByRole('button', { name: new RegExp(sample.title) }))
