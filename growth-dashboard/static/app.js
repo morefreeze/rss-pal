@@ -8,7 +8,49 @@
     platformFilter: "all",
     queueFilter: "upcoming",
     loadedAtMs: Date.now(),
+    queueSyncing: false,
+    queueSyncPending: false,
   };
+
+  function notifyQueueChanged(itemId) {
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const bc = new BroadcastChannel("rss-pal-queue-sync");
+        bc.postMessage({ type: "queue_updated", id: itemId || "", at: Date.now() });
+        bc.close();
+      }
+    } catch (_) {}
+    try {
+      window.localStorage.setItem("rss_pal_queue_sync", JSON.stringify({ id: itemId || "", at: Date.now() }));
+    } catch (_) {}
+  }
+
+  async function syncQueueOnly() {
+    if (!state.payload) return;
+    if (state.queueSyncing) {
+      state.queueSyncPending = true;
+      return;
+    }
+    state.queueSyncing = true;
+    try {
+      const resp = await fetch("/api/queue", { cache: "no-store" });
+      if (!resp.ok) return;
+      const queue = await resp.json();
+      if (state.payload && queue && Array.isArray(queue.items)) {
+        state.payload.publish_queue = queue;
+        state.loadedAtMs = Date.now();
+        renderPublishQueue(state.payload);
+      }
+    } catch (_) {
+      // Silent fallback on transient network hiccup
+    } finally {
+      state.queueSyncing = false;
+      if (state.queueSyncPending) {
+        state.queueSyncPending = false;
+        syncQueueOnly();
+      }
+    }
+  }
 
   function esc(val) {
     return String(val ?? "")
@@ -764,6 +806,7 @@
       state.loadedAtMs = Date.now();
       renderPublishQueue(state.payload);
     }
+    notifyQueueChanged(itemId);
   }
 
   async function submitQueueDelete(itemId) {
@@ -777,6 +820,7 @@
       state.loadedAtMs = Date.now();
       renderPublishQueue(state.payload);
     }
+    notifyQueueChanged(itemId);
   }
 
   function renderAll() {
@@ -886,6 +930,7 @@
         state.loadedAtMs = Date.now();
         renderPublishQueue(state.payload);
       }
+      notifyQueueChanged((data.item && data.item.id) || itemId);
       closeQueueModal();
     } catch (err) {
       errEl.textContent = err.message;
@@ -957,10 +1002,40 @@
     loadDashboard(true);
   });
 
+  // Real-time cross-tab & focus sync so review decisions from /review/:id reflect immediately
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const bc = new BroadcastChannel("rss-pal-queue-sync");
+      bc.addEventListener("message", () => {
+        syncQueueOnly();
+      });
+    }
+  } catch (_) {}
+
+  window.addEventListener("storage", (e) => {
+    if (e.key === "rss_pal_queue_sync") {
+      syncQueueOnly();
+    }
+  });
+
+  window.addEventListener("focus", () => {
+    syncQueueOnly();
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      syncQueueOnly();
+    }
+  });
+
   setInterval(() => {
     if (state.payload) {
       renderCooldowns(state.payload);
-      renderPublishQueue(state.payload);
+      if (document.visibilityState === "visible") {
+        syncQueueOnly();
+      } else {
+        renderPublishQueue(state.payload);
+      }
     }
   }, 15000);
 

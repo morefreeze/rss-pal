@@ -156,7 +156,13 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
             origin = (self.headers.get("Origin") or "").strip()
             # Note: links opened with target="_blank" from share.orca.dev's sandboxed iframe
             # inherit an opaque sandbox origin ("null") even when navigating to 127.0.0.1:9987.
-            if origin in ("null", "https://share.orca.dev", "http://127.0.0.1:9987", "http://localhost:9987"):
+            if origin in (
+                "null",
+                "https://share.orca.dev",
+                "https://content.orcausercontent.dev",
+                "http://127.0.0.1:9987",
+                "http://localhost:9987",
+            ):
                 return origin
             return None
 
@@ -167,8 +173,7 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
-                if self.headers.get("Access-Control-Request-Private-Network") == "true":
-                    self.send_header("Access-Control-Allow-Private-Network", "true")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
 
         def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

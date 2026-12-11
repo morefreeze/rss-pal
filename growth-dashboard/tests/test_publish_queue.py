@@ -227,8 +227,8 @@ class PublishQueueHTTPTest(unittest.TestCase):
             self.assertIn(item_id, review_html)
             self.assertNotIn("fonts.googleapis.com", review_html)
 
-        # CORS preflight for Orca Artifact origin and inherited sandbox ("null") tab origin
-        for origin in ("https://share.orca.dev", "null"):
+        # CORS preflight and GET responses for Orca Artifact origins and inherited sandbox ("null") tab origin
+        for origin in ("https://share.orca.dev", "https://content.orcausercontent.dev", "null"):
             opt_req = urllib.request.Request(
                 f"http://127.0.0.1:{self.port}/api/queue/{item_id}",
                 method="OPTIONS",
@@ -243,6 +243,16 @@ class PublishQueueHTTPTest(unittest.TestCase):
                 self.assertEqual(resp.status, 204)
                 self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
                 self.assertIn("PATCH", resp.headers.get("Access-Control-Allow-Methods") or "")
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
+
+            get_req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/api/queue",
+                method="GET",
+                headers={"Origin": origin},
+            )
+            with urllib.request.urlopen(get_req) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
                 self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
 
         # Asset serving works for valid png

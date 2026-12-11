@@ -12,6 +12,19 @@
   let loadedAtMs = Date.now();
   let editMode = false;
 
+  function notifyQueueChanged(itemId) {
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const bc = new BroadcastChannel("rss-pal-queue-sync");
+        bc.postMessage({ type: "queue_updated", id: itemId || "", at: Date.now() });
+        bc.close();
+      }
+    } catch (_) {}
+    try {
+      window.localStorage.setItem("rss_pal_queue_sync", JSON.stringify({ id: itemId || "", at: Date.now() }));
+    } catch (_) {}
+  }
+
   function esc(val) {
     return String(val ?? "")
       .replace(/&/g, "&amp;")
@@ -358,6 +371,7 @@
           const resp = await fetch(`/api/queue/${encodeURIComponent(currentItem.id)}`, { method: "DELETE" });
           const data = await resp.json();
           if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+          notifyQueueChanged(currentItem.id);
           showAlert("已删除该计划稿，正在返回驾驶舱...", true);
           setTimeout(() => {
             window.location.href = "/";
@@ -399,6 +413,7 @@
           currentItem = data.item;
           loadedAtMs = Date.now();
           editMode = false;
+          notifyQueueChanged(currentItem.id);
           showAlert("稿件修改已保存。", true);
           render();
         } catch (err) {
@@ -423,6 +438,7 @@
       if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       currentItem = data.item;
       loadedAtMs = Date.now();
+      notifyQueueChanged(currentItem.id);
       const label = decision === "approved" ? "已批准该稿件按时发布。" : decision === "rejected" ? "已驳回/暂缓该稿件，到点不会发布。" : "已恢复为待 Review 状态。";
       showAlert(label, true);
       render();
@@ -458,6 +474,12 @@
   }
 
   document.getElementById("review-reload-btn").addEventListener("click", loadItem);
+  window.addEventListener("focus", () => {
+    if (!editMode && currentItem) loadItem();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !editMode && currentItem) loadItem();
+  });
   document.getElementById("lightbox-close").addEventListener("click", () => {
     document.getElementById("lightbox-modal").classList.add("is-hidden");
   });
