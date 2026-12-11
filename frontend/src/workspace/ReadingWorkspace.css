@@ -118,7 +118,7 @@ body.reading-workspace-mounted[data-theme='pearl'] { --workspace-canvas: #f5f5f5
 .reading-workspace .workspace-scopes .saved-row-count { font-size: 11px; color: var(--fg-muted); }
 .reading-workspace .workspace-scopes .saved-row:is([aria-pressed='true'],[aria-current='page']) { color: var(--fg); background: var(--workspace-selection); }
 .workspace-account { margin-top: 0; padding: 8px 0 0; flex-shrink: 0; border-top: 1px solid var(--border); }
-.workspace-more { margin-bottom: 3px; }
+.workspace-more, .workspace-more-inline { margin-bottom: 3px; }
 .workspace-more summary { padding: 7px 10px; font-size: 12px; }
 .workspace-account .user-menu > button { padding: 8px 10px; }
 .reading-workspace .workspace-list { padding: 19px 12px var(--bottom-chrome, 24px); background: var(--bg); scrollbar-width: thin; }

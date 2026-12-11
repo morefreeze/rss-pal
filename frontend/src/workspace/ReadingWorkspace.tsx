@@ -23,7 +23,7 @@ function ListRoutes({ path }: { path: string }) {
 }
 
 export default function ReadingWorkspace({ children, navigation, account, footer, allowPreviews = true }: {
-  children: ReactNode; navigation: ReactNode; account: ReactNode; footer: ReactNode; allowPreviews?: boolean
+  children: ReactNode; navigation: ReactNode; account: ReactNode | ((ctx: { isRail: boolean }) => ReactNode); footer: ReactNode; allowPreviews?: boolean
 }) {
   const location = useLocation()
   const navigate = useNavigate()
@@ -164,7 +164,7 @@ export default function ReadingWorkspace({ children, navigation, account, footer
       {isRail && route && <button type="button" className="btn-ghost workspace-rail-scopes"
         aria-label="来源与标签" title="来源与标签" onClick={openScopes}><UiIcon name="filters" /></button>}
       <div className="workspace-scopes" ref={setSidebarTarget} hidden={isRail} />
-      <div className="workspace-account">{account}</div>
+      <div className="workspace-account">{typeof account === 'function' ? account({ isRail }) : account}</div>
     </aside>
     <div className="workspace-mobile-header" ref={el => { if (el) el.inert = drawerOpen }}>
       <button type="button" className="btn-ghost workspace-drawer-trigger" aria-label="导航与筛选"

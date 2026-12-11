@@ -10,6 +10,7 @@ import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import MiniPlayer from './MiniPlayer'
 import MobileTabBar from './MobileTabBar'
 import { useBreakpoint } from '../hooks/useBreakpoint'
+import { useTallViewport } from '../hooks/useTallViewport'
 import ReadingWorkspace from '../workspace/ReadingWorkspace'
 import { isPreviewPath, resolveWorkspaceRoute } from '../workspace/workspaceRoutes'
 import { readWorkspaceDestinations, rememberWorkspaceDestination, moduleDestination } from '../workspace/workspaceDestinations'
@@ -232,6 +233,7 @@ interface LayoutInnerProps {
 
 function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabel }: LayoutInnerProps) {
   const bp = useBreakpoint()
+  const isTallViewport = useTallViewport()
   const player = usePlayer()
   const location = useLocation()
   const [backendVersion, setBackendVersion] = useState('-')
@@ -274,7 +276,13 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
     return () => { document.body.style.removeProperty('--bottom-chrome'); document.body.style.removeProperty('--mobile-tabs-offset'); document.body.style.removeProperty('--shell-scroll-clearance') }
   }, [showTabs, player.articleId])
   const navigation = <nav className="workspace-nav" aria-label="主导航">{navItems.slice(0, 4).filter(item => allowPreviews || !isPreviewPath(item.to)).map(item => <Link key={item.to} to={moduleDestination(item.to, destinations)} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav>
-  const account = <><details className="workspace-more"><summary title="更多"><UiIcon name="more" /><span className="workspace-nav-label">更多</span></summary><nav className="workspace-nav" aria-label="更多导航">{navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav></details>{user && <UserMenu user={user} onLogout={onLogout} onOpenFeedback={() => setFeedbackOpen(true)} />}</>
+  const moreNavLinks = navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)
+  const account = ({ isRail }: { isRail: boolean }) => <>
+    {isTallViewport && !isRail
+      ? <nav className="workspace-nav workspace-more-inline" aria-label="更多导航">{moreNavLinks}</nav>
+      : <details className="workspace-more"><summary title="更多"><UiIcon name="more" /><span className="workspace-nav-label">更多</span></summary><nav className="workspace-nav" aria-label="更多导航">{moreNavLinks}</nav></details>}
+    {user && <UserMenu user={user} onLogout={onLogout} onOpenFeedback={() => setFeedbackOpen(true)} />}
+  </>
   return <>
     <div className={showTabs ? 'app-layout mobile-app-shell' : 'app-layout'}>
       <ReadingWorkspace key={`${user?.id}:${allowPreviews}`} allowPreviews={allowPreviews} navigation={navigation} account={account} footer={<VersionFooter backend={backendVersion} />}><Outlet /></ReadingWorkspace>
