@@ -21,6 +21,7 @@ import EnglifeIntegrationPage from './pages/EnglifeIntegrationPage'
 import AdminFeedCatalogPage from './pages/AdminFeedCatalogPage'
 import AdminFeedbackPage from './pages/AdminFeedbackPage'
 import AdminMonitoringPage from './pages/AdminMonitoringPage'
+import AdminUsersPage from './pages/AdminUsersPage'
 import AdminAIPage from './pages/AdminAIPage'
 import SharePage from './pages/SharePage'
 import WeeklyPage from './pages/WeeklyPage'
@@ -143,6 +144,7 @@ export function AppRoutes({
         <Route path="admin" element={<AdminLayout user={user} />}>
           <Route index element={<Navigate to="feed-catalog" replace />} />
           <Route path="feed-catalog" element={<AdminFeedCatalogPage user={user} />} />
+          <Route path="users" element={<AdminUsersPage user={user} />} />
           <Route path="monitoring" element={<AdminMonitoringPage user={user} />} />
           <Route path="feedback" element={<AdminFeedbackPage user={user} />} />
           <Route path="status" element={<AdminStatusPage />} />

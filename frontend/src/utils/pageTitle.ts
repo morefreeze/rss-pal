@@ -27,6 +27,7 @@ const STATIC_ROUTE_TITLES: Record<string, string> = {
   '/history': '历史记录',
   '/settings': '设置',
   '/admin': '后台管理',
+  '/admin/users': '用户数据',
   '/admin/feed-catalog': '公共推荐目录',
   '/admin/monitoring': '运行监控',
   '/admin/feedback': '用户反馈',
