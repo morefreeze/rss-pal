@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import { getAdminAI, getAdminAIModels, saveAdminAI, type AdminAIConfig, type AICredential, type AIModel, type AISelection } from '../api/adminAI'
 import ZAIQuotaPanel from '../components/ZAIQuotaPanel'
+import AIBudgetPanel from '../components/AIBudgetPanel'
 import './AdminAIPage.css'
 
 type Size = 'small' | 'large'
@@ -126,6 +127,7 @@ export default function AdminAIPage({ user }: { user?: { is_admin: boolean } | n
   return <div className="admin-ai">
     <header><h2>AI 模型配置</h2><p className="text-muted">按文章长度选择模型。配置保存后用于后续任务。</p></header>
     <ZAIQuotaPanel mode="full" refreshTrigger={saved?.revision} />
+    <AIBudgetPanel />
     {loading && <p role="status">正在加载配置…</p>}
     {error && <div className="ai-notice ai-error" role="alert">{error}{(conflict || !saved) && <button type="button" disabled={loading || saving} onClick={() => setReload(value => value + 1)}>重新加载配置</button>}</div>}
     {saved && !loading && <form onSubmit={event => { event.preventDefault(); void save() }}>

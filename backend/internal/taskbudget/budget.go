@@ -24,12 +24,19 @@ type Store struct {
 	db                *sql.DB
 	observer          func(int, string, string, *time.Time)
 	admissionObserver func(bucket, outcome string)
+	policyResolver    func(context.Context, string) (Policy, bool)
 }
 
 func (s *Store) SetObserver(f func(int, string, string, *time.Time)) { s.observer = f }
 
 // SetAdmissionObserver observes one decision per admitted or limited attempt.
 func (s *Store) SetAdmissionObserver(f func(bucket, outcome string)) { s.admissionObserver = f }
+
+// SetPolicyResolver configures a live policy resolver that overrides the
+// Daily/GlobalDaily/Concurrent/GlobalConcurrent limits on every admission.
+func (s *Store) SetPolicyResolver(fn func(context.Context, string) (Policy, bool)) {
+	s.policyResolver = fn
+}
 
 func (s *Store) observeAdmission(bucket, outcome string) {
 	if s.admissionObserver != nil {
@@ -53,6 +60,14 @@ func (s *Store) Acquire(parent context.Context, owner int, bucket string, cost i
 }
 
 func (s *Store) acquire(parent context.Context, owner int, bucket string, cost int, p Policy, waitForConcurrency bool) (func(), error) {
+	if s != nil && s.policyResolver != nil && bucket != "" {
+		if live, ok := s.policyResolver(parent, bucket); ok {
+			p.Daily = live.Daily
+			p.GlobalDaily = live.GlobalDaily
+			p.Concurrent = live.Concurrent
+			p.GlobalConcurrent = live.GlobalConcurrent
+		}
+	}
 	if s == nil || s.db == nil || owner < 0 || bucket == "" || cost < 1 || p.Daily < 1 || p.GlobalDaily < 1 || p.Concurrent < 1 || p.GlobalConcurrent < 1 || p.Lease <= 0 {
 		return nil, ErrUnavailable
 	}

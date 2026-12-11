@@ -56,6 +56,38 @@ export interface ZAIQuotaResponse {
   keys: ZAIKeyQuota[]
 }
 
+export interface AdminAIBudgetLimits {
+  global_daily: number
+  daily: number
+  global_concurrent: number
+  concurrent: number
+}
+
+export interface AdminAIBudgetBucket {
+  bucket: 'ai_auto' | 'ai_manual' | 'ai_briefing' | string
+  group: 'ai' | 'system' | string
+  label: string
+  description: string
+  today_attempts: number
+  active_leases: number
+  overridden: boolean
+  effective: AdminAIBudgetLimits
+  default: AdminAIBudgetLimits
+}
+
+export interface AdminAIBudgetsResponse {
+  revision: number
+  utc_day: string
+  next_reset_at: string
+  updated_at?: string
+  buckets: AdminAIBudgetBucket[]
+}
+
+export interface UpdateAdminAIBudgetsRequest {
+  revision: number
+  overrides: Record<string, AdminAIBudgetLimits | null>
+}
+
 export const getAdminAI = (signal?: AbortSignal) =>
   api.get<AdminAIConfig>('/admin/ai', { signal }).then(res => res.data)
 export const saveAdminAI = (input: Pick<AdminAIConfig, 'revision' | 'threshold' | 'small' | 'large'> & { credentials: Record<string, AICredential> }) =>
@@ -68,3 +100,7 @@ export const getZAIQuota = (refresh?: boolean, signal?: AbortSignal) =>
     signal,
     timeout: 30000,
   }).then(res => res.data)
+export const getAdminAIBudgets = (signal?: AbortSignal) =>
+  api.get<AdminAIBudgetsResponse>('/admin/ai/budgets', { signal }).then(res => res.data)
+export const updateAdminAIBudgets = (payload: UpdateAdminAIBudgetsRequest) =>
+  api.put<AdminAIBudgetsResponse>('/admin/ai/budgets', payload).then(res => res.data)

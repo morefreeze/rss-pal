@@ -2,8 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AxiosError } from 'axios'
 import AdminAIPage from '../src/pages/AdminAIPage'
-import { getAdminAI, getAdminAIModels, getZAIQuota, saveAdminAI, type AdminAIConfig } from '../src/api/adminAI'
-vi.mock('../src/api/adminAI', () => ({ getAdminAI: vi.fn(), getAdminAIModels: vi.fn(), saveAdminAI: vi.fn(), getZAIQuota: vi.fn() }))
+import { getAdminAI, getAdminAIBudgets, getAdminAIModels, getZAIQuota, saveAdminAI, updateAdminAIBudgets, type AdminAIConfig } from '../src/api/adminAI'
+vi.mock('../src/api/adminAI', () => ({ getAdminAI: vi.fn(), getAdminAIModels: vi.fn(), saveAdminAI: vi.fn(), getZAIQuota: vi.fn(), getAdminAIBudgets: vi.fn(), updateAdminAIBudgets: vi.fn() }))
 const config: AdminAIConfig = {
   revision: 3, threshold: 10000,
   small: { provider: 'zai', model: 'glm-small' }, large: { provider: 'zai', model: 'glm-large' },
@@ -20,6 +20,8 @@ beforeEach(() => {
   vi.mocked(getAdminAIModels).mockReset().mockResolvedValue(catalog)
   vi.mocked(saveAdminAI).mockReset().mockResolvedValue({ ...config, revision: 4 })
   vi.mocked(getZAIQuota).mockReset().mockResolvedValue({ fetched_at: '2026-09-16T10:00:00Z', cached: true, cache_ttl_seconds: 120, keys: [] })
+  vi.mocked(getAdminAIBudgets).mockReset().mockResolvedValue({ revision: 1, utc_day: '2026-09-16', next_reset_at: '2026-09-17T00:00:00Z', buckets: [] })
+  vi.mocked(updateAdminAIBudgets).mockReset().mockResolvedValue({ revision: 2, utc_day: '2026-09-16', next_reset_at: '2026-09-17T00:00:00Z', buckets: [] })
 })
 it('preserves defaults and can save when the model service fails', async () => {
   vi.mocked(getAdminAIModels).mockRejectedValue(new Error('unavailable'))

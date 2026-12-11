@@ -11,15 +11,30 @@ import (
 )
 
 type Service struct {
-	db        *sql.DB
-	cfg       Config
-	policies  taskbudget.Policies
-	appDB     *sql.DB
-	resources func(string, string, map[string]*sql.DB) Stability
+	db             *sql.DB
+	cfg            Config
+	policies       taskbudget.Policies
+	policyResolver func(context.Context) taskbudget.Policies
+	appDB          *sql.DB
+	resources      func(string, string, map[string]*sql.DB) Stability
 }
 
 func NewService(db *sql.DB, c Config, p taskbudget.Policies) *Service {
 	return &Service{db: db, cfg: c, policies: p}
+}
+
+func (s *Service) WithPolicyResolver(fn func(context.Context) taskbudget.Policies) *Service {
+	s.policyResolver = fn
+	return s
+}
+
+func (s *Service) effectivePolicies(ctx context.Context) taskbudget.Policies {
+	if s.policyResolver != nil {
+		if live := s.policyResolver(ctx); live != nil {
+			return live
+		}
+	}
+	return s.policies
 }
 func ValidWindow(hours int) bool {
 	switch hours {
@@ -229,7 +244,8 @@ func (s *Service) cost(ctx context.Context, r *Response) error {
 	if err != nil {
 		return err
 	}
-	for k := range s.policies {
+	policies := s.effectivePolicies(ctx)
+	for k := range policies {
 		if _, ok := m[k]; !ok {
 			m[k] = TaskCost{TaskType: k}
 		}
@@ -244,7 +260,7 @@ func (s *Service) cost(ctx context.Context, r *Response) error {
 	hasPrice := false
 	for _, k := range keys {
 		v := m[k]
-		v.GlobalDailyLimit = s.policies[k].GlobalDaily
+		v.GlobalDailyLimit = policies[k].GlobalDaily
 		if v.GlobalDailyLimit > 0 {
 			v.UsageRatio = float64(v.TodayAttempts) / float64(v.GlobalDailyLimit)
 		}

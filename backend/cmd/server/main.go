@@ -58,6 +58,8 @@ func main() {
 		log.Fatal(err)
 	}
 	taskBudgets := taskbudget.New(adminDB)
+	budgetOverrides := taskbudget.NewOverrideStore(adminDB, policies)
+	taskBudgets.SetPolicyResolver(budgetOverrides.EffectivePolicy)
 	if len(os.Args) == 2 && os.Args[1] == "--initialize-feed-catalog" {
 		if err := initializeFeedCatalog(adminDB, cfg.RSSHub.BaseURL, taskBudgets, policies); err != nil {
 			log.Fatal(err)
@@ -69,7 +71,7 @@ func main() {
 		log.Fatal(err)
 	}
 	monitorConfig.ExploreBatchLimit = cfg.Explore.FetchBatchLimit
-	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db)
+	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db).WithPolicyResolver(budgetOverrides.EffectivePolicies)
 	stopStability := opsmonitor.StartStabilityMonitor("api", db, monitorService)
 	defer stopStability()
 	stopFeishuBot := opsmonitor.StartFeishuAlertBot(adminDB)
@@ -372,11 +374,14 @@ func main() {
 	redditAdmin := apiGroup.Group("/admin/explore/subreddits", adminAI.RequireAdmin)
 	redditAdmin.GET("", redditBrowserHandler.ListManagedSubreddits)
 	redditAdmin.DELETE("/:name", redditBrowserHandler.RemoveManagedSubreddit)
+	adminAIBudgets := api.NewAdminAIBudgetsHandler(budgetOverrides)
 	adminAIGroup := apiGroup.Group("/admin/ai", adminAI.RequireAdmin)
 	adminAIGroup.GET("", adminAI.Get)
 	adminAIGroup.PUT("", adminAI.Save)
 	adminAIGroup.POST("/models", adminAI.Models)
 	adminAIGroup.GET("/zai-quota", adminZAIQuota.Get)
+	adminAIGroup.GET("/budgets", adminAIBudgets.Get)
+	adminAIGroup.PUT("/budgets", adminAIBudgets.Save)
 	catalogService := feedcatalog.NewFeedCatalogService(repository.NewFeedCatalogRepository(adminDB), feedcatalog.CatalogRSSVerifier(cfg.RSSHub.BaseURL))
 	catalogHandler := api.NewFeedCatalogHandler(adminDB, catalogService)
 	apiGroup.GET("/source-directory", api.NewSourceDirectoryHandler(sourcedirectory.New()).Get)

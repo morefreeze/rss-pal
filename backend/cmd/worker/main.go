@@ -97,6 +97,8 @@ func main() {
 		log.Fatal(err)
 	}
 	workerBudgets = taskbudget.New(db)
+	workerOverrides = taskbudget.NewOverrideStore(db, workerPolicies)
+	workerBudgets.SetPolicyResolver(workerOverrides.EffectivePolicy)
 	_, err = opsmonitor.LoadConfig()
 	if err != nil {
 		log.Fatal(err)
@@ -573,7 +575,7 @@ func fetchAllFeeds(ctx context.Context, feedRepo *repository.FeedRepository, art
 				due = append(due, feed)
 			}
 		}
-		policy := workerPolicies["subscription_fetch"]
+		policy := effectiveWorkerPolicy(ctx, "subscription_fetch")
 		globalLimit, ownerLimit := policy.GlobalConcurrent, policy.Concurrent
 		if globalLimit <= 0 {
 			globalLimit = maxConcurrentFeeds

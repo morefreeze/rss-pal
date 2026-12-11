@@ -13,6 +13,7 @@ func (s *Service) quotaExhaustions(ctx context.Context, r *Response) error {
 		return err
 	}
 	defer rows.Close()
+	policies := s.effectivePolicies(ctx)
 	seen := map[string]bool{}
 	for rows.Next() {
 		var q QuotaExhaustion
@@ -20,7 +21,7 @@ func (s *Service) quotaExhaustions(ctx context.Context, r *Response) error {
 		if err := rows.Scan(&q.TaskType, &q.UserID, &q.Reason, &q.Used, &admin); err != nil {
 			return err
 		}
-		p := s.policies[q.TaskType]
+		p := policies[q.TaskType]
 		if p.PublicOverflow && q.UserID > 0 {
 			continue
 		}

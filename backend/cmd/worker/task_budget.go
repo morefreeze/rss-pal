@@ -8,6 +8,16 @@ import (
 
 var workerBudgets *taskbudget.Store
 var workerPolicies taskbudget.Policies
+var workerOverrides *taskbudget.OverrideStore
+
+func effectiveWorkerPolicy(ctx context.Context, bucket string) taskbudget.Policy {
+	if workerOverrides != nil {
+		if p, ok := workerOverrides.EffectivePolicy(ctx, bucket); ok {
+			return p
+		}
+	}
+	return workerPolicies[bucket]
+}
 
 // Production main always configures the ledger before starting work. Nil is
 // only used by isolated tests which don't execute production main.
