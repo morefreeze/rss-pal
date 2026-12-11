@@ -83,53 +83,13 @@ func TestPublicOverflowSharesPlatformCaps(t *testing.T) {
 	release()
 }
 
-func TestPublicOverflowMaxRatioProtectsGlobalReserve(t *testing.T) {
-	db, cleanup := testdb.New(t)
-	defer cleanup()
-	store := taskbudget.New(db)
-	p := taskbudget.Policy{
-		Daily:                  2,
-		GlobalDaily:            10,
-		Concurrent:             2,
-		GlobalConcurrent:       4,
-		Lease:                  time.Minute,
-		PublicOverflow:         true,
-		PublicOverflowMaxRatio: 0.7,
-	}
-	// User 1 uses 2 personal + 5 overflow = 7 (reaches 70% cap).
-	for i := 0; i < 7; i++ {
-		rel, err := store.Acquire(t.Context(), 1, "ai_auto", 1, p)
-		if err != nil {
-			t.Fatalf("user 1 call %d: %v", i+1, err)
-		}
-		rel()
-	}
-	// 8th call for user 1 would cross 70% (8/10) via overflow -> denied as user_daily.
-	if _, err := store.Acquire(t.Context(), 1, "ai_auto", 1, p); err == nil {
-		t.Fatal("user 1 overflow crossed 70% cap")
-	} else {
-		var limit *taskbudget.LimitError
-		if !errors.As(err, &limit) || limit.Reason != "user_daily" {
-			t.Fatalf("want user_daily denial, got %v", err)
-		}
-	}
-	// User 2 still has personal quota and can use the reserved 30% (calls 8 & 9).
-	for i := 0; i < 2; i++ {
-		rel, err := store.Acquire(t.Context(), 2, "ai_auto", 1, p)
-		if err != nil {
-			t.Fatalf("user 2 personal call %d rejected: %v", i+1, err)
-		}
-		rel()
-	}
-}
-
-func TestLoadPoliciesBriefingAndAIAutoDefaults(t *testing.T) {
+func TestLoadPoliciesBriefingDefaults(t *testing.T) {
 	policies, err := taskbudget.LoadPolicies()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if policies["ai_auto"].AdminDaily != 500 || policies["ai_auto"].PublicOverflowMaxRatio != 0.7 {
-		t.Fatalf("unexpected ai_auto defaults: %+v", policies["ai_auto"])
+	if policies["ai_auto"].AdminDaily != 0 {
+		t.Fatalf("unexpected ai_auto AdminDaily override: %+v", policies["ai_auto"])
 	}
 	if policies["ai_briefing"].Daily != 10 || policies["ai_briefing"].GlobalDaily != 200 {
 		t.Fatalf("unexpected ai_briefing defaults: %+v", policies["ai_briefing"])

@@ -38,27 +38,9 @@ func LoadPolicies() (Policies, error) {
 		}
 		out[key] = Policy{Daily: limits[0], GlobalDaily: limits[1], Concurrent: limits[2], GlobalConcurrent: limits[3], Lease: 15 * time.Minute, PublicOverflow: overflow}
 	}
-	// Reserve 30% of the global ai_auto daily pool for other users/admin so one
-	// heavy importer cannot borrow the entire platform budget via public overflow.
-	aiAutoOverflowCap := 0.7
-	if raw := os.Getenv("TASK_AI_AUTO_PUBLIC_OVERFLOW_MAX_RATIO"); raw != "" {
-		v, err := strconv.ParseFloat(raw, 64)
-		if err != nil || v < 0 || v > 1 {
-			return nil, fmt.Errorf("TASK_AI_AUTO_PUBLIC_OVERFLOW_MAX_RATIO must be a number in [0, 1]")
-		}
-		aiAutoOverflowCap = v
-	}
-	aiAuto := out["ai_auto"]
-	aiAuto.PublicOverflowMaxRatio = aiAutoOverflowCap
-	out["ai_auto"] = aiAuto
-
-	for bucket, defaultAdminDaily := range map[string]int{
-		"ai_auto":            500,
-		"background_fetch":   2000,
-		"subscription_fetch": 2000,
-	} {
+	for _, bucket := range []string{"background_fetch", "subscription_fetch"} {
 		name := "TASK_" + strings.ToUpper(bucket) + "_ADMIN_DAILY"
-		adminDaily := defaultAdminDaily
+		adminDaily := 2000
 		if raw := os.Getenv(name); raw != "" {
 			v, err := strconv.Atoi(raw)
 			if err != nil || v < 1 || v > 1000000 {

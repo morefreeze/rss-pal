@@ -17,9 +17,8 @@ var ErrUnavailable = errors.New("任务额度检查暂时不可用，请稍后�
 type Policy struct {
 	Daily, GlobalDaily, Concurrent, GlobalConcurrent int
 	Lease                                            time.Duration
-	PublicOverflow                                   bool    // Personal limits can borrow unused platform capacity.
-	PublicOverflowMaxRatio                           float64 // Optional cap (0..1] on global daily usage allowed for personal overflow; 0 disables cap.
-	AdminDaily                                       int     // Zero uses Daily; never derived from caller-supplied admin claims.
+	PublicOverflow                                   bool // Personal limits can borrow unused platform capacity.
+	AdminDaily                                       int  // Zero uses Daily; never derived from caller-supplied admin claims.
 }
 type Store struct {
 	db                *sql.DB
@@ -114,8 +113,7 @@ func (s *Store) acquire(parent context.Context, owner int, bucket string, cost i
 		}
 	}
 	dailyExceeded := owner > 0 && cost > daily-userUsed
-	overflowAllowed := p.PublicOverflow && (p.PublicOverflowMaxRatio <= 0 || float64(allUsed+cost) <= p.PublicOverflowMaxRatio*float64(p.GlobalDaily))
-	if dailyExceeded && !overflowAllowed {
+	if dailyExceeded && !p.PublicOverflow {
 		s.denied(owner, bucket, "user_daily", &reset)
 		return nil, &LimitError{Reason: "user_daily", Bucket: bucket, Used: userUsed, Limit: daily, RetryAt: &reset}
 	}
