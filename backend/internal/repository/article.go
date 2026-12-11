@@ -957,6 +957,7 @@ func (r *ArticleRepository) GetArticlesWithoutSummary(limit int) ([]model.Articl
  WHERE EXISTS (SELECT 1 FROM feeds f WHERE f.id=articles.feed_id AND f.status='active' AND f.is_active)
  AND (summary_brief IS NULL OR summary_brief = '')
 		AND LENGTH(content) > 100
+ AND COALESCE(published_at, fetched_at) >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '7 days'
  AND NOT EXISTS (SELECT 1 FROM article_summary_jobs j WHERE j.article_id=articles.id AND (j.state='skipped' OR j.attempts >= $2 OR (j.state='running' AND j.lease_expires_at>clock_timestamp()) OR (j.state='failed' AND j.retry_at>clock_timestamp())))
 		AND NOT (
 		    media_type IS NOT NULL
@@ -1242,28 +1243,42 @@ func (r *ArticleRepository) GetByIDsForUser(userID int, ids []int) ([]model.Arti
 // back to recency for users with no preference signals.
 func (r *ArticleRepository) GetTopArticlesInRange(userID int, start, end time.Time, limit int) ([]model.Article, error) {
 	query := `
-		SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, f.title as feed_title, COALESCE(rp.is_completed, false) as is_read, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind
-		FROM articles a
-		JOIN feeds f ON a.feed_id = f.id
-		LEFT JOIN reading_progress rp ON a.id = rp.article_id AND rp.user_id = $1
-		LEFT JOIN (
-			SELECT article_id, SUM(
-				CASE signal_type
-					WHEN 'like' THEN 5.0 * signal_value
-					WHEN 'dislike' THEN -10.0 * signal_value
-					WHEN 'save' THEN 3.0 * signal_value
-					WHEN 'read_duration' THEN signal_value / 60.0
-					WHEN 'completed_listen' THEN 8.0 * signal_value
-					ELSE 1.0 * signal_value
-				END
-			) as score
-			FROM user_preferences
-			WHERE user_id = $1
-			GROUP BY article_id
-		) p ON a.id = p.article_id
-		WHERE (f.owner_id = $1)
-		  AND a.published_at >= $2 AND a.published_at < $3
-		ORDER BY COALESCE(p.score, 0) DESC, a.published_at DESC
+		WITH scored AS (
+			SELECT a.id, a.feed_id, a.title, a.url, a.content, a.published_at, a.summary_brief, a.summary_detailed, a.fetched_at, a.word_count, a.reading_minutes, a.media_url, a.media_type, a.media_duration_seconds, f.title as feed_title, COALESCE(rp.is_completed, false) as is_read, a.links_extendable, a.parent_article_id, a.processing_state, COALESCE(a.processing_error, '') as processing_error, a.prerank_score, a.editor_note, a.kind,
+			       COALESCE(p.score, 0)
+			         + ln(1.0 + GREATEST(COALESCE(ic.weight, 0), 0))
+			         + ln(1.0 + GREATEST(COALESCE(it.weight, 0), 0)) AS total_score
+			FROM articles a
+			JOIN feeds f ON a.feed_id = f.id
+			LEFT JOIN reading_progress rp ON a.id = rp.article_id AND rp.user_id = $1
+			LEFT JOIN (
+				SELECT article_id, SUM(
+					CASE signal_type
+						WHEN 'like' THEN 5.0 * signal_value
+						WHEN 'dislike' THEN -10.0 * signal_value
+						WHEN 'save' THEN 3.0 * signal_value
+						WHEN 'read_duration' THEN CASE WHEN signal_value >= 30 THEN signal_value / 60.0 ELSE 0.0 END
+						WHEN 'completed_listen' THEN 8.0 * signal_value
+						ELSE 1.0 * signal_value
+					END
+				) as score
+				FROM user_preferences
+				WHERE user_id = $1
+				GROUP BY article_id
+			) p ON a.id = p.article_id
+			LEFT JOIN interest_categories ic ON ic.user_id = $1 AND ic.category = a.category
+			LEFT JOIN interest_topics it ON it.user_id = $1 AND it.topic = a.topic
+			WHERE (f.owner_id = $1)
+			  AND a.published_at >= $2 AND a.published_at < $3
+			  AND length(trim(COALESCE(a.content, ''))) >= 200
+			  AND COALESCE(p.score, 0) >= 0
+		), ranked AS (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY feed_id ORDER BY total_score DESC, published_at DESC, id DESC) AS feed_rank
+			FROM scored
+		)
+		SELECT id, feed_id, title, url, content, published_at, summary_brief, summary_detailed, fetched_at, word_count, reading_minutes, media_url, media_type, media_duration_seconds, feed_title, is_read, links_extendable, parent_article_id, processing_state, processing_error, prerank_score, editor_note, kind
+		FROM ranked
+		ORDER BY CASE WHEN feed_rank <= 2 THEN 0 ELSE 1 END, total_score DESC, published_at DESC, id DESC
 		LIMIT $4
 	`
 	// articles.published_at is TIMESTAMP WITHOUT TIME ZONE storing UTC.
@@ -1576,7 +1591,7 @@ func (r *ArticleRepository) FindArticlesNeedingClassification(limit int) ([]mode
  FROM articles a JOIN feeds f ON f.id=a.feed_id
  LEFT JOIN owner_activity activity ON activity.owner_id IS NOT DISTINCT FROM f.owner_id
  WHERE a.category IS NULL
-		  AND a.content IS NOT NULL AND a.content <> '' AND NOT a.classification_skipped AND a.classification_attempts < $2 AND (a.classification_attempted_at IS NULL OR a.classification_attempted_at < statement_timestamp()-` + classificationRetryCooldownExpr("a.classification_attempts") + `)
+		  AND a.content IS NOT NULL AND a.content <> '' AND NOT a.classification_skipped AND COALESCE(a.published_at, a.fetched_at) >= (statement_timestamp() AT TIME ZONE 'UTC') - interval '7 days' AND a.classification_attempts < $2 AND (a.classification_attempted_at IS NULL OR a.classification_attempted_at < statement_timestamp()-` + classificationRetryCooldownExpr("a.classification_attempts") + `)
  ), picked AS (
  SELECT article_id, owner_turn, last_served FROM eligible
  ORDER BY owner_turn, last_served NULLS FIRST, rank_fetched DESC, article_id DESC LIMIT $1

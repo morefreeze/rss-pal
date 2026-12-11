@@ -75,10 +75,20 @@ func TestDailyExhaustionUsesCurrentPolicyAndDeduplicates(t *testing.T) {
 	if len(r.QuotaExhaustions) != 1 || r.QuotaExhaustions[0].Reason != "global_daily" {
 		t.Fatalf("quotas %+v", r.QuotaExhaustions)
 	}
+	sawQuota := false
 	for _, a := range r.Alerts {
-		if a.Code == "limit_denied" || a.Code == "quota_subscription_fetch" {
+		if a.Code == "limit_denied" {
 			t.Fatalf("daily counted as burst %+v", a)
 		}
+		if a.Code == "quota_subscription_fetch" {
+			sawQuota = true
+			if a.Value < 1 || a.Message != "subscription_fetch 今日 UTC 全局额度已耗尽" {
+				t.Fatalf("unexpected exhausted quota alert %+v", a)
+			}
+		}
+	}
+	if !sawQuota {
+		t.Fatalf("exhausted global quota dropped alert (would trigger false RECOVERED): %+v", r.Alerts)
 	}
 	svc.policies["subscription_fetch"] = taskbudget.Policy{Daily: 500, AdminDaily: 2000, GlobalDaily: 6000}
 	r, err = svc.Snapshot(ctx, 24, 0, 50)

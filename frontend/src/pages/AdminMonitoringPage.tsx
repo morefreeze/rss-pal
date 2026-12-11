@@ -12,7 +12,7 @@ const labels: Record<string, string> = {
   explore_fetch_queue: '探索抓取', explore_related_tasks: '探索关联任务',
   rate_limit: '认证限流', auth_limit: '认证限流', task_limit: '任务限流', task_denied: '任务限流',
   user_daily: '用户每日额度', global_daily: '全局每日额度', user_concurrent: '用户并发限制',
-  global_concurrent: '全局并发限制', concurrency: '并发限制', ai: 'AI 调用（旧混合池）', ai_auto: '自动 AI 调用', ai_manual: '手动 AI 调用',
+  global_concurrent: '全局并发限制', concurrency: '并发限制', ai: 'AI 调用（旧混合池）', ai_auto: '自动 AI 调用', ai_manual: '手动 AI 调用', ai_briefing: '日报/周报 AI 调用',
   fetch: '抓取', interactive: '交互任务', capture: '网摘', pdf: 'PDF', subscribe: '订阅',
   subscription_fetch: '订阅抓取', background_fetch: '内容补抓', background_ocr: '后台 OCR', summary: '摘要',
   explore: '探索', explore_fetch: '探索抓取', explore_validation: '探索验证',

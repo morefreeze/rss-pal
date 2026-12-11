@@ -17,8 +17,9 @@ var ErrUnavailable = errors.New("任务额度检查暂时不可用，请稍后�
 type Policy struct {
 	Daily, GlobalDaily, Concurrent, GlobalConcurrent int
 	Lease                                            time.Duration
-	PublicOverflow                                   bool // Personal limits can borrow unused platform capacity.
-	AdminDaily                                       int  // Zero uses Daily; never derived from caller-supplied admin claims.
+	PublicOverflow                                   bool    // Personal limits can borrow unused platform capacity.
+	PublicOverflowMaxRatio                           float64 // Optional cap (0..1] on global daily usage allowed for personal overflow; 0 disables cap.
+	AdminDaily                                       int     // Zero uses Daily; never derived from caller-supplied admin claims.
 }
 type Store struct {
 	db                *sql.DB
@@ -113,7 +114,8 @@ func (s *Store) acquire(parent context.Context, owner int, bucket string, cost i
 		}
 	}
 	dailyExceeded := owner > 0 && cost > daily-userUsed
-	if dailyExceeded && !p.PublicOverflow {
+	overflowAllowed := p.PublicOverflow && (p.PublicOverflowMaxRatio <= 0 || float64(allUsed+cost) <= p.PublicOverflowMaxRatio*float64(p.GlobalDaily))
+	if dailyExceeded && !overflowAllowed {
 		s.denied(owner, bucket, "user_daily", &reset)
 		return nil, &LimitError{Reason: "user_daily", Bucket: bucket, Used: userUsed, Limit: daily, RetryAt: &reset}
 	}
@@ -160,10 +162,20 @@ func (s *Store) acquire(parent context.Context, owner int, bucket string, cost i
 }
 
 type ownerKey struct{}
+type bucketKey struct{}
 
 func WithOwner(ctx context.Context, id int) context.Context {
 	return context.WithValue(ctx, ownerKey{}, id)
 }
 func Owner(ctx context.Context) int { v, _ := ctx.Value(ownerKey{}).(int); return v }
-func IsDenied(err error) bool       { return errors.Is(err, ErrExceeded) || errors.Is(err, ErrUnavailable) }
-func EnvError(name string) error    { return fmt.Errorf("%s must be a positive integer", name) }
+func WithBucket(ctx context.Context, bucket string) context.Context {
+	return context.WithValue(ctx, bucketKey{}, bucket)
+}
+func Bucket(ctx context.Context, fallback string) string {
+	if v, ok := ctx.Value(bucketKey{}).(string); ok && v != "" {
+		return v
+	}
+	return fallback
+}
+func IsDenied(err error) bool    { return errors.Is(err, ErrExceeded) || errors.Is(err, ErrUnavailable) }
+func EnvError(name string) error { return fmt.Errorf("%s must be a positive integer", name) }
