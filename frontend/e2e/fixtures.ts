@@ -91,6 +91,7 @@ export const test = base.extend<{ app: AppFixture }>({
         'GET /api/auth/methods', 'POST /api/auth/init', 'POST /api/auth/login',
         'GET /api/health', 'POST /api/traffic/page-view',
         'POST /api/traffic/funnel', 'POST /api/s/funnel',
+        'GET /api/public/telemetry-config',
         'GET /api/share/page-ci-share', 'GET /api/share/expired',
       ]
       if (!publicEndpoints.includes(key) && request.headers().authorization !== 'Bearer synthetic-page-ci-token') {
@@ -139,6 +140,8 @@ export const test = base.extend<{ app: AppFixture }>({
         case 'POST /api/traffic/funnel':
         case 'POST /api/s/funnel':
           return route.fulfill({ status: 204 })
+        case 'GET /api/public/telemetry-config':
+          return reply({ umami: { enabled: false }, rum: { enabled: false } })
         case 'GET /api/share/page-ci-share':
           return reply(sharedArticle)
         case 'GET /api/share/expired':
