@@ -183,6 +183,9 @@ func (b *FeishuAlertBot) HandleCardAction(ctx context.Context, event *callback.C
 	if b == nil || b.Channel == nil || event == nil || event.Event == nil || event.Event.Action == nil || event.Event.Operator == nil {
 		return nil, nil
 	}
+	if stringValue(event.Event.Action.Value["action"]) == "growth_review" {
+		return recordGrowthReview(event.Event, "/review-inbox", os.Getenv("REVIEW_CHAT_ID"), os.Getenv("REVIEW_OPEN_ID")), nil
+	}
 	openID := strings.TrimSpace(event.Event.Operator.OpenID)
 	if !b.isAdmin(openID) {
 		return &callback.CardActionTriggerResponse{

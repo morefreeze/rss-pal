@@ -434,6 +434,9 @@ def main() -> None:
     handler_cls = create_handler(db_client, orca_dir)
     server = ThreadingHTTPServer((host, port), handler_cls)
     print(f"RSS Pal Growth Dashboard listening on http://{host}:{port} (orca_dir={orca_dir})", flush=True)
+    if os.getenv("FEISHU_REVIEW_ENABLED") == "1":
+        from review_notify import start
+        start(orca_dir)
     server.serve_forever()
 
 

@@ -8,6 +8,7 @@ services:
     ports:
       - "127.0.0.1:9987:9987"
     environment:
+      FEISHU_REVIEW_ENABLED: ${FEISHU_REVIEW_ENABLED:-0}
       DASHBOARD_PORT: "9987"
       ORCA_WORKFLOW_DIR: /data/orca
       PROD_SSH_HOST: ${PROD_SSH_HOST:-192.144.171.125}

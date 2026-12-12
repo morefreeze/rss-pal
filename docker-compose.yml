@@ -261,6 +261,8 @@ services:
       RSSHUB_BASE_URL: http://rsshub:1200
       YOUTUBE_POT_PROVIDER_URL: http://youtube-pot:4416
       ENGLIFE_SESSION_KEY: ${ENGLIFE_SESSION_KEY:-}
+      REVIEW_CHAT_ID: ${REVIEW_CHAT_ID:-}
+      REVIEW_OPEN_ID: ${REVIEW_OPEN_ID:-}
       MIHOMO_GUARD_STATE_FILE: ${MIHOMO_GUARD_STATE_FILE:-/var/lib/mihomo-guard/state.json}
       BACKUP_DIR: /backups
     depends_on:
@@ -278,6 +280,7 @@ services:
       # Host-mounted so backups survive `docker compose down -v` and a fresh
       # rebuild can discover prior snapshots for restore.
       - ./backups:/backups
+      - ./review-inbox:/review-inbox
 
   # Worker probe uses the existing DB heartbeat exposed by the API; API
   # downtime also marks this check unhealthy (it does not restart containers).

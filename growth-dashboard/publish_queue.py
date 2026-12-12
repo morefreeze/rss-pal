@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 CST = timezone(timedelta(hours=8))
@@ -428,12 +430,31 @@ def update_queue_item(
     return _enrich_item(updated, now)
 
 
+def review_assets(orca_dir, item):
+    root = (Path(orca_dir) / ASSETS_DIRNAME).resolve()
+    for image in item["images"]:
+        path = (root / image).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("配图路径越界")
+        yield path
+
+
+def review_digest(orca_dir, item):
+    fields = ("id", "created_at", "updated_at", "platform", "content_type", "require_human_approval",
+              "title", "body", "topics", "images", "scheduled_at", "status")
+    digest = hashlib.sha256(json.dumps([item.get(k) for k in fields]).encode())
+    for path in review_assets(orca_dir, item):
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def review_queue_item(
     orca_dir: str,
     item_id: str,
     decision: str,
     note: str = "",
     now_cst: datetime | None = None,
+    *, expected_digest: str | None = None,
 ) -> dict[str, Any]:
     now = _now_cst(now_cst)
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -446,6 +467,11 @@ def review_queue_item(
         target = next((it for it in doc["items"] if it.get("id") == item_id), None)
         if target is None:
             raise KeyError(f"未找到计划稿: {item_id}")
+        if expected_digest is not None and (
+            target.get("status") != "pending_review"
+            or review_digest(orca_dir, _enrich_item(target, now)) != expected_digest
+        ):
+            raise ValueError("稿件已发生变化，请重新审核")
         if target.get("status") in ("published", "ai_reviewing"):
             raise ValueError(f"当前状态 {target.get('status')} 无法变更审核状态")
 
