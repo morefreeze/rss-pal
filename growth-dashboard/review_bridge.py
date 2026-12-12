@@ -1,14 +1,19 @@
 """Run on Tencent over SSH. Only return short-lived credentials on demand."""
 import json
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 
-def snapshot(auth):
+def snapshot(auth, known=-1):
     inbox = Path("review-inbox")
     if not inbox.is_dir():
         raise RuntimeError("missing review inbox")
+    # One SSH session per interval. Return early when an atomic decision file appears.
+    deadline = time.monotonic() + 20
+    while known >= 0 and len(list(inbox.glob("*.json"))) == known and time.monotonic() < deadline:
+        time.sleep(0.2)
     out = {"decisions": {p.stem: json.loads(p.read_text()) for p in inbox.glob("*.json")}}
     if auth:
         env = dict(line.strip().split("=", 1) for line in Path(".env").read_text().splitlines()
@@ -24,4 +29,4 @@ def snapshot(auth):
 
 
 if __name__ == "__main__":
-    print("REVIEW_SYNC " + json.dumps(snapshot("--auth" in sys.argv)))
+    print("REVIEW_SYNC " + json.dumps(snapshot("--auth" in sys.argv, int(sys.argv[1]) if len(sys.argv)>1 else -1)))

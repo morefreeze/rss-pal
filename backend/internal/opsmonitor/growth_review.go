@@ -2,9 +2,11 @@ package opsmonitor
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 )
@@ -14,6 +16,8 @@ var reviewVersion = regexp.MustCompile("^[a-f0-9]{64}$")
 // Persist only the first decision for a particular card revision. The dashboard
 // verifies message ID and current queue version before applying the decision.
 func recordGrowthReview(e *callback.CardActionTriggerRequest, dir, chat, reviewer string) *callback.CardActionTriggerResponse {
+	started := time.Now()
+	defer func() { log.Printf("growth review callback handled in %s", time.Since(started)) }()
 	toast := func(kind, text string) *callback.CardActionTriggerResponse {
 		return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: kind, Content: text}}
 	}
@@ -46,5 +50,21 @@ func recordGrowthReview(e *callback.CardActionTriggerRequest, dir, chat, reviewe
 	} else if err != nil {
 		return failure
 	}
-	return toast("info", "已提交，审核结果以卡片同步状态为准")
+	label, color := "通过", "green"
+	if decision == "rejected" {
+		label, color = "驳回", "red"
+	}
+	// Acknowledge on the existing card immediately. The dashboard will restore
+	// the full post and close the review only after its version check.
+	resp := toast("success", "已收到"+label+"操作")
+	title := stringValue(e.Action.Value["title"])
+	if title == "" {
+		title = "稿件审核"
+	}
+	resp.Card = &callback.Card{Type: "raw", Data: map[string]any{
+		"config":   map[string]bool{"wide_screen_mode": true, "update_multi": true, "enable_forward": false},
+		"header":   map[string]any{"template": color, "title": map[string]string{"tag": "plain_text", "content": label + " · 正在同步  " + title}},
+		"elements": []any{map[string]any{"tag": "div", "text": map[string]string{"tag": "plain_text", "content": "已收到" + label + "操作，正在核对稿件版本。"}}},
+	}}
+	return resp
 }

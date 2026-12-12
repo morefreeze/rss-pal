@@ -17,16 +17,16 @@ from db_client import SSHConfig, _prepare_private_key, build_ssh_command
 from publish_queue import CST, get_queue_item, review_assets, parse_cst_time, review_queue_item, review_digest, QUEUE_FILENAME
 
 
-def bridge(auth):
+def bridge(auth, known=-1):
     cfg = SSHConfig.from_env()
     if not Path(cfg.known_hosts_path).is_file():
         raise RuntimeError("missing SSH known hosts")
     key = _prepare_private_key(cfg.key_path)
     try:
         cmd = build_ssh_command(cfg, key)[:-1]
-        cmd.append("cd " + shlex.quote(cfg.remote_dir) + " && python3 -" + (" --auth" if auth else ""))
+        cmd.append("cd " + shlex.quote(cfg.remote_dir) + f" && python3 - {known}" + (" --auth" if auth else ""))
         out = subprocess.run(cmd, input=Path(__file__).with_name("review_bridge.py").read_bytes(),
-                             capture_output=True, timeout=25, check=True)
+                             capture_output=True, timeout=40, check=True)
         return json.loads(out.stdout.rsplit(b"REVIEW_SYNC ", 1)[1])
     finally:
         os.unlink(key)
@@ -34,9 +34,12 @@ def bridge(auth):
 
 class Feishu:
     expires = 0
+    known = -1
 
     def sync(self):
-        data = bridge(time.monotonic() >= self.expires)
+        auth = time.monotonic() >= self.expires
+        data = bridge(auth, -1 if auth else self.known)
+        self.known = len(data["decisions"])
         if "token" in data:
             self.token, self.chat, self.reviewer = data["token"], data["chat"], data["reviewer"]
             self.expires = time.monotonic() + max(30, data["ttl"] - 300)
@@ -68,6 +71,12 @@ class Feishu:
         body = head.encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
         return self.request("images", body, mime="multipart/form-data; boundary=" + boundary)["image_key"]
 
+    def result(self, state, status):
+        label = "✅ 已通过" if status == "approved" else "❌ 已驳回"
+        self.request("messages/" + state["message"] + "/reply",
+                     {"msg_type": "text", "content": json.dumps({"text": label + "，审核已完成。"}, ensure_ascii=False),
+                      "reply_in_thread": True, "uuid": "done" + state["version"][:28]})
+
     def card(self, item, state):
         status = item["status"]
         pending = status == "pending_review"
@@ -90,10 +99,14 @@ class Feishu:
         if pending:
             elements.append({"tag": "action", "actions": [
                 {"tag": "button", "type": style, "text": plain(text),
-                 "value": {"action": "growth_review", "version": state["version"], "decision": decision}}
+                 "value": {"action": "growth_review", "version": state["version"], "decision": decision,
+                           "title": (item.get("title") or platform)[:100]}}
                 for decision, text, style in [("approved", "通过", "primary"), ("rejected", "驳回", "danger")]]})
+        colors = {"approved": "green", "rejected": "red", "pending_review": "blue"}
+        if status in ("approved", "rejected"):
+            elements.append({"tag": "div", "text": plain("审核编号 · " + state["version"][:20])})
         card = {"config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
-                "header": {"template": "blue" if pending else "grey",
+                "header": {"template": colors.get(status, "grey"),
                            "title": plain(f"{platform} · {label}  {item.get('title') or ''}".strip())},
                 "elements": elements}
         payload = {"content": json.dumps(card, ensure_ascii=False)}
@@ -134,7 +147,9 @@ class Notifier:
         tmp.write_text(json.dumps(self.state, ensure_ascii=False))
         tmp.replace(self.path)
 
-    def tick(self, now):
+    def tick(self, now=None):
+        decisions = self.client.sync()
+        now = now or datetime.now(CST)
         # Read the atomically replaced file strictly, in insertion order. A bad
         # snapshot must never mark every topic deleted or reset the baseline.
         items = json.loads((Path(self.directory) / QUEUE_FILENAME).read_text())["items"]
@@ -146,9 +161,9 @@ class Notifier:
             self.save()
         self.state = json.loads(self.path.read_text())
         topics = self.state["topics"]
-        decisions = self.client.sync()
         tracked = [i["id"] for i in items if i["status"] == "pending_review" or i["id"] in topics
-                   and topics[i["id"]].get("status") != i["status"]]
+                   and (topics[i["id"]].get("status") != i["status"] or
+                        (i["status"] in ("approved", "rejected") and not topics[i["id"]].get("resolved")))]
         for key in tracked + sorted(topics.keys() - ids):
             try:
                 if key in self.state["skip"]:
@@ -176,10 +191,18 @@ class Notifier:
                 item = review_queue_item(self.directory, key, decision["decision"], "飞书卡片审核",
                                          expected_digest=digest)
         if item["status"] != "pending_review":
-            if state.get("message") and state.get("status") != item["status"]:
+            if not state.get("message"):
+                return
+            status = item["status"]
+            if status in ("approved", "rejected"):
+                if state.get("resolved") != status:
+                    self.client.card(item, state)
+                    self.client.result(state, status)
+                    state["resolved"] = status
+            elif not state.get("resolved"):
                 self.client.card(item, state)
-                state["status"] = item["status"]
-                self.save()
+            state["status"] = status
+            self.save()
             return
         if not active:
             return
@@ -190,7 +213,7 @@ class Notifier:
             if review_digest(self.directory, get_queue_item(self.directory, key)) != digest:
                 return
             # Keep the same topic on edits, but invalidate old button values.
-            state = dict(message=state.get("message"), version=secrets.token_hex(32),
+            state = dict(message=None if state.get("resolved") else state.get("message"), version=secrets.token_hex(32),
                          digest=digest, images=images, status="pending_review", last=hours)
             topics[key] = state
             state["dirty"] = True
@@ -217,9 +240,9 @@ def start(directory):
     def run():
         while True:
             try:
-                notifier.tick(datetime.now(CST))
+                notifier.tick()
             except Exception as exc:
                 report("queue", exc)
-            time.sleep(30)
+                time.sleep(5)
 
     threading.Thread(target=run, name="feishu-review", daemon=True).start()

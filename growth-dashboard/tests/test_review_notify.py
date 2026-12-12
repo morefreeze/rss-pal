@@ -83,3 +83,29 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(path, "messages/om_root/reply")
         self.assertTrue(data["reply_in_thread"])
         self.assertIn("ou_test", data["content"])
+
+    def test_result_colors_reply_and_reopen(self):
+        import json
+        for status, color in (("approved", "green"), ("rejected", "red")):
+            api = Feishu()
+            api.request = Mock()
+            state = dict(message="om_root", version="a"*64, images=[])
+            api.card(dict(status=status, platform="x", body="正文", scheduled_at="2026-12-15 10:00"), state)
+            card = json.loads(api.request.call_args.args[1]["content"])
+            self.assertEqual(card["header"]["template"], color)
+            self.assertIn("a"*20, str(card))
+            self.assertNotIn("button", str(card))
+            api.result(state, status)
+            self.assertEqual(api.request.call_args.args[0], "messages/om_root/reply")
+            self.assertTrue(api.request.call_args.args[1]["reply_in_thread"])
+        self.add(1)
+        self.worker.tick(at(14, 8))
+        review_queue_item(self.root, "item1", "rejected")
+        self.worker.tick(at(14, 9))
+        self.worker.tick(at(14, 10))
+        self.api.result.assert_called_once()
+        version = self.worker.state["topics"]["item1"]["version"]
+        review_queue_item(self.root, "item1", "pending")
+        self.worker.tick(at(14, 11))
+        self.assertNotEqual(version, self.worker.state["topics"]["item1"]["version"])
+        self.assertNotIn("resolved", self.worker.state["topics"]["item1"])
