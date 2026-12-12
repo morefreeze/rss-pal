@@ -6,7 +6,7 @@
 ### 数据架构
 - **生产库漏斗（实时只读）**：容器通过只读挂载的 SSH 私钥直连生产主机，在只读事务中单次查询 `users`、`funnel_events`、`site_page_views` 并返回 JSON，默认内存缓存 `120s`，页面支持一键强制刷新（`POST /api/refresh`）。
 - **全渠道与计划发布队列（本机挂载）**：挂载 `../.orca-workflow` 目录，读取 `growth-ops-snapshot.json` 与 `growth-ops-log.md`，并读写 `publish-queue.json`（未来 3 天计划发布与人工 Review 队列）及提供 `queue-assets/` 配图安全预览。到点未人工 Review 的稿件由 15 分钟零消耗 precheck 的 Orca Automation 发起独立只读 Reviewer 盲审，获 `APPROVE` 后自动发布。
-- **零公网暴露**：仅绑定 `127.0.0.1:9987`，不改动主项目线上生产服务。
+- **零公网暴露**：仅绑定 `127.0.0.1:9987`（驾驶舱）与 `127.0.0.1:9988`（线上 Umami 看板隧道），不改动主项目线上生产服务。
 
 ### 启动与维护
 ```bash
@@ -17,6 +17,7 @@ docker compose up -d --build
 检查健康状态：
 ```bash
 curl -s http://127.0.0.1:9987/api/health
+curl -s http://127.0.0.1:9988/api/heartbeat
 ```
 
 ## Interface
@@ -35,7 +36,7 @@ curl -s http://127.0.0.1:9987/api/health
     - `GET /api/health`（`200`）、`GET /api/dashboard[?refresh=1|true|yes]`（`200`）、`POST /api/refresh`（`200`）。
     - `GET /api/queue`（`200`）、`POST /api/queue`（`201`/`400`/`500`）、`GET /api/queue/<id>`（`200`/`404`）、`PATCH /api/queue/<id>`（`200`/`400`/`404`/`500`）、`DELETE /api/queue/<id>`（`200`/`400`/`404`/`500`）、`POST /api/queue/<id>/review`（`200`/`400`/`404`/`500`）。
     - `GET /api/queue-assets/<rel_path>`（`200`/`403`/`404`）、`GET /review` 与 `GET /review/<id>`（注入 `window.__REVIEW_BOOTSTRAP__`）、`GET /*`（托管 `static/`）、`GET /favicon.ico`（`204`）、`HEAD /|/api/health|/api/queue|/review/*`（`200`）、`OPTIONS *`（`204`）。
-- Docker 打包与配置：`[Dockerfile:FROM]`（`python:3.12-alpine` + `openssh-client`，`EXPOSE 9987`，30s `HEALTHCHECK`）、`[docker-compose.yml:services.growth-dashboard]`（绑定 `127.0.0.1:9987:9987`，挂载 `../.orca-workflow:/data/orca:rw` 及只读 SSH 私钥与 `known_hosts`）、`[.env.example:PROD_SSH_HOST]`。
+- Docker 打包与配置：`[Dockerfile:FROM]`（`python:3.12-alpine` + `openssh-client`，`EXPOSE 9987`，30s `HEALTHCHECK`）、`[docker-compose.yml:services.growth-dashboard]`（绑定 `127.0.0.1:9987:9987`，挂载 `../.orca-workflow:/data/orca:rw` 及只读 SSH 私钥与 `known_hosts`）、`[docker-compose.yml:services.umami-tunnel]`（常驻 SSH 端口转发容器，绑定 `127.0.0.1:${UMAMI_LOCAL_PORT:-9988}:9988` 转发至线上 `127.0.0.1:3000` Umami 后台，自动保活与断线重连）、`[.env.example:PROD_SSH_HOST]`。
 - 子目录：
   - [static](./static/README.md) — 由 `server.py` 托管的原生 HTML/JS 驾驶舱与待审稿件审核前端。
 

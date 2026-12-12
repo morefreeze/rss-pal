@@ -28,3 +28,46 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  umami-tunnel:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rss-pal-umami-tunnel
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${UMAMI_LOCAL_PORT:-9988}:9988"
+    environment:
+      PROD_SSH_HOST: ${PROD_SSH_HOST:-192.144.171.125}
+      PROD_SSH_USER: ${PROD_SSH_USER:-ubuntu}
+      PROD_SSH_PORT: ${PROD_SSH_PORT:-22}
+    volumes:
+      - ${SSH_KEY_PATH:-~/.ssh/rss-pal-new}:/run/secrets/ssh_key:ro
+      - ${SSH_KNOWN_HOSTS_PATH:-~/.ssh/known_hosts}:/run/secrets/known_hosts:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        install -m 600 /run/secrets/ssh_key /tmp/ssh_key
+        exec ssh -N \
+          -o BatchMode=yes \
+          -o ExitOnForwardFailure=yes \
+          -o ServerAliveInterval=30 \
+          -o ServerAliveCountMax=3 \
+          -o ConnectTimeout=10 \
+          -o StrictHostKeyChecking=yes \
+          -o UserKnownHostsFile=/run/secrets/known_hosts \
+          -i /tmp/ssh_key \
+          -p "$${PROD_SSH_PORT:-22}" \
+          -L 0.0.0.0:9988:127.0.0.1:3000 \
+          "$${PROD_SSH_USER:-ubuntu}@$${PROD_SSH_HOST:-192.144.171.125}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9988/api/heartbeat', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
