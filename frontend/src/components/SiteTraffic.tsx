@@ -30,7 +30,7 @@ export default function SiteTraffic() {
     if (lastPath.current === pathname) return
     lastPath.current = pathname
     recordFunnelVisit(pathname, search, isLoggedIn())
-    if (!window.crypto?.randomUUID || navigator.doNotTrack === '1') return
+    if (!window.crypto?.randomUUID) return
 
     try {
       if (!publicPage.test(pathname) && !(privatePage.test(pathname) && isLoggedIn())) return

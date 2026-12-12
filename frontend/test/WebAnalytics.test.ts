@@ -25,17 +25,30 @@ describe('web analytics telemetry loader', () => {
     vi.restoreAllMocks()
   })
 
-  it('skips config fetch and SDK initialization when Do Not Track is enabled', async () => {
+  it('initializes telemetry even when browser Do Not Track is set to 1', async () => {
     Object.defineProperty(navigator, 'doNotTrack', {
       configurable: true,
       value: '1',
     })
-    const fetchMock = vi.fn()
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        umami: {
+          enabled: true,
+          website_id: '550e8400-e29b-41d4-a716-446655440000',
+          script_url: '/u/s.js',
+          host_url: '/u',
+        },
+        rum: { enabled: false },
+      }),
+    })
     globalThis.fetch = fetchMock as unknown as typeof fetch
 
     await initWebAnalytics()
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(document.querySelector('script[data-rsspal-umami="1"]')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const script = document.querySelector('script[data-rsspal-umami="1"]') as HTMLScriptElement | null
+    expect(script).not.toBeNull()
+    expect(script?.dataset.doNotTrack).toBeUndefined()
   })
 
   it('injects first-party Umami script once, flushes queued events, and initializes Aegis with privacy guards', async () => {
@@ -85,7 +98,7 @@ describe('web analytics telemetry loader', () => {
     expect(script.dataset.websiteId).toBe('550e8400-e29b-41d4-a716-446655440000')
     expect(script.dataset.hostUrl).toBe('/u')
     expect(script.dataset.domains).toBe('rss.morefreeze.top,r.morefreeze.top')
-    expect(script.dataset.doNotTrack).toBe('true')
+    expect(script.dataset.doNotTrack).toBeUndefined()
 
     const umamiTrack = vi.fn()
     window.umami = { track: umamiTrack }

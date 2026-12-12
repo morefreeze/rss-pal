@@ -58,14 +58,6 @@ let umamiDisabled = false
 let rumInitialized = false
 let pendingUmamiEvents: QueuedUmamiEvent[] = []
 
-function isTelemetryBlocked(): boolean {
-  try {
-    return typeof navigator !== 'undefined' && navigator.doNotTrack === '1'
-  } catch {
-    return false
-  }
-}
-
 function isSafeEndpoint(raw?: string): raw is string {
   if (!raw) return false
   const value = raw.trim()
@@ -156,7 +148,7 @@ function flushPendingUmamiEvents() {
 }
 
 export function trackUmamiEvent(name: string, data?: UmamiEventData): void {
-  if (isTelemetryBlocked() || umamiDisabled || !name) return
+  if (umamiDisabled || !name) return
   try {
     if (typeof window !== 'undefined' && typeof window.umami?.track === 'function') {
       window.umami.track(name, data)
@@ -194,7 +186,6 @@ function loadUmamiScript(config: UmamiClientConfig): void {
   script.dataset.rsspalUmami = '1'
   script.dataset.websiteId = config.website_id
   script.dataset.hostUrl = config.host_url
-  script.dataset.doNotTrack = 'true'
   if (config.domains) {
     script.dataset.domains = config.domains
   }
@@ -246,12 +237,6 @@ export function initWebAnalytics(options?: {
   loadAegis?: () => Promise<{ default: AegisConstructor }>
 }): Promise<void> {
   if (initPromise) return initPromise
-  if (isTelemetryBlocked()) {
-    umamiDisabled = true
-    pendingUmamiEvents = []
-    initPromise = Promise.resolve()
-    return initPromise
-  }
 
   initPromise = fetch('/api/public/telemetry-config', {
     method: 'GET',

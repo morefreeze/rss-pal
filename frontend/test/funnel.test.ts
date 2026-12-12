@@ -54,11 +54,11 @@ it('records first subscription and first read once, then return once per UTC day
   expect(events().map(e => e.step)).toEqual(['first_subscribe', 'first_read', 'd1_return', 'd1_return'])
 })
 
-it('honors Do Not Track without writing anonymous storage', () => {
+it('still records anonymous funnel events when Do Not Track is set', () => {
   vi.stubGlobal('navigator', { doNotTrack: '1' })
-  rememberFunnelEntry('/', ''); emitFunnel('cta_click'); emitFunnelOnce('first_subscribe'); recordFunnelVisit('/articles/1', '', true)
-  expect(localStorage.length).toBe(0)
-  expect(request).not.toHaveBeenCalled()
+  rememberFunnelEntry('/', ''); emitFunnel('cta_click')
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(events()[0]).toMatchObject({ step: 'cta_click', entry: 'landing' })
 })
 
 it('fails silently when storage is blocked or the network rejects', async () => {
