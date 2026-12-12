@@ -51,9 +51,11 @@ function locationFor(directive) {
 }
 
 const shortAPILocation = locationFor('location ^~ /api/s/')
+const telemetryConfigLocation = locationFor('location = /api/public/telemetry-config')
 const imageProxyLocation = locationFor('location = /api/proxy/image')
 for (const [name, block] of [
   ['/api/s/', shortAPILocation],
+  ['/api/public/telemetry-config', telemetryConfigLocation],
   ['/api/proxy/image', imageProxyLocation],
 ]) {
   if (!block.includes('set $upstream_api http://api:8080;') || !block.includes('proxy_pass $upstream_api;')) {
@@ -62,6 +64,15 @@ for (const [name, block] of [
   if ([...block.matchAll(/^\s*proxy_pass\s+/gm)].length !== 1) {
     throw new Error(`${name} should own exactly one proxy_pass`)
   }
+}
+
+const umamiScriptLocation = locationFor('location = /u/s.js')
+const umamiCollectLocation = locationFor('location = /u/api/send')
+if (!umamiScriptLocation.includes('limit_except GET HEAD { deny all; }') || !umamiScriptLocation.includes('proxy_pass $upstream_umami/script.js;')) {
+  throw new Error('/u/s.js should only allow GET/HEAD and proxy to $upstream_umami/script.js')
+}
+if (!umamiCollectLocation.includes('limit_except POST { deny all; }') || !umamiCollectLocation.includes('proxy_pass $upstream_umami/api/send;')) {
+  throw new Error('/u/api/send should only allow POST and proxy to $upstream_umami/api/send')
 }
 
 const rootCodeLocation = locationFor('location ~ "^/((0|1|2|3|4|5|6|7|8|9|A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P|Q|R|S|T|U|V|W|X|Y|Z|a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z){12})$"')
@@ -119,12 +130,22 @@ for (const forbidden of ['/packs', '/packs/chinese', '/Aa000000000_', '/login', 
 }
 
 const proxyPasses = [...shortBlock.matchAll(/^\s*proxy_pass\s+([^;]+);/gm)].map(match => match[1])
-if (proxyPasses.length !== 3 || proxyPasses.filter(target => target === '$upstream_api').length !== 2 || !proxyPasses.includes('$upstream_api/internal/share-page/short/$1')) {
-  throw new Error(`short-share server should have exactly three allowlisted proxies, got: ${proxyPasses.join(', ')}`)
+if (
+  proxyPasses.length !== 6 ||
+  proxyPasses.filter(target => target === '$upstream_api').length !== 3 ||
+  !proxyPasses.includes('$upstream_api/internal/share-page/short/$1') ||
+  !proxyPasses.includes('$upstream_umami/script.js') ||
+  !proxyPasses.includes('$upstream_umami/api/send')
+) {
+  throw new Error(`short-share server should have exactly six allowlisted proxies, got: ${proxyPasses.join(', ')}`)
 }
 const upstreams = [...shortBlock.matchAll(/^\s*set\s+\$upstream_api\s+([^;]+);/gm)].map(match => match[1])
-if (upstreams.length !== 3 || upstreams.some(target => target !== 'http://api:8080')) {
+if (upstreams.length !== 4 || upstreams.some(target => target !== 'http://api:8080')) {
   throw new Error(`short-share API proxies should all resolve api:8080, got: ${upstreams.join(', ')}`)
+}
+const umamiUpstreams = [...shortBlock.matchAll(/^\s*set\s+\$upstream_umami\s+([^;]+);/gm)].map(match => match[1])
+if (umamiUpstreams.length !== 2 || umamiUpstreams.some(target => target !== 'http://umami:3000')) {
+  throw new Error(`short-share Umami proxies should all resolve umami:3000, got: ${umamiUpstreams.join(', ')}`)
 }
 
 const shortAPIIndex = shortBlock.indexOf('location ^~ /api/s/')
@@ -232,7 +253,7 @@ try {
       throw new Error(`${path}: must serve the SPA shell directly without an internal redirect`)
     }
   }
-  for (const path of ['/share/Abcd1234', '/share/Abcd1234/', '/share/a/b', '/packs', '/packs/chinese', '/Aa000000000_', '/login', '/register', '/articles', '/status', '/api', '/api/auth/me', '/', '/index.html', '/internal/share-page/short/Bb1111111111', '/Aa000000000', '/Aa00000000000']) {
+  for (const path of ['/share/Abcd1234', '/share/Abcd1234/', '/share/a/b', '/packs', '/packs/chinese', '/Aa000000000_', '/login', '/register', '/articles', '/status', '/api', '/api/auth/me', '/u', '/u/', '/u/login', '/u/api/websites', '/', '/index.html', '/internal/share-page/short/Bb1111111111', '/Aa000000000', '/Aa00000000000']) {
     request('r.morefreeze.top', path, 404)
   }
   request('rss.morefreeze.top', '/internal/share-page/long/Abcd1234', 404)

@@ -21,6 +21,7 @@ type Config struct {
 	Explore           ExploreConfig
 	Share             ShareConfig
 	Feedback          FeedbackConfig
+	Telemetry         TelemetryConfig
 }
 
 // FeedbackConfig controls Feishu notifications for new user feedback.
@@ -192,6 +193,16 @@ type ShareConfig struct {
 	ShortOrigin string
 }
 
+type TelemetryConfig struct {
+	UmamiWebsiteID    string
+	UmamiScriptURL    string
+	UmamiHostURL      string
+	UmamiDomains      string
+	TencentRUMID      string
+	TencentRUMHostURL string
+	TencentRUMEnv     string
+}
+
 const shortShareOrigin = "https://r.morefreeze.top"
 
 func Load() *Config {
@@ -302,6 +313,15 @@ func Load() *Config {
 		Share: ShareConfig{
 			Secret:      getEnv("SHARE_SECRET", ""),
 			ShortOrigin: getEnv("SHORT_SHARE_ORIGIN", ""),
+		},
+		Telemetry: TelemetryConfig{
+			UmamiWebsiteID:    strings.TrimSpace(getEnv("UMAMI_WEBSITE_ID", "")),
+			UmamiScriptURL:    strings.TrimSpace(getEnv("UMAMI_SCRIPT_URL", "/u/s.js")),
+			UmamiHostURL:      strings.TrimSpace(getEnv("UMAMI_HOST_URL", "/u")),
+			UmamiDomains:      strings.TrimSpace(getEnv("UMAMI_DOMAINS", "")),
+			TencentRUMID:      strings.TrimSpace(getEnv("TENCENT_RUM_ID", "")),
+			TencentRUMHostURL: strings.TrimSpace(getEnv("TENCENT_RUM_HOST_URL", "https://rumt-zh.com")),
+			TencentRUMEnv:     strings.TrimSpace(getEnv("TENCENT_RUM_ENV", "production")),
 		},
 	}
 }

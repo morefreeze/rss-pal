@@ -242,6 +242,13 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required in .env}
       SHARE_SECRET: ${SHARE_SECRET:?SHARE_SECRET required in .env}
       SHORT_SHARE_ORIGIN: ${SHORT_SHARE_ORIGIN:?SHORT_SHARE_ORIGIN required in .env}
+      UMAMI_WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
+      UMAMI_SCRIPT_URL: ${UMAMI_SCRIPT_URL:-/u/s.js}
+      UMAMI_HOST_URL: ${UMAMI_HOST_URL:-/u}
+      UMAMI_DOMAINS: ${UMAMI_DOMAINS:-}
+      TENCENT_RUM_ID: ${TENCENT_RUM_ID:-}
+      TENCENT_RUM_HOST_URL: ${TENCENT_RUM_HOST_URL:-https://rumt-zh.com}
+      TENCENT_RUM_ENV: ${TENCENT_RUM_ENV:-production}
       JINA_API_KEY: ${JINA_API_KEY}
       ZAI_READER_API_KEY: ${ZAI_READER_API_KEY:-}
       ZAI_READER_MCP_URL: ${ZAI_READER_MCP_URL:-}
@@ -399,6 +406,32 @@ services:
     volumes:
       - status_data:/data
     restart: unless-stopped
+
+  # Optional self-hosted Umami analytics (enable with COMPOSE_PROFILES=analytics).
+  # Admin UI stays loopback-only on 127.0.0.1:3000; Nginx exposes only /u/s.js and /u/api/send.
+  umami:
+    profiles: ["analytics"]
+    image: ${UMAMI_IMAGE:-ghcr.io/umami-software/umami:postgresql-latest}
+    mem_limit: ${UMAMI_MEM_LIMIT:-384m}
+    logging: *service-logging
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require(\"http\").get(\"http://127.0.0.1:3000/api/heartbeat\", r => { r.resume(); process.exit(r.statusCode === 200 ? 0 : 1) }).on(\"error\", () => process.exit(1)).setTimeout(5000, () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    environment:
+      DATABASE_URL: postgresql://${UMAMI_DB_USER:-umami}:${UMAMI_DB_PASSWORD:?UMAMI_DB_PASSWORD required when analytics profile is enabled}@postgres:5432/${UMAMI_DB_NAME:-umami}
+      DATABASE_TYPE: postgresql
+      APP_SECRET: ${UMAMI_APP_SECRET:?UMAMI_APP_SECRET required when analytics profile is enabled}
+      DISABLE_TELEMETRY: "1"
+      CLIENT_IP_HEADER: X-Real-IP
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   postgres_data:

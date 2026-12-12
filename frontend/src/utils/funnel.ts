@@ -1,3 +1,5 @@
+import { trackUmamiEvent } from './telemetry'
+
 export type FunnelEntry = 'landing' | 'share' | 'direct' | 'other'
 export type FunnelStep = 'public_view' | 'cta_click' | 'register_success' | 'first_subscribe' | 'first_read' | 'd1_return'
 
@@ -35,6 +37,7 @@ export function emitFunnel(step: FunnelStep, entry?: FunnelEntry): boolean {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ event: window.crypto.randomUUID(), visitor, step, entry: attribution }),
     }).catch(() => {})
+    trackUmamiEvent(`funnel_${step}`, { entry: attribution })
     return true
   } catch { return false }
 }

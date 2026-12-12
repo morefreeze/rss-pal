@@ -39,6 +39,7 @@ import AdminLayout from './components/AdminLayout'
 import AdminStatusPage from './pages/AdminStatusPage'
 import RoutePageTitle from './components/RoutePageTitle'
 import SiteTraffic from './components/SiteTraffic'
+import WebAnalytics from './components/WebAnalytics'
 import AccountOnboarding from './components/AccountOnboarding'
 
 export interface User {
@@ -208,6 +209,7 @@ export function MainSiteApp() {
     <BrowserRouter>
       <RoutePageTitle allowPreviews={allowPreviews} />
       <SiteTraffic />
+      <WebAnalytics />
       <AppRoutes user={user} onLogin={handleLogin} onLogout={handleLogout} onboardingReady={onboardingReady} checkingPreviewRole={checkingPreviewRole} allowPreviews={allowPreviews} />
     </BrowserRouter>
   )
@@ -217,6 +219,7 @@ function App() {
   if (isShortShareHostname(window.location.hostname)) {
     return (
       <BrowserRouter>
+        <WebAnalytics />
         <ShortShareRoutes />
       </BrowserRouter>
     )

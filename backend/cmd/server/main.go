@@ -238,6 +238,7 @@ func main() {
 	router.POST("/api/traffic/page-view", trafficLimiter, trafficHandler.Post)
 	router.POST("/api/traffic/funnel", trafficLimiter, trafficHandler.PostFunnel)
 	router.POST("/api/s/funnel", trafficLimiter, trafficHandler.PostFunnel)
+	router.GET("/api/public/telemetry-config", api.NewTelemetryConfigHandler(cfg.Telemetry).Get)
 	authBudgetRepo := repository.NewAuthRateLimitRepository(db)
 	feedbackHandler := api.NewFeedbackHandler(repository.NewFeedbackRepository(db), adminDB, authBudgetRepo,
 		api.NewRegistrationVerifier(cfg.Auth), cfg.Backup.Dir, feedback.NewNotifier(cfg.Feedback, opsmonitor.NewSQLFeishuTargetStore(adminDB)))

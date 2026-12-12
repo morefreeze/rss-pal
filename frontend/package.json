@@ -17,6 +17,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "aegis-web-sdk": "^1.41.18",
     "axios": "^1.4.0",
     "dashjs": "^5.2.0",
     "graphemer": "^1.4.0",
