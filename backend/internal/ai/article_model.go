@@ -14,6 +14,10 @@ type ArticleResolver func(context.Context, int) (airouting.Target, error)
 // Browser and server summaries must see the same long-article context.
 const maxArticleContentRunes = 100000
 
+// Classification only needs topic/tag/category signal, so it bounds content to
+// a compact prefix and always routes to the small model.
+const maxClassificationContentRunes = 4000
+
 // Only platform clients opt in. Personal API clients never inherit this resolver.
 func (s *Summarizer) SetArticleResolver(resolve ArticleResolver) { s.articleResolver = resolve }
 func (s *Summarizer) DisableArticleRouting()                     { s.articleModelSelected = true }
@@ -54,6 +58,10 @@ func (s *Summarizer) forArticle(ctx context.Context, content string) *Summarizer
 	}
 	return &selected
 }
+func (s *Summarizer) forClassification(ctx context.Context) *Summarizer {
+	return s.forArticle(ctx, "")
+}
+
 func (s *Summarizer) truncateArticle(content string) string {
 	return prepareArticleContent(content)
 }
@@ -62,6 +70,14 @@ func prepareArticleContent(content string) string {
 	r := []rune(content)
 	if len(r) > maxArticleContentRunes {
 		return string(r[:maxArticleContentRunes]) + "\n...(内容已截断)"
+	}
+	return content
+}
+
+func prepareClassificationContent(content string) string {
+	r := []rune(content)
+	if len(r) > maxClassificationContentRunes {
+		return string(r[:maxClassificationContentRunes]) + "\n...(内容已截断)"
 	}
 	return content
 }

@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/bytedance/rss-pal/internal/airouting"
 )
 
 func TestExtractJSON(t *testing.T) {
@@ -275,6 +277,234 @@ func TestClassifyArticleContentFilterHTTP400TitleFallback(t *testing.T) {
 		}
 		if calls != 2 {
 			t.Fatalf("calls=%d, want 2 (1 full body + 1 title-only, no transport retries)", calls)
+		}
+	})
+}
+
+func TestClassifyArticleUsesSmallModelAndTruncatesContent(t *testing.T) {
+	t.Run("custom_resolver_routes_small_and_truncates_body", func(t *testing.T) {
+		var resolvedLen int
+		var gotModel, gotUserContent string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Model    string `json:"model"`
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			gotModel = req.Model
+			if len(req.Messages) > 1 {
+				gotUserContent = req.Messages[1].Content
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"AI\",\"tags\":[\"ACE Music\"],\"category\":\"ai\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "default-model")
+		s.SetArticleResolver(func(_ context.Context, n int) (airouting.Target, error) {
+			resolvedLen = n
+			if n > 1000 {
+				return airouting.Target{Model: "glm-5.4", APIKey: "key", BaseURL: srv.URL, Protocol: "openai", Large: true}, nil
+			}
+			return airouting.Target{Model: "glm-5.3-flash", APIKey: "key", BaseURL: srv.URL, Protocol: "openai", Large: false}, nil
+		})
+
+		longBody := strings.Repeat("音", 15000) + "TAIL_MARKER_MUST_BE_TRUNCATED"
+		cls, err := s.ClassifyArticle(context.Background(), "ACE Music V1 Flash", longBody, []string{"AI"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if cls.Category != "ai" {
+			t.Fatalf("category=%q want ai", cls.Category)
+		}
+		if resolvedLen != 0 {
+			t.Fatalf("resolvedLen=%d, want 0 so classification always selects small model", resolvedLen)
+		}
+		if gotModel != "glm-5.3-flash" {
+			t.Fatalf("model=%q, want glm-5.3-flash", gotModel)
+		}
+		if strings.Contains(gotUserContent, "TAIL_MARKER_MUST_BE_TRUNCATED") {
+			t.Fatal("classification prompt was not truncated")
+		}
+		if !strings.Contains(gotUserContent, "...(内容已截断)") {
+			t.Fatal("classification prompt missing truncation marker")
+		}
+		if gotRunes := len([]rune(gotUserContent)); gotRunes > maxClassificationContentRunes+1000 {
+			t.Fatalf("classification prompt unexpectedly long: %d runes", gotRunes)
+		}
+	})
+
+	t.Run("default_glm_routing_stays_on_flash_for_long_articles", func(t *testing.T) {
+		var gotModel string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Model string `json:"model"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			gotModel = req.Model
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"AI\",\"tags\":[\"ACE Music\"],\"category\":\"ai\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		longBody := strings.Repeat("文", 20000)
+		if _, err := s.ClassifyArticle(context.Background(), "Long Title", longBody, []string{"AI"}); err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if gotModel != "glm-5.3-flash" {
+			t.Fatalf("model=%q, want glm-5.3-flash", gotModel)
+		}
+	})
+
+	t.Run("default_classification_reuse_pins_small_model", func(t *testing.T) {
+		s := NewSummarizerWithModel("key", "https://provider.example", "glm-5.3-flash")
+		smallModel := "glm-5.3-flash"
+		var calls int
+		s.SetArticleResolver(func(_ context.Context, n int) (airouting.Target, error) {
+			calls++
+			if n > 0 {
+				return airouting.Target{Model: "glm-5.4", APIKey: "key", BaseURL: "https://provider.example", Large: true}, nil
+			}
+			return airouting.Target{Model: smallModel, APIKey: "key", BaseURL: "https://provider.example"}, nil
+		})
+		selected, idA, err := s.ForDefaultClassificationReuse(context.Background())
+		if err != nil {
+			t.Fatalf("ForDefaultClassificationReuse: %v", err)
+		}
+		if selected.Model() != "glm-5.3-flash" {
+			t.Fatalf("selected model=%q, want glm-5.3-flash", selected.Model())
+		}
+		smallModel = "glm-5.4-flash"
+		_, idB, err := s.ForDefaultClassificationReuse(context.Background())
+		if err != nil || idA == idB {
+			t.Fatalf("identity did not change across small model switch: %q vs %q err=%v", idA, idB, err)
+		}
+		if calls != 2 {
+			t.Fatalf("resolver calls=%d, want 2", calls)
+		}
+	})
+}
+
+func TestClassifyArticleEmptyOrMalformedOutputTitleFallback(t *testing.T) {
+	t.Run("empty_category_falls_back_to_title_and_succeeds", func(t *testing.T) {
+		var userPrompts []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			userMsg := ""
+			if len(req.Messages) > 1 {
+				userMsg = req.Messages[1].Content
+			}
+			userPrompts = append(userPrompts, userMsg)
+			if len(userPrompts) == 1 {
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"\",\"tags\":[\"Viet2、TX CS就可以、WS\"],\"category\":\"\"}"},"finish_reason":"stop"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"AI\",\"tags\":[\"ACE Music\",\"音乐生成\"],\"category\":\"ai\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		cls, err := s.ClassifyArticle(context.Background(), "Ace Music V1 Flash", "BODY_SENTINEL_CONTENT", []string{"AI"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if cls.Category != "ai" || cls.Topic != "AI" {
+			t.Fatalf("unexpected cls=%+v", cls)
+		}
+		if len(userPrompts) != 2 {
+			t.Fatalf("calls=%d, want 2", len(userPrompts))
+		}
+		if !strings.Contains(userPrompts[0], "BODY_SENTINEL_CONTENT") {
+			t.Fatal("primary call missing body")
+		}
+		if strings.Contains(userPrompts[1], "BODY_SENTINEL_CONTENT") {
+			t.Fatal("title-only fallback must not include body")
+		}
+	})
+
+	t.Run("out_of_enum_category_falls_back_to_title_and_succeeds", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"音乐\",\"tags\":[\"ACE Music\"],\"category\":\"music\"}"},"finish_reason":"stop"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"AI\",\"tags\":[\"ACE Music\"],\"category\":\"ai\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		cls, err := s.ClassifyArticle(context.Background(), "Ace Music V1 Flash", "body text", []string{"AI"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if cls.Category != "ai" || calls != 2 {
+			t.Fatalf("cls=%+v calls=%d, want category=ai calls=2", cls, calls)
+		}
+	})
+
+	t.Run("malformed_json_falls_back_to_title_and_succeeds", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				fmt.Fprint(w, `{"choices":[{"message":{"content":"garbled non-json output"},"finish_reason":"stop"}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"AI\",\"tags\":[\"ACE Music\"],\"category\":\"ai\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		cls, err := s.ClassifyArticle(context.Background(), "Ace Music V1 Flash", "body text", []string{"AI"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if cls.Category != "ai" || calls != 2 {
+			t.Fatalf("cls=%+v calls=%d, want category=ai calls=2", cls, calls)
+		}
+	})
+
+	t.Run("both_empty_category_returns_empty_after_two_calls", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"\",\"tags\":[\"junk\"],\"category\":\"\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		cls, err := s.ClassifyArticle(context.Background(), "Ace Music V1 Flash", "body text", []string{"AI"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if cls.Category != "" || calls != 2 {
+			t.Fatalf("cls=%+v calls=%d, want empty category and 2 calls", cls, calls)
+		}
+	})
+
+	t.Run("empty_content_does_not_repeat_identical_prompt", func(t *testing.T) {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"topic\":\"\",\"tags\":[],\"category\":\"\"}"},"finish_reason":"stop"}]}`)
+		}))
+		defer srv.Close()
+
+		s := NewSummarizerWithModel("key", srv.URL, "glm-5.3-flash")
+		cls, err := s.ClassifyArticle(context.Background(), "Title Only", "", []string{"AI"})
+		if err != nil {
+			t.Fatalf("ClassifyArticle: %v", err)
+		}
+		if cls.Category != "" || calls != 1 {
+			t.Fatalf("cls=%+v calls=%d, want empty category and 1 call", cls, calls)
 		}
 	})
 }

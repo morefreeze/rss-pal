@@ -7,6 +7,7 @@ import (
 
 	"github.com/bytedance/rss-pal/internal/ai"
 	"github.com/bytedance/rss-pal/internal/api"
+	"github.com/bytedance/rss-pal/internal/model"
 	"github.com/bytedance/rss-pal/internal/repository"
 	"github.com/bytedance/rss-pal/internal/service"
 )
@@ -69,7 +70,18 @@ func runClassifyCycle(ctx context.Context, articleRepo *repository.ArticleReposi
 			continue
 		}
 
-		// Empty categories consume the same bounded retry budget as errors.
+		// Empty/invalid categories consume the claimed attempt for retry backoff
+		// without persisting or propagating potentially garbled topic/tags.
+		if cls == nil || !model.IsValidCategory(cls.Category) {
+			if cls != nil {
+				log.Printf("classify: article %d returned empty/invalid category (topic=%q tags=%v); skipping persist for retry",
+					art.ID, cls.Topic, cls.Tags)
+			} else {
+				log.Printf("classify: article %d returned nil classification; skipping persist for retry", art.ID)
+			}
+			continue
+		}
+
 		updated, err := articleRepo.CompleteClassification(art.ID, token, cls.Topic, cls.Tags, cls.Category)
 		if err != nil {
 			log.Printf("classify: SetClassification(%d): %v", art.ID, err)

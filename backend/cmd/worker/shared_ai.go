@@ -113,13 +113,13 @@ func classifyBackground(ctx context.Context, s *ai.Summarizer, repo *repository.
 	if !input.PublicDefault {
 		return s.ClassifyArticle(ctx, a.Title, a.Content, vocab)
 	}
-	selected, identity, err := s.ForDefaultReuse(ctx, a.Content)
+	selected, identity, err := s.ForDefaultClassificationReuse(ctx)
 	if err != nil {
 		return nil, err
 	}
 	// Vocabulary is part of the prompt; never reuse across vocabulary changes.
 	b, _ := json.Marshal(vocab)
-	return reuseDefaultAI(ctx, repo, input, a.ID, a.Title, a.Content, "classification-v2", identity+string(b), func() (*model.Classification, error) {
+	return reuseDefaultAI(ctx, repo, input, a.ID, a.Title, a.Content, "classification-v3", identity+string(b), func() (*model.Classification, error) {
 		return selected.ClassifyArticle(ctx, a.Title, a.Content, vocab)
 	}, func(c *model.Classification) bool { return model.IsValidCategory(c.Category) })
 }
