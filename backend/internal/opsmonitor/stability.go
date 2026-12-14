@@ -112,10 +112,10 @@ func stabilityAlerts(m Stability) []Alert {
 	a := []Alert{}
 	for _, ai := range m.AI {
 		if ai.Completed >= 5 && ai.FailureRatio >= .2 {
-			a = append(a, Alert{"ai_failure_" + ai.Task, "warning", ai.Task + " 最近一小时任务失败率达到 20%（至少 5 个任务）", ai.FailureRatio, .2})
+			a = append(a, Alert{"ai_failure_" + ai.Task, "warning", fmt.Sprintf("%s 最近一小时任务失败率达到 20%%（失败 %d / 完成 %d，重试耗尽 %d 个）", ai.Task, ai.Failed, ai.Completed, ai.TerminalFailed), ai.FailureRatio, .2})
 		}
 		if ai.TerminalFailed > 0 {
-			a = append(a, Alert{"ai_terminal_" + ai.Task, "warning", ai.Task + " 存在重试耗尽任务", float64(ai.TerminalFailed), 1})
+			a = append(a, Alert{"ai_terminal_" + ai.Task, "warning", fmt.Sprintf("%s 存在 %d 个重试耗尽任务（已跳过，不阻塞后续任务）", ai.Task, ai.TerminalFailed), float64(ai.TerminalFailed), 1})
 		}
 	}
 	for name, p := range m.Pools {

@@ -165,9 +165,23 @@ func TestCgroupVersionsAndUnlimited(t *testing.T) {
 func TestStabilityThresholds(t *testing.T) {
 	free := .1
 	used, limit := uint64(90), uint64(100)
-	m := Stability{AI: []AIHealth{{Task: "summary", Completed: 5, Failed: 1, FailureRatio: .2, TerminalFailed: 1}}, Pools: map[string]PoolHealth{"api": {InUse: 9, MaxOpen: 10}}, DiskFreeRatio: &free, CgroupBytes: &used, CgroupLimit: &limit}
-	if a := stabilityAlerts(m); len(a) != 5 {
+	m := Stability{AI: []AIHealth{{Task: "summary", Completed: 5, Failed: 1, FailureRatio: .2, TerminalFailed: 3}}, Pools: map[string]PoolHealth{"api": {InUse: 9, MaxOpen: 10}}, DiskFreeRatio: &free, CgroupBytes: &used, CgroupLimit: &limit}
+	a := stabilityAlerts(m)
+	if len(a) != 5 {
 		t.Fatalf("boundary alerts %+v", a)
+	}
+	byCode := map[string]Alert{}
+	for _, alert := range a {
+		byCode[alert.Code] = alert
+	}
+	if got := byCode["ai_terminal_summary"].Message; !strings.Contains(got, "3 个重试耗尽任务") {
+		t.Fatalf("ai_terminal message missing exhausted count: %q", got)
+	}
+	if byCode["ai_terminal_summary"].Value != 3 {
+		t.Fatalf("ai_terminal value = %v, want 3", byCode["ai_terminal_summary"].Value)
+	}
+	if got := byCode["ai_failure_summary"].Message; !strings.Contains(got, "失败 1 / 完成 5，重试耗尽 3 个") {
+		t.Fatalf("ai_failure message missing counts: %q", got)
 	}
 	free = .11
 	used = 89
