@@ -32,11 +32,12 @@ const (
 // FeishuAlertBot handles /setting and /mihomo commands and interactive card
 // callbacks over Feishu's WebSocket long connection.
 type FeishuAlertBot struct {
-	Channel              *FeishuAppChannel
-	Store                FeishuTargetStore
-	AdminOpenIDs         map[string]struct{}
-	MihomoGuardStateFile string
-	Now                  func() time.Time
+	Channel                                    *FeishuAppChannel
+	Store                                      FeishuTargetStore
+	ReviewInboxDir, ReviewChatID, ReviewOpenID string
+	AdminOpenIDs                               map[string]struct{}
+	MihomoGuardStateFile                       string
+	Now                                        func() time.Time
 
 	dedupMu sync.Mutex
 	seen    map[string]time.Time
@@ -131,15 +132,18 @@ func (b *FeishuAlertBot) HandleMessageEvent(ctx context.Context, event *larkim.P
 	}
 	msg := event.Event.Message
 	sender := event.Event.Sender
-	if derefString(sender.SenderType) != "user" || derefString(msg.MessageType) != "text" {
+	if derefString(sender.SenderType) != "user" {
 		return nil
 	}
 	chatType := derefString(msg.ChatType)
 	content := derefString(msg.Content)
 
-	isSetting := chatType == "p2p" && isFeishuSettingCommand(content)
-	isMihomo := (chatType == "p2p" || chatType == "group") && isFeishuMihomoCommand(content)
-	if !isSetting && !isMihomo {
+	kind := derefString(msg.MessageType)
+	settingCommand := kind == "text" && isFeishuSettingCommand(content)
+	isSetting := chatType == "p2p" && settingCommand
+	isMihomo := kind == "text" && (chatType == "p2p" || chatType == "group") && isFeishuMihomoCommand(content)
+	reviewReply := !settingCommand && !isMihomo && chatType == "group" && (kind == "text" || kind == "post") && derefString(msg.RootId) != ""
+	if !isSetting && !isMihomo && !reviewReply {
 		return nil
 	}
 	dedupKey := derefString(msg.MessageId)
@@ -148,6 +152,10 @@ func (b *FeishuAlertBot) HandleMessageEvent(ctx context.Context, event *larkim.P
 	}
 	if b.markSeen(dedupKey) {
 		return nil
+	}
+	if reviewReply {
+		_, err := recordGrowthReviewReply(ctx, b.Channel, event, b.reviewInboxDir(), b.reviewChatID(), b.reviewOpenID())
+		return err
 	}
 	chatID := derefString(msg.ChatId)
 	if chatID == "" {
@@ -184,7 +192,7 @@ func (b *FeishuAlertBot) HandleCardAction(ctx context.Context, event *callback.C
 		return nil, nil
 	}
 	if stringValue(event.Event.Action.Value["action"]) == "growth_review" {
-		return recordGrowthReview(event.Event, "/review-inbox", os.Getenv("REVIEW_CHAT_ID"), os.Getenv("REVIEW_OPEN_ID")), nil
+		return recordGrowthReview(event.Event, b.reviewInboxDir(), b.reviewChatID(), b.reviewOpenID()), nil
 	}
 	openID := strings.TrimSpace(event.Event.Operator.OpenID)
 	if !b.isAdmin(openID) {
@@ -725,4 +733,25 @@ func StartFeishuAlertBot(db *sql.DB) func() {
 		<-done
 		handlersWG.Wait()
 	}
+}
+
+func (b *FeishuAlertBot) reviewInboxDir() string {
+	if b.ReviewInboxDir != "" {
+		return b.ReviewInboxDir
+	}
+	return "/review-inbox"
+}
+
+func (b *FeishuAlertBot) reviewChatID() string {
+	if b.ReviewChatID != "" {
+		return b.ReviewChatID
+	}
+	return os.Getenv("REVIEW_CHAT_ID")
+}
+
+func (b *FeishuAlertBot) reviewOpenID() string {
+	if b.ReviewOpenID != "" {
+		return b.ReviewOpenID
+	}
+	return os.Getenv("REVIEW_OPEN_ID")
 }

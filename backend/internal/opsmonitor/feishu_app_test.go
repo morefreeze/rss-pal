@@ -392,3 +392,82 @@ func TestNewFeishuAppChannelFromEnvAndSendResolvedText(t *testing.T) {
 		t.Fatalf("recipients = %v", recipients)
 	}
 }
+
+type reviewCalls struct{ reactions, gets, cards atomic.Int32 }
+
+func reviewTestChannel(t *testing.T) (*FeishuAppChannel, *reviewCalls) {
+	calls := new(reviewCalls)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+			fmt.Fprint(w, `{"code":0,"tenant_access_token":"token","expire":7200}`)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer token" {
+			t.Error("missing bearer token")
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/open-apis/im/v1/messages")
+		switch {
+		case path == "" && r.Method == "POST":
+			calls.cards.Add(1)
+			fmt.Fprint(w, `{"code":0}`)
+		case strings.HasSuffix(path, "/reactions") && r.Method == "POST":
+			calls.reactions.Add(1)
+			var body map[string]map[string]string
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["reaction_type"]["emoji_type"] != "OnIt" {
+				t.Error("wrong reaction")
+			}
+			if path == "/reject/reactions" {
+				fmt.Fprint(w, `{"code":42}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":0}`)
+		case r.Method == "GET":
+			calls.gets.Add(1)
+			id, kind := "test-app", "app"
+			switch path {
+			case "/self":
+			case "/other":
+				id = "another-app"
+			case "/user":
+				kind = "user"
+			case "/http":
+				w.WriteHeader(503)
+				return
+			case "/api":
+				fmt.Fprint(w, `{"code":42}`)
+				return
+			default:
+				t.Errorf("unexpected GET %s", path)
+			}
+			fmt.Fprintf(w, `{"code":0,"data":{"items":[{"sender":{"sender_type":%q,"id":%q}}]}}`, kind, id)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return configuredFeishuApp(t, srv.URL).(*FeishuAppChannel), calls
+}
+
+func TestReviewMessageAPIs(t *testing.T) {
+	ch, calls := reviewTestChannel(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		id, emoji string
+		fail      bool
+	}{{"msg", " OnIt ", false}, {"reject", "OnIt", true}, {" ", "OnIt", true}, {"msg", " ", true}} {
+		if err := ch.AddMessageReaction(ctx, tc.id, tc.emoji); (err != nil) != tc.fail {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	for _, tc := range []struct {
+		id         string
+		self, fail bool
+	}{{"self", true, false}, {"other", false, false}, {"user", false, false}, {"http", false, true}, {"api", false, true}, {" ", false, true}} {
+		if got, err := ch.IsMessageFromSelf(ctx, tc.id); got != tc.self || (err != nil) != tc.fail {
+			t.Errorf("%+v: %v %v", tc, got, err)
+		}
+	}
+	if calls.reactions.Load() != 2 || calls.gets.Load() != 5 {
+		t.Fatal("unexpected API calls")
+	}
+}

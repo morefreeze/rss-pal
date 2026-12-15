@@ -333,3 +333,51 @@ func (f *FeishuAppChannel) ListJoinedChats(ctx context.Context) ([]FeishuChat, e
 	})
 	return chats, nil
 }
+
+func (f *FeishuAppChannel) AddMessageReaction(ctx context.Context, messageID, emojiType string) error {
+	messageID, emojiType = strings.TrimSpace(messageID), strings.TrimSpace(emojiType)
+	if messageID == "" || emojiType == "" {
+		return fmt.Errorf("missing message ID or emoji type")
+	}
+	token, err := f.tenantToken(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = f.post(ctx, "/open-apis/im/v1/messages/"+url.PathEscape(messageID)+"/reactions", token, "reaction", map[string]any{"reaction_type": map[string]string{"emoji_type": emojiType}})
+	return err
+}
+
+func (f *FeishuAppChannel) IsMessageFromSelf(ctx context.Context, messageID string) (bool, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return false, fmt.Errorf("missing message ID")
+	}
+	token, err := f.tenantToken(ctx)
+	if err != nil {
+		return false, err
+	}
+	var reply struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Items []struct {
+				Sender struct {
+					ID         string `json:"id"`
+					IDType     string `json:"id_type"`
+					SenderType string `json:"sender_type"`
+				} `json:"sender"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	if err = f.doJSON(ctx, http.MethodGet, "/open-apis/im/v1/messages/"+url.PathEscape(messageID), token, "message_get", nil, 64<<10, &reply); err != nil {
+		return false, err
+	}
+	if reply.Code != 0 {
+		return false, fmt.Errorf("Feishu message_get rejected (code %d)", reply.Code)
+	}
+	if len(reply.Data.Items) == 0 {
+		return false, nil
+	}
+	sender := reply.Data.Items[0].Sender
+	return sender.SenderType == "app" && sender.ID == strings.TrimSpace(f.AppID), nil
+}

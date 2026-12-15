@@ -2,11 +2,13 @@ package opsmonitor
 
 import (
 	"encoding/json"
-	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
 func TestGrowthReview(t *testing.T) {
@@ -53,5 +55,21 @@ func TestReviewImmediateCard(t *testing.T) {
 		if recordGrowthReview(e, dir, "group", "owner").Card != nil {
 			t.Fatal("duplicate replaced final card")
 		}
+	}
+}
+
+func TestReviewPostText(t *testing.T) {
+	post := `{"title":"Title","content":[[{"tag":"at","user_id":"@_user_1"},{"tag":"text","text":"First"}],[{"tag":"a","text":"link"},{"tag":"at","user_name":"Alice","user_id":"@_user_2"}]]}`
+	mentions := []*larkim.MentionEvent{nil, {Key: strPtr("@_user_1")}, {Key: strPtr("@_user_2"), MentionedType: strPtr("user")}}
+	for _, raw := range []string{post, `{"en_us":` + post + "}"} {
+		if text, bot := extractGrowthReviewReplyText("post", raw, mentions); text != "Title\nFirst\nlink@Alice" || !bot {
+			t.Errorf("%q %v", text, bot)
+		}
+	}
+	if text, _ := extractGrowthReviewReplyText("text", `{"text":"@_user_1 @_user_10"}`, append(mentions, &larkim.MentionEvent{Key: strPtr("@_user_10"), MentionedType: strPtr("user")})); text != "@_user_10" {
+		t.Fatal(text)
+	}
+	if text, bot := extractGrowthReviewReplyText("text", `{"text":"@_user_2"}`, mentions[2:]); bot || text != "@_user_2" {
+		t.Fatal("user mention removed")
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -483,5 +485,71 @@ func TestFeishuBotAllowsAnyVisibleUserWhenAdminAllowlistEmpty(t *testing.T) {
 	}
 	if stored, _ := store.Load(context.Background()); stored.ReceiveID != "oc_team" {
 		t.Fatalf("expected oc_team saved, got %+v", stored)
+	}
+}
+
+func TestReviewReplyRouting(t *testing.T) {
+	ch, calls := reviewTestChannel(t)
+	dir := t.TempDir()
+	b := &FeishuAlertBot{Channel: ch, ReviewInboxDir: dir, ReviewChatID: "group", ReviewOpenID: "owner"}
+	ctx := context.Background()
+	for _, id := range []string{"text", "post", "direct", "reject", "other", "api", "stranger", "wrong", "top", "empty", "command", "../bad", "mentionSelf"} {
+		e := makeMessageEvent(id, "group", "group", "user", "owner", "@_user_1 change")
+		m := e.Event.Message
+		m.RootId = strPtr("self")
+		m.Mentions = []*larkim.MentionEvent{{Key: strPtr("@_user_1"), MentionedType: strPtr("bot")}}
+		switch id {
+		case "post":
+			m.MessageType = strPtr("post")
+			m.Content = strPtr(`{"zh_cn":{"content":[[{"tag":"at","user_id":"@_user_1"},{"tag":"text","text":" change"}]]}}`)
+		case "direct", "other", "api", "reject":
+			m.Mentions = nil
+			m.Content = strPtr(`{"text":"change"}`)
+			if id != "reject" {
+				m.RootId = strPtr("root")
+				m.ParentId = strPtr("self")
+			}
+			if id == "other" || id == "api" {
+				m.ParentId = strPtr(id)
+			}
+		case "stranger":
+			e.Event.Sender.SenderId.OpenId = strPtr("stranger")
+		case "wrong":
+			m.ChatId = strPtr("other")
+		case "top":
+			m.RootId = nil
+		case "empty":
+			m.Content = strPtr(`{"text":" @_user_1 "}`)
+		case "command":
+			m.Content = strPtr(`{"text":"@_user_1 /mihomo"}`)
+		case "mentionSelf":
+			m.Mentions[0].MentionedType = nil
+			m.Mentions[0].Id = e.Event.Sender.SenderId
+			m.ParentId = strPtr("user")
+		}
+		if err := b.HandleMessageEvent(ctx, e); (err != nil) != (id == "api") {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if id == "text" || id == "direct" {
+			if err := b.HandleMessageEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			if id == "text" {
+				if ok, err := recordGrowthReviewReply(ctx, ch, e, dir, "group", "owner"); !ok || err != nil {
+					t.Fatalf("duplicate %v %v", ok, err)
+				}
+			}
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "replies"))
+	if err != nil || len(entries) != 4 || calls.gets.Load() != 5 || calls.reactions.Load() != 4 || calls.cards.Load() != 1 {
+		t.Fatalf("files %v err %v gets %d reactions %d cards %d", entries, err, calls.gets.Load(), calls.reactions.Load(), calls.cards.Load())
+	}
+	for _, id := range []string{"text", "post", "direct", "reject"} {
+		data, err := os.ReadFile(filepath.Join(dir, "replies", id+".json"))
+		var rec growthReviewReplyRecord
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.MessageID != id || rec.Text != "change" || rec.ParentID != "self" || rec.MentionedBot != (id == "text" || id == "post") || rec.SenderOpenID != "owner" || rec.ChatID != "group" {
+			t.Errorf("%s: %s %v", id, data, err)
+		}
 	}
 }
