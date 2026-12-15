@@ -45,6 +45,15 @@ TERMINAL_REOPEN_STATUSES = ("approved", "rejected", "ai_rejected", "failed")
 NON_EDITABLE_STATUSES = ("published", "ai_reviewing", "awaiting_qr")
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+def safe_filename_component(value: Any) -> bool:
+    """A single path component derived from an external id."""
+    text = str(value or "")
+    if ".." in text or "/" in text or "\\" in text:
+        return False
+    return bool(SAFE_NAME_RE.fullmatch(text))
 
 
 # ---------------------------------------------------------------------------
@@ -85,9 +94,11 @@ class DialogueConfig:
         self.max_debounce_seconds = float(overrides.get("max_debounce_seconds")
                                           if overrides.get("max_debounce_seconds") is not None
                                           else "5.0")
-        self.wait_timeout = int(overrides.get("wait_timeout")
-                                if overrides.get("wait_timeout") is not None
-                                else env_str("REVIEW_DIALOGUE_WAIT_TIMEOUT", "300"))
+        raw_wait_timeout = int(overrides.get("wait_timeout")
+                               if overrides.get("wait_timeout") is not None
+                               else env_str("REVIEW_DIALOGUE_WAIT_TIMEOUT", "300"))
+        # ``orca agent wait`` accepts at most 600 seconds; keep a sane floor.
+        self.wait_timeout = max(10, min(600, raw_wait_timeout))
         self.dashboard_url = overrides.get("dashboard_url") or env_str(
             "REVIEW_DIALOGUE_DASHBOARD_URL", "http://127.0.0.1:9987")
         self.environment = overrides.get("environment") or "local"
@@ -113,6 +124,14 @@ def _loads_json(text: str) -> dict[str, Any]:
         data = json.loads(text)
     except (ValueError, TypeError) as exc:
         raise OrcaError("orca returned non-JSON output: " + (text or "")[:300]) from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _maybe_json(text: str) -> dict[str, Any]:
+    try:
+        data = json.loads(text or "")
+    except (ValueError, TypeError):
+        return {}
     return data if isinstance(data, dict) else {}
 
 
@@ -215,8 +234,9 @@ def latest_assistant_text(data: dict[str, Any]) -> str:
 
 
 _SESSION_GONE_RE = re.compile(
-    r"(not\s+found|no\s+such|unknown\s+session|session\s+(?:is\s+)?(?:closed|gone|missing)|"
-    r"fenced|conversation was replaced|does not exist|404)", re.I)
+    r"(not\s+found|no\s+such|no\s+agent|unknown\s+(?:agent|session)|agent_unknown|"
+    r"session\s+(?:is\s+)?(?:closed|gone|missing)|fenced|conversation was replaced|"
+    r"does not exist|404)", re.I)
 
 
 class OrcaClient:
@@ -236,14 +256,24 @@ class OrcaClient:
 
     def _json(self, args: list[str], timeout: int | None = None) -> dict[str, Any]:
         proc = self._run(args + ["--json"], timeout=timeout)
-        if getattr(proc, "returncode", 0) != 0:
-            stderr = (getattr(proc, "stderr", "") or "")[:500]
-            stdout = (getattr(proc, "stdout", "") or "")[:500]
-            combined = stderr or stdout
-            if _SESSION_GONE_RE.search(combined):
-                raise SessionInvalidError(combined)
-            raise OrcaError("orca failed (%s): %s" % (proc.returncode, combined))
-        return _loads_json(getattr(proc, "stdout", "") or "")
+        stdout = getattr(proc, "stdout", "") or ""
+        stderr = getattr(proc, "stderr", "") or ""
+        data = _maybe_json(stdout)
+        returncode = getattr(proc, "returncode", 0)
+        # Orca emits structured errors on stdout even with exit code 1, e.g.
+        # {"ok":false,"error":{"code":"agent_unknown","message":"No agent ..."}}.
+        error = data.get("error") if isinstance(data.get("error"), dict) else {}
+        code = str(error.get("code") or data.get("code") or "")
+        message = str(error.get("message") or data.get("message") or "")
+        combined = " ".join([code, message, stderr, stdout])
+        if returncode != 0 or data.get("ok") is False:
+            if code == "agent_unknown" or _SESSION_GONE_RE.search(combined):
+                raise SessionInvalidError(combined[:500])
+            raise OrcaError("orca failed (%s): %s" % (returncode, combined[:500]))
+        if not data:
+            # Successful exit but unparseable/empty JSON: surface a clear error.
+            raise OrcaError("orca returned non-JSON output: " + stdout[:300])
+        return data
 
     def launch_session(self, worktree: str, title: str) -> str:
         data = self._json([
@@ -287,18 +317,23 @@ class OrcaClient:
                       relaunch: Callable[[], str] | None = None) -> dict[str, Any]:
         """Send one turn and return ``{ok, session_id, text, error}``.
 
-        If the session is gone and ``relaunch`` is supplied, rebuild once and
-        retry the same prompt against the fresh session.
+        If the session is gone (detected either on the pre-read or the send)
+        and ``relaunch`` is supplied, rebuild once and retry the same prompt
+        against the fresh session.
         """
-        before_texts = {e.get("text", "") for e in assistant_entries(self.read(session_id, 100))}
         active_session = session_id
         try:
+            before_texts = {e.get("text", "") for e in assistant_entries(self.read(active_session, 100))}
             request_id = self.send(active_session, prompt)
         except SessionInvalidError:
             if relaunch is None:
                 return {"ok": False, "session_id": session_id, "text": "",
                         "error": "Orca 会话已失效且无法自动重建。"}
             active_session = relaunch()
+            try:
+                before_texts = {e.get("text", "") for e in assistant_entries(self.read(active_session, 100))}
+            except OrcaError:
+                before_texts = set()
             request_id = self.send(active_session, prompt)
 
         status = self.wait(request_id)
@@ -618,7 +653,8 @@ class DialogueDaemon:
         }
         if extra:
             record.update(extra)
-        path = self.outbox_pending / f"{int(time.time()*1000)}_{job_id}_{uuid.uuid4().hex[:8]}.json"
+        file_key = job_id if safe_filename_component(job_id) else uuid.uuid4().hex
+        path = self.outbox_pending / f"{int(time.time()*1000)}_{file_key}_{uuid.uuid4().hex[:8]}.json"
         self._atomic_write_json(path, record)
         return path
 
@@ -719,6 +755,20 @@ class DialogueDaemon:
                 except OSError:
                     pass
 
+    def _quarantine_unreadable_pending(self) -> int:
+        """Move corrupt/non-dict pending job files to failed/ so they don't stick."""
+        moved = 0
+        if not self.jobs_pending.is_dir():
+            return 0
+        for path in sorted(self.jobs_pending.glob("*.json")):
+            if self._read_job(path) is None:
+                try:
+                    self._move(path, self.jobs_failed)
+                    moved += 1
+                except OSError:
+                    pass
+        return moved
+
     def _recover_processing(self) -> None:
         """Requeue jobs left in processing by a previous killed run.
 
@@ -737,6 +787,7 @@ class DialogueDaemon:
     def drain(self) -> int:
         """Process every pending group once; return number of groups handled."""
         self.ensure_dirs()
+        self._quarantine_unreadable_pending()
         self._recover_processing()
         handled = 0
         for _ in range(1000):  # safety bound; files are drained until empty

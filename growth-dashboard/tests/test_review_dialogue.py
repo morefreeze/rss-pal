@@ -232,6 +232,15 @@ class FailureAndLockTests(DialogueTestBase):
         self.assertTrue(list((Path(self.root) / "feishu-dialogue-jobs/done").glob("*.json")))
         self.assertTrue(self.outbox_files())
 
+    def test_corrupt_pending_job_is_quarantined(self):
+        pending = Path(self.root) / "feishu-dialogue-jobs/pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        (pending / "not-json.json").write_text("{broken", encoding="utf-8")
+        daemon = self.daemon(FakeOrca())
+        daemon.drain()
+        self.assertTrue((Path(self.root) / "feishu-dialogue-jobs/failed/not-json.json").exists())
+        self.assertFalse((pending / "not-json.json").exists())
+
 
 class PromptTests(unittest.TestCase):
     def test_first_and_followup_prompts_contain_guardrails(self):
@@ -325,6 +334,52 @@ class OrcaClientTests(unittest.TestCase):
         self.assertIn("33333333-3333-4333-8333-333333333333", rename_argv)
         self.assertIn("审核 · X 标题", rename_argv)
         self.assertIn("--json", rename_argv)
+
+    def test_wait_timeout_clamped_to_orca_limits(self):
+        self.assertEqual(DialogueConfig(wait_timeout=99999).wait_timeout, 600)
+        self.assertEqual(DialogueConfig(wait_timeout=1).wait_timeout, 10)
+        self.assertEqual(DialogueConfig(wait_timeout=120).wait_timeout, 120)
+
+    def test_preread_agent_unknown_triggers_single_relaunch(self):
+        unknown = json.dumps({"ok": False,
+                              "error": {"code": "agent_unknown",
+                                        "message": "No agent orca_session_id:old on this Orca."}})
+        fresh_read = json.dumps({"result": {"entries": [
+            {"kind": "message", "role": "assistant", "text": "新回复"}]}})
+        launched = json.dumps({"result": {"outcome": {
+            "handle": "44444444-4444-4444-8444-444444444444"}}})
+        sent = json.dumps({"result": {"requestId": "req-9"}})
+        waited = json.dumps({"result": {"status": "done"}})
+        ok = json.dumps({"ok": True})
+
+        def runner(argv, timeout=None):
+            if argv[1] == "agent" and argv[2] == "read":
+                if argv[3] == "orca_session_id:old":
+                    return SimpleNamespace(returncode=1, stdout=unknown, stderr="")
+                return SimpleNamespace(returncode=0, stdout=fresh_read, stderr="")
+            if argv[1] == "agent" and argv[2] == "launch":
+                return SimpleNamespace(returncode=0, stdout=launched, stderr="")
+            if argv[1] == "chat":
+                return SimpleNamespace(returncode=0, stdout=ok, stderr="")
+            if argv[1] == "agent" and argv[2] == "send":
+                return SimpleNamespace(returncode=0, stdout=sent, stderr="")
+            if argv[1] == "agent" and argv[2] == "wait":
+                return SimpleNamespace(returncode=0, stdout=waited, stderr="")
+            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+        client = OrcaClient(DialogueConfig(orca_bin="/bin/orca", wait_timeout=5), runner=runner)
+        launches = []
+
+        def relaunch():
+            sid = client.launch_session("path:/repo", "审核 · T")
+            launches.append(sid)
+            return sid
+
+        result = client.send_and_wait("orca_session_id:old", "hi", relaunch=relaunch)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["session_id"], "orca_session_id:44444444-4444-4444-8444-444444444444")
+        self.assertEqual(len(launches), 1)
+        self.assertIn("新回复", result["text"])
 
     def test_wait_timeout_returns_readable_error(self):
         def runner(argv, timeout=None):

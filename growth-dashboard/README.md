@@ -93,6 +93,8 @@ Agent 被明确告知：纯提问/讨论只回答、不改稿；修改意见则�
 
 对话期间（job 在 `pending/processing` 或 outbox 在 `pending`）`tick()` 会跳过该稿件的常规卡片同步，避免 Agent 改稿中途被后台抢先原地 PATCH。outbox 单条失败按指数式计数保留重试，超过 5 次移入 `failed/`；未知话题或 JSON 损坏直接移入 `failed/`。
 
+多版本终态时只在**根卡片**（`root_summary`）保留 `审核编号 · <version前20位>`，最新活动回复卡只渲染终态正文与颜色标题、不重复编号，避免 `close_review_topics.py` 在话题面板里匹配到 2 张卡而 `stop`；单卡片话题仍在原卡携带编号。`close_review_topics.py` 关闭前会扫描 `feishu-dialogue-jobs/{pending,processing}` 与 `feishu-dialogue-outbox/pending`，若作业的 `item_id`/`root_id` 仍对应本话题（1800 秒内的新鲜作业）则本轮跳过关闭。修订发卡按 outbox `job_id` 持久化 `pending_revision`，飞书超时重跑复用同一 `version`/`uuid`，靠飞书 uuid 去重避免孤儿卡；外部 `message_id`/`job_id` 拼文件名前统一做 `^[A-Za-z0-9_.-]{1,128}$` 且禁止 `..` 校验，宿主机守护进程会把损坏的 pending 作业隔离到 `failed/`。
+
 在 Mac 宿主机安装守护：
 
 ```bash

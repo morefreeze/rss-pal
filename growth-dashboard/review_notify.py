@@ -9,6 +9,7 @@ Two daemon threads share this module:
   cards (new thread card + disabled old cards).
 """
 import json
+import re
 import secrets
 import mimetypes
 import os
@@ -33,6 +34,16 @@ JOB_SUBDIRS = ("pending", "processing", "done", "failed")
 SEEN_REPLIES_MAX = 500
 OUTBOX_MAX_ATTEMPTS = 5
 REPLY_MAX_CHARS = 3500
+DIALOGUE_JOB_MAX_AGE_SECONDS = 1800
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+def safe_filename_component(value) -> bool:
+    """Validate an external id used to build a single path component."""
+    text = str(value or "")
+    if ".." in text or "/" in text or "\\" in text:
+        return False
+    return bool(SAFE_NAME_RE.fullmatch(text))
 
 
 class _OutboxTopicMissing(Exception):
@@ -133,7 +144,11 @@ class Feishu:
             with urllib.request.urlopen(req, timeout=15) as response:
                 data = json.load(response)
         except urllib.error.HTTPError as exc:
-            data = json.loads(exc.read())
+            raw = exc.read()
+            try:
+                data = json.loads(raw)
+            except (ValueError, TypeError):
+                raise RuntimeError(f"Feishu HTTP {exc.code}") from None
         if data.get("code") != 0:
             with self._lock:
                 self.expires = 0
@@ -151,7 +166,8 @@ class Feishu:
         body = head.encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
         return self.request("images", body, mime="multipart/form-data; boundary=" + boundary)["image_key"]
 
-    def build_card(self, item, state, *, disabled=False, root_summary=False):
+    def build_card(self, item, state, *, disabled=False, root_summary=False,
+                   include_code=True):
         """Build the interactive card payload (without transport metadata)."""
         status = item["status"]
         platform = platform_name(item)
@@ -202,7 +218,7 @@ class Feishu:
                  "value": {"action": "growth_review", "version": version, "decision": decision,
                            "title": (item.get("title") or platform)[:100]}}
                 for decision, text, style in [("approved", "通过", "primary"), ("rejected", "驳回", "danger")]]})
-        if status in ("approved", "rejected"):
+        if include_code and status in ("approved", "rejected"):
             elements.append({"tag": "div", "text": plain_text("审核编号 · " + version[:20])})
         card = {"config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
                 "header": {"template": STATUS_COLORS.get(status, "grey"),
@@ -211,8 +227,9 @@ class Feishu:
         return card
 
     def card(self, item, state, *, target_message=None, reply_in_thread=False,
-             disabled=False, root_summary=False):
-        card = self.build_card(item, state, disabled=disabled, root_summary=root_summary)
+             disabled=False, root_summary=False, include_code=True):
+        card = self.build_card(item, state, disabled=disabled,
+                               root_summary=root_summary, include_code=include_code)
         payload = {"content": json.dumps(card, ensure_ascii=False)}
 
         if target_message:
@@ -253,9 +270,10 @@ class Feishu:
 
     def remind(self, state, hours, scheduled):
         text = f'<at user_id="{self.reviewer}">刘晨星</at> 这篇稿件还未审核，距计划发布（{scheduled}）剩余有效时间不超过 {hours} 小时。'
-        self.request("messages/" + state["message"] + "/reply",
-                     {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False),
-                      "reply_in_thread": True, "uuid": state["version"][:30] + str(hours)})
+        data = self.request("messages/" + state["message"] + "/reply",
+                            {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False),
+                             "reply_in_thread": True, "uuid": state["version"][:30] + str(hours)})
+        return data.get("message_id")
 
 
 def remaining(now, scheduled):
@@ -375,13 +393,24 @@ class Notifier:
         except (OSError, ValueError):
             return None
 
-    def _active_dialogue_ids_locked(self):
-        """Item ids with an unfinished host job or a pending outbox result."""
+    def _active_dialogue_ids_locked(self, max_age=DIALOGUE_JOB_MAX_AGE_SECONDS):
+        """Item ids with an unfinished host job or a pending outbox result.
+
+        Job files older than ``max_age`` are treated as stale and no longer
+        freeze regular card sync (a crashed daemon may leave them behind).
+        """
+        now = time.time()
         active = set()
         for sub in ("pending", "processing"):
             directory = self.job_dirs[sub]
             if directory.is_dir():
                 for path in directory.glob("*.json"):
+                    try:
+                        age = now - path.stat().st_mtime
+                    except OSError:
+                        age = 0
+                    if age > max_age:
+                        continue
                     data = self._read_json_file(path)
                     if data and data.get("item_id"):
                         active.add(str(data["item_id"]))
@@ -402,6 +431,10 @@ class Notifier:
                 continue
             message_id = str(reply.get("message_id") or reply.get("messageId") or "")
             if not message_id or message_id in seen:
+                continue
+            # External ids become filename components; reject path traps.
+            if not safe_filename_component(message_id):
+                seen[message_id] = True
                 continue
             root_id = str(reply.get("root_id") or reply.get("rootId")
                           or reply.get("thread_id") or "")
@@ -491,13 +524,33 @@ class Notifier:
                     report(item_id, exc)
 
     # ------------------------------------------------------- revised cards
-    def publish_revised_card(self, item, state, now=None):
-        """Send a new active card in-thread, then disable every old card."""
+    def publish_revised_card(self, item, state, now=None, stable_key=None):
+        """Send a new active card in-thread, then disable every old card.
+
+        ``stable_key`` (the outbox job id) makes a retried send reuse the same
+        version/uuid so Feishu's uuid idempotency prevents duplicate orphan
+        cards after a timeout.
+        """
         with self._lock:
+            pending = state.get("pending_revision")
+            if not isinstance(pending, dict):
+                pending = None
+            if stable_key and pending and pending.get("key") == stable_key \
+                    and pending.get("version"):
+                new_version = str(pending["version"])
+            else:
+                new_version = secrets.token_hex(32)
+                if stable_key:
+                    # Persist before the network send so a retry after a timeout
+                    # reuses the identical uuid.
+                    state["pending_revision"] = {
+                        "key": stable_key, "version": new_version,
+                        "created_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                    self.save()
             images = [str(self.client.upload(path))
                       for path in review_assets(self.directory, item)]
             digest = review_digest(self.directory, get_queue_item(self.directory, item["id"]))
-            new_version = secrets.token_hex(32)
 
             # Switch the version before sending so a millisecond-window click on
             # an old card is rejected by the version check.
@@ -520,6 +573,9 @@ class Notifier:
             bot_messages = state.setdefault("bot_messages", [])
             if new_msg_id not in bot_messages:
                 bot_messages.append(new_msg_id)
+            # Card accepted: the revision is no longer pending, so a later job
+            # starts a fresh version.
+            state.pop("pending_revision", None)
             self.save()
 
             # Disable all previous cards. Failures are logged and retried by
@@ -584,7 +640,8 @@ class Notifier:
                             # outbox; guard here as well for direct/manual files.
                             from publish_queue import update_queue_item
                             item = update_queue_item(self.directory, item_id, {"reopen": True})
-                        self.publish_revised_card(item, topic, datetime.now(CST))
+                        self.publish_revised_card(item, topic, datetime.now(CST),
+                                                  stable_key=job_id)
 
                 self._move_file(path, self.outbox_dirs["done"])
                 drained += 1
@@ -682,12 +739,17 @@ class Notifier:
                 if status in ("approved", "rejected"):
                     if state.get("resolved") != status:
                         active_message = state.get("active_message") or state.get("message")
-                        # Full terminal card on the latest active card.
-                        self.client.card(item, state, target_message=active_message)
+                        root_message = state.get("message")
+                        multi_version = bool(active_message and root_message
+                                             and active_message != root_message)
+                        # Full terminal card on the latest active card. In a
+                        # multi-version topic the code lives only on the root
+                        # summary so close_review_topics sees exactly one match.
+                        self.client.card(item, state, target_message=active_message,
+                                         include_code=not multi_version)
                         # Sync the root card to a terminal summary so the host
                         # topic closer still matches title + 审核编号.
-                        root_message = state.get("message")
-                        if active_message and root_message and active_message != root_message:
+                        if multi_version:
                             self.client.card(item, state, target_message=root_message, root_summary=True)
                         mid = self.client.result(state, status)
                         if isinstance(mid, str) and mid and mid not in state.setdefault("bot_messages", []):
@@ -745,7 +807,10 @@ class Notifier:
                 self.save()
                 print("Review card synced", key, flush=True)
             elif scheduled > now and hours and hours < (state.get("last") or 99):
-                self.client.remind(state, hours, item["scheduled_at"])
+                remind_mid = self.client.remind(state, hours, item["scheduled_at"])
+                if isinstance(remind_mid, str) and remind_mid \
+                        and remind_mid not in state.setdefault("bot_messages", []):
+                    state["bot_messages"].append(remind_mid)
                 state["last"] = hours
                 self.save()
 

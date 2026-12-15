@@ -1,11 +1,13 @@
+import io
 import json
 import os
 import tempfile
 import time
 import unittest
+import urllib.error
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import review_bridge
 from publish_queue import CST, create_queue_item, get_queue_item, update_queue_item, review_queue_item
@@ -125,6 +127,7 @@ class RecordingClient:
         self.text_replies = []
         self.result_calls = []
         self.remind_calls = []
+        self.remind_ids = []
         self.ensure_auth_count = 0
         self._root_n = 0
         self._thread_n = 0
@@ -141,10 +144,11 @@ class RecordingClient:
         return "img_" + os.path.basename(str(path))
 
     def card(self, item, state, *, target_message=None, reply_in_thread=False,
-             disabled=False, root_summary=False):
+             disabled=False, root_summary=False, include_code=True):
         rec = {"item_id": item.get("id"), "target": target_message,
                "reply_in_thread": reply_in_thread, "disabled": disabled,
-               "root_summary": root_summary, "version": state.get("version"),
+               "root_summary": root_summary, "include_code": include_code,
+               "version": state.get("version"),
                "active": state.get("active_message"), "message": state.get("message")}
         self.calls.append(rec)
         if target_message:
@@ -174,6 +178,9 @@ class RecordingClient:
 
     def remind(self, state, hours, scheduled):
         self.remind_calls.append((hours, scheduled))
+        mid = f"om_remind_{len(self.remind_ids) + 1}"
+        self.remind_ids.append(mid)
+        return mid
 
 
 def seed_topic(testcase, client=None, platform="x", title="测试标题"):
@@ -350,6 +357,11 @@ class TerminalSyncTests(unittest.TestCase):
                 active_calls = [c for c in client.calls if c["target"] == active
                                 and not c["root_summary"] and not c["disabled"]]
                 self.assertEqual(len(active_calls), 1)
+                # P1-2: the multi-version active card must not repeat the code.
+                self.assertFalse(active_calls[0]["include_code"])
+                root_call = [c for c in client.calls if c["target"] == "om_root_1"
+                             and c["root_summary"]][0]
+                self.assertTrue(root_call["include_code"])
                 item = get_queue_item(root, "item1")
                 feishu = Feishu()
                 card = feishu.build_card(item, topic, root_summary=True)
@@ -360,10 +372,15 @@ class TerminalSyncTests(unittest.TestCase):
                 body_text = json.dumps(card, ensure_ascii=False)
                 self.assertIn("审核编号 · " + version[:20], body_text)
                 self.assertNotIn("action", body_text)
-                full = feishu.build_card(item, topic)
-                self.assertEqual(full["header"]["template"], color)
-                self.assertIn("审核编号 · " + version[:20], json.dumps(full, ensure_ascii=False))
-                self.assertNotIn("action", json.dumps(full, ensure_ascii=False))
+                # Active reply card renders the terminal colour/title but no code.
+                active_card = feishu.build_card(item, topic, include_code=False)
+                self.assertEqual(active_card["header"]["template"], color)
+                active_text = json.dumps(active_card, ensure_ascii=False)
+                self.assertNotIn("审核编号 ·", active_text)
+                self.assertNotIn("action", active_text)
+                # Single-card topics still carry the code by default.
+                single = feishu.build_card(item, topic)
+                self.assertIn("审核编号 · " + version[:20], json.dumps(single, ensure_ascii=False))
                 self.assertEqual(client.result_calls[-1][1], decision)
 
 
@@ -476,6 +493,103 @@ class BridgeTests(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertGreaterEqual(elapsed, 0.25)
         self.assertEqual(out["fingerprint"], fp)
+
+
+class RemindReplyTests(unittest.TestCase):
+    def test_reply_directly_to_remind_message_is_enqueued(self):
+        root, client, n = seed_topic(self)
+        # Dec 14 14:00 is exactly the 12-work-hour remind threshold.
+        n.tick(at(14, 14))
+        self.assertTrue(client.remind_ids, "expected a remind to be sent")
+        remind_id = client.remind_ids[0]
+        topic = n.state["topics"]["item1"]
+        self.assertIn(remind_id, topic["bot_messages"])
+
+        # Reviewer replies to the remind card without @-mentioning the bot.
+        client.sync_value = {"decisions": {}, "replies": [{
+            "message_id": "om_after_remind", "root_id": "om_root_1",
+            "parent_id": remind_id, "create_time": "1734000000100",
+            "text": "收到，我看下"}]}
+        n.tick(at(14, 15))
+        pending = list((Path(root) / "feishu-dialogue-jobs/pending").glob("*.json"))
+        self.assertTrue(any("om_after_remind" in p.name for p in pending))
+
+
+class RevisionIdempotencyTests(unittest.TestCase):
+    class FlakyRevisionClient(RecordingClient):
+        def __init__(self):
+            super().__init__()
+            self.fail_next_thread_card = True
+            self.attempted_versions = []
+
+        def card(self, item, state, **kwargs):
+            if kwargs.get("reply_in_thread"):
+                self.attempted_versions.append(state.get("version"))
+                if self.fail_next_thread_card:
+                    self.fail_next_thread_card = False
+                    raise RuntimeError("simulated feishu timeout")
+            return super().card(item, state, **kwargs)
+
+    def test_retry_reuses_version_and_uuid(self):
+        root, client, n = seed_topic(self, self.FlakyRevisionClient())
+        write_json(Path(root) / "feishu-dialogue-outbox/pending/rev1.json",
+                   {"job_id": "rev1", "item_id": "item1", "root_id": "om_root_1",
+                    "reply_text": "改好", "revised": True})
+        n.drain_outbox()  # first send times out after pending_revision persisted
+        state = n.state["topics"]["item1"]
+        self.assertIn("pending_revision", state)
+        version = state["pending_revision"]["version"]
+        self.assertTrue(list((Path(root) / "feishu-dialogue-outbox/pending").glob("rev1*.json")))
+
+        n.drain_outbox()  # retry with the same job_id
+        state = n.state["topics"]["item1"]
+        self.assertNotIn("pending_revision", state)
+        # Both the failed attempt and the successful retry reused one version.
+        self.assertEqual(client.attempted_versions, [version, version])
+        self.assertTrue(list((Path(root) / "feishu-dialogue-outbox/done").glob("rev1*.json")))
+
+
+class DialogueActiveAgeAndNameTests(unittest.TestCase):
+    def test_stale_job_over_age_does_not_freeze_sync(self):
+        root, client, n = seed_topic(self)
+        job_path = Path(root) / "feishu-dialogue-jobs/pending/stale.json"
+        write_json(job_path, {"job_id": "stale", "item_id": "item1", "root_id": "om_root_1"})
+        old = time.time() - 2000
+        os.utime(job_path, (old, old))
+        calls_before = len(client.calls)
+        update_queue_item(root, "item1", {"body": "迟到的修改"})
+        n.tick(at(14, 10))
+        self.assertGreater(len(client.calls), calls_before)
+
+    def test_fresh_job_still_freezes_sync(self):
+        root, client, n = seed_topic(self)
+        write_json(Path(root) / "feishu-dialogue-jobs/pending/fresh.json",
+                   {"job_id": "fresh", "item_id": "item1", "root_id": "om_root_1"})
+        calls_before = len(client.calls)
+        update_queue_item(root, "item1", {"body": "正在改"})
+        n.tick(at(14, 10))
+        self.assertEqual(len(client.calls), calls_before)
+
+    def test_unsafe_message_id_is_not_written(self):
+        root, client, n = seed_topic(self)
+        client.sync_value = {"decisions": {}, "replies": [{
+            "message_id": "../../etc/passwd", "root_id": "om_root_1",
+            "parent_id": "om_root_1", "mentioned_bot": True}]}
+        n.tick(at(14, 10))
+        self.assertEqual(list((Path(root) / "feishu-dialogue-jobs/pending").glob("*.json")), [])
+
+
+class FeishuHttpErrorTests(unittest.TestCase):
+    def test_non_json_http_error_raises_runtime_error(self):
+        api = Feishu()
+        api.token = "tok"
+        error = urllib.error.HTTPError(
+            "https://open.feishu.cn/x", 502, "Bad Gateway", {},
+            io.BytesIO(b"<html>bad gateway</html>"))
+        with patch("urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(RuntimeError) as ctx:
+                api.request("messages/x", {})
+        self.assertIn("Feishu HTTP 502", str(ctx.exception))
 
 
 if __name__ == "__main__":
