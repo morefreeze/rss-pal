@@ -7,6 +7,60 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / ".orca-workflow"
 SESSION = "rss-pal-close-reviews"
+DIALOGUE_JOB_MAX_AGE_SECONDS = 1800
+
+
+def _read_json_file(path):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def active_dialogue_refs(root=ROOT, now=None, max_age=DIALOGUE_JOB_MAX_AGE_SECONDS):
+    """Return (item_ids, root_ids) with unfinished dialogue/outbox work.
+
+    Fresh pending/processing jobs and pending outbox results mean a human or
+    agent turn is still in flight; the closer must not close that topic.
+    Stale job files older than ``max_age`` are ignored so a crashed daemon can't
+    block closing forever.
+    """
+    now = time.time() if now is None else now
+    item_ids, root_ids = set(), set()
+    directories = (
+        root / "feishu-dialogue-jobs" / "pending",
+        root / "feishu-dialogue-jobs" / "processing",
+        root / "feishu-dialogue-outbox" / "pending",
+    )
+    for directory in directories:
+        if not directory.is_dir():
+            continue
+        for path in directory.glob("*.json"):
+            try:
+                if now - path.stat().st_mtime > max_age:
+                    continue
+            except OSError:
+                pass
+            data = _read_json_file(path)
+            if not data:
+                continue
+            if data.get("item_id"):
+                item_ids.add(str(data["item_id"]))
+            if data.get("root_id"):
+                root_ids.add(str(data["root_id"]))
+    return item_ids, root_ids
+
+
+def topic_has_active_dialogue(item_id, topic, refs):
+    item_ids, root_ids = refs
+    if item_id and str(item_id) in item_ids:
+        return True
+    for key in ("message", "active_message"):
+        value = topic.get(key)
+        if value and str(value) in root_ids:
+            return True
+    return False
 
 
 def browser(*args):
@@ -122,9 +176,14 @@ def main():
     closed = ROOT / "feishu-closed-topics"
     if not state_path.exists():
         return
-    for topic in json.loads(state_path.read_text())["topics"].values():
+    topics = json.loads(state_path.read_text())["topics"]
+    dialogue_refs = active_dialogue_refs(ROOT)
+    for item_id, topic in topics.items():
         status = topic.get("resolved")
         if status not in ("approved", "rejected") or not topic.get("message"):
+            continue
+        if topic_has_active_dialogue(item_id, topic, dialogue_refs):
+            print("Close deferred (dialogue active)", item_id, flush=True)
             continue
         version = topic["version"]
         marker = closed / version

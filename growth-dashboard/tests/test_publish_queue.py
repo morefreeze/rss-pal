@@ -159,6 +159,58 @@ class PublishQueueUnitTest(unittest.TestCase):
         self.assertTrue(created["awaiting_human_approval"])
 
 
+class ReopenExpandedStatusesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.now = datetime(2026, 12, 9, 12, 0, tzinfo=CST)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _item(self) -> str:
+        created = create_queue_item(
+            self.tmpdir.name,
+            {"platform": "x", "title": "标题", "body": "正文",
+             "scheduled_at": "2026-12-10 10:00"},
+            now_cst=self.now,
+        )
+        return created["id"]
+
+    def test_reopen_resets_approved_rejected_ai_rejected_failed(self) -> None:
+        for status in ("approved", "rejected", "ai_rejected", "failed"):
+            item_id = self._item()
+            # Drive the item into the target terminal/failed state.
+            if status in ("approved", "rejected"):
+                review_queue_item(self.tmpdir.name, item_id, decision=status,
+                                  now_cst=self.now)
+            else:
+                # ai_rejected / failed are set directly in the persisted doc.
+                path = os.path.join(self.tmpdir.name, "publish-queue.json")
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                doc["items"][-1]["status"] = status
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(doc, f, ensure_ascii=False)
+            updated = update_queue_item(
+                self.tmpdir.name, item_id,
+                {"body": "修改后的正文", "reopen": True}, now_cst=self.now,
+            )
+            self.assertEqual(updated["status"], "pending_review", status)
+            self.assertEqual(updated["human_review"],
+                             {"decision": None, "note": "", "reviewed_at": None}, status)
+
+    def test_reopen_does_not_unlock_published_or_ai_reviewing(self) -> None:
+        from publish_queue import _read_raw_unlocked, _write_raw_unlocked
+        item_id = self._item()
+        for locked_status in ("published", "ai_reviewing", "awaiting_qr"):
+            doc = _read_raw_unlocked(self.tmpdir.name)
+            next(i for i in doc["items"] if i["id"] == item_id)["status"] = locked_status
+            _write_raw_unlocked(self.tmpdir.name, doc, now=self.now)
+            with self.assertRaises(ValueError):
+                update_queue_item(self.tmpdir.name, item_id,
+                                  {"body": "x", "reopen": True}, now_cst=self.now)
+
+
 class PublishQueueHTTPTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()

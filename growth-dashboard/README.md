@@ -44,7 +44,7 @@ curl -s http://127.0.0.1:9988/api/heartbeat
 - 生产 SQL 只读约束与 SSH 安全隔离：`READ_ONLY_FUNNEL_SQL` 强制开启 `SET default_transaction_read_only = on;`（`[db_client.py:READ_ONLY_FUNNEL_SQL]`）；`psql` 以 `-At -q -v ON_ERROR_STOP=1` 执行，标准输出必须同时包含 `JSON_START_MARKER` 与 `JSON_END_MARKER`（`[db_client.py:extract_json_payload]`）；SSH 启用 `BatchMode=yes`、`IdentitiesOnly=yes`，当 `known_hosts` 文件存在时强制 `StrictHostKeyChecking=yes`（`[db_client.py:build_ssh_command]`）；只读挂载的私钥会复制到 `/tmp` 下权限为 `0o600` 的临时文件，并在 `finally` 中删除（`[db_client.py:_prepare_private_key]`、`[db_client.py:ProdDBClient.fetch_live]`）。
 - 线程安全缓存与三级降级：`ProdDBClient.get_metrics` 持有 `self._lock`，在 `cache_ttl_seconds` 内返回 `live_cache`，实时查询失败且已有缓存时降级返回 `live_stale_cache`；当实时与缓存数据均不可用时，`assemble_dashboard_payload` 回退至 `growth-ops-snapshot.json` 中的 `db_snapshot`（`status="fallback"`）（`[db_client.py:ProdDBClient.get_metrics]`、`[server.py:assemble_dashboard_payload]`）。
 - 路径穿越、请求体、CORS 与 XSS 防护：静态资源与队列配图处理器会规范化路径并校验根目录包含关系（越界返回 `403`），队列配图仅放行 `.png`/`.jpg`/`.jpeg`/`.webp`/`.gif` 扩展名（`[server.py:DashboardHandler._serve_static]`、`[server.py:DashboardHandler._serve_queue_asset]`）；JSON 请求体上限 2 MiB 且顶层必须为 `dict`（`[server.py:DashboardHandler._read_json_body]`）；CORS 仅允许 `null`、`https://share.orca.dev`、`http://127.0.0.1:9987` 与 `http://localhost:9987`（`[server.py:DashboardHandler._cors_origin]`）；队列项 ID 拒绝包含 `/`（`[server.py:DashboardHandler.do_GET]`）；审稿页 SSR 注入将 `</` 转义为 `<\/`（`[server.py:DashboardHandler._serve_review_page]`）。
-- 队列互斥锁、原子落盘与状态机约束：所有队列文件读写均持有 `_QUEUE_LOCK`，并通过同目录临时文件 + `os.replace` 原子替换（`[publish_queue.py:_QUEUE_LOCK]`、`[publish_queue.py:_write_raw_unlocked]`）；缺失或损坏的 JSON 自动恢复为 `_default_doc()`（`[publish_queue.py:_read_raw_unlocked]`）；编辑操作要求状态属于 `EDITABLE_STATUSES`（`reopen=True` 可将 `rejected`/`ai_rejected`/`failed` 重置为 `pending_review`），人工审核接受 `approved`/`rejected`/`pending`（`published` 与 `ai_reviewing` 状态禁止变更），已发布（`published`）稿件不可删除；`xiaohongshu`/`wechat` 必须填写非空标题，话题数上限 10 个；`_sanitize_images` 在 `rel.split("/")` 包含 `".."` 时直接丢弃整条图片路径条目（而非仅移除 `..` 路径段）（`[publish_queue.py:_sanitize_images]`）；`lint_queue_item` 生成非阻塞的平台合规告警（`[publish_queue.py:create_queue_item]`、`[publish_queue.py:update_queue_item]`、`[publish_queue.py:review_queue_item]`、`[publish_queue.py:delete_queue_item]`、`[publish_queue.py:lint_queue_item]`）。
+- 队列互斥锁、原子落盘与状态机约束：所有队列文件读写均持有 `_QUEUE_LOCK`，并通过同目录临时文件 + `os.replace` 原子替换（`[publish_queue.py:_QUEUE_LOCK]`、`[publish_queue.py:_write_raw_unlocked]`）；缺失或损坏的 JSON 自动恢复为 `_default_doc()`（`[publish_queue.py:_read_raw_unlocked]`）；编辑操作要求状态属于 `EDITABLE_STATUSES`（`reopen=True` 可将 `approved`/`rejected`/`ai_rejected`/`failed` 重置为 `pending_review` 并清空 `human_review`，但 `published`/`ai_reviewing`/`awaiting_qr` 仍不可编辑），人工审核接受 `approved`/`rejected`/`pending`（`published` 与 `ai_reviewing` 状态禁止变更），已发布（`published`）稿件不可删除；`xiaohongshu`/`wechat` 必须填写非空标题，话题数上限 10 个；`_sanitize_images` 在 `rel.split("/")` 包含 `".."` 时直接丢弃整条图片路径条目（而非仅移除 `..` 路径段）（`[publish_queue.py:_sanitize_images]`）；`lint_queue_item` 生成非阻塞的平台合规告警（`[publish_queue.py:create_queue_item]`、`[publish_queue.py:update_queue_item]`、`[publish_queue.py:review_queue_item]`、`[publish_queue.py:delete_queue_item]`、`[publish_queue.py:lint_queue_item]`）。
 - 日志解析与 SOP 冷却规则：`parse_growth_log` 默认基线 `12` / 目标 `112`（可被日志头正则覆盖），且仅解析 `## 2.` 至下一个 `## ` 之间的 Markdown 表格（`[ops_parser.py:parse_growth_log]`）；`load_ops_state` 计算小红书最近发布时间时排除已限流/拦截条目，并仅在未废弃笔记范围内统计 `all_healthy`（`[ops_parser.py:load_ops_state]`）；`compute_cooldowns` 执行 X（间隔 `≥ 6h` 且单日 `< 4` 条）、小红书（间隔 `≥ 24h` 且仅 `10:30`/`19:30` ±30 分钟黄金档）与即刻（间隔 `≥ 48h` 且避开 `00:00–08:00` 夜间静默期）冷却约束（`[ops_parser.py:compute_cooldowns]`）。
 
 ## Side Effects
@@ -68,3 +68,42 @@ curl -s http://127.0.0.1:9988/api/heartbeat
 机器人保存决定后在回调中直接返回临时彩色卡片。后台通过 SSH 等待新回执（每 0.2 秒检查，最多等待 20 秒后重连），核对版本并写入队列，再恢复完整卡片、回复原话题。绿色表示通过，红色表示驳回。已结束的审核重新打开时使用新话题。
 
 在 Mac 上运行 `python3 install_review_closer.py` 安装当前用户的 LaunchAgent。它监听状态文件更新，并每两分钟重试运行 `python3 close_review_topics.py`。脚本只使用 OpenCLI 独立后台窗口中的飞书网页版，需要群主的 Chrome 登录态和 OpenCLI 扩展。脚本核对群、机器人、审核编号与结果，执行「关闭话题」，回读「重新打开话题」后在 .orca-workflow/feishu-closed-topics 下记录完成标记。网页版不可用或页面校验失败会推迟关闭，不影响已保存的审核结果。
+
+### 话题内 Orca 对话与多版本审核卡片
+
+审核人可以直接在审核话题里回复机器人：后端（P1-1）把话题回复原子写入腾讯云 `review-inbox/replies/*.json`，并对 @机器人 / 回复机器人卡片的消息立即回一个 `OnIt` 表情确认。`review_bridge.py` 用确定性指纹 `fp:<sha256前16位>`（排序后的 decision + reply 文件名）做最长 20 秒、每 0.2 秒一次的长轮询，单文件 JSON 损坏会被跳过；第二个位置参数兼容旧版空值 / 数字 count / 新指纹。
+
+`review_notify.py`（容器内 `FEISHU_REVIEW_ENABLED=1`）维护双守护线程：
+
+- `feishu-review`：长轮询决策与回复、常规卡片同步与催审；
+- `feishu-review-outbox`：每 0.5 秒排空 `.orca-workflow/feishu-dialogue-outbox/pending/`，把宿主机 Orca 的回答即时回写话题，无需等 20 秒 SSH 周期。
+
+回复只会在「@了机器人」或「`parent_id` 命中本话题 `bot_messages`」时入队到 `.orca-workflow/feishu-dialogue-jobs/pending/`，普通群聊回复被拒绝。状态文件 `feishu-review-state.json` 向后兼容：老 `topics` 自动补 `active_message`、`card_history`、`bot_messages`，顶层补 `seen_replies`（最多保留 500 条）。
+
+每个话题由宿主机 `review_dialogue.py` 维护一个**持久化 Orca Chat 会话**（默认 `codex / gpt-6.3-astra / effort=low / --surface chat`，worktree 为当前仓库根 `path:<repo>`），会话句柄记录在宿主机独立的 `.orca-workflow/feishu-dialogue-sessions.json`（不与容器争抢 `feishu-review-state.json`）。同一话题的后续回复复用该会话；会话失效（不存在/关闭/fenced）会自动重建并重试一次。同一话题 2 秒防抖（最长 5 秒）内连发的多条消息会合并成一个有序回合。
+
+Agent 被明确告知：纯提问/讨论只回答、不改稿；修改意见则通过 `PATCH http://127.0.0.1:9987/api/queue/<id>`（或直接改 `.orca-workflow/publish-queue.json`）完成，已驳回或已通过未发布稿件必须带 `"reopen": true`，配图只能写 `.orca-workflow/queue-assets/<id>/`，严禁发布或动其他稿件。回合前后用 `review_digest` + `updated_at` 判定是否改稿；若改了稿却停在 `approved/rejected/ai_rejected/failed`，守护进程自动补一次 `reopen` 转回 `pending_review`。
+
+回合结果原子写入 outbox：
+
+- **纯问答（`revised=false`）**：只在话题内发文本回复，现有审核卡片与按钮完全不变；
+- **发生修改（`revised=true`）**：`publish_revised_card` 重新上传配图、计算新 digest 与新 `version`，先在话题内发送一张新的激活卡片（作为话题回复），随即把版本号切到新版（毫秒窗口内旧卡点击也会被版本校验拒绝），再逐张 PATCH 停用 `card_history` 中所有旧卡（灰色「已更新（旧版已停用）」、无按钮）。单张旧卡 PATCH 失败只记录并由 `reconcile_disabled` 下次重试，不阻塞新卡。连续修订 N 次会保留完整 `card_history`，仅最新一张可操作。
+
+在新卡片上点击通过/驳回时，决策校验对比 `active_message`；终态会把最新活动卡 PATCH 成完整终态卡，并在 `active_message != 根消息` 时把**根卡片** PATCH 成 `root_summary` 终态摘要（终态颜色 + `平台 · 已通过/已驳回 标题` + `审核编号 · <version前20位>`，无按钮），保证 `close_review_topics.py` 仍按根卡片标题与审核编号精准定位并关闭话题；同时发送终态文本回复并记录到 `bot_messages`。
+
+对话期间（job 在 `pending/processing` 或 outbox 在 `pending`）`tick()` 会跳过该稿件的常规卡片同步，避免 Agent 改稿中途被后台抢先原地 PATCH。outbox 单条失败按指数式计数保留重试，超过 5 次移入 `failed/`；未知话题或 JSON 损坏直接移入 `failed/`。
+
+多版本终态时只在**根卡片**（`root_summary`）保留 `审核编号 · <version前20位>`，最新活动回复卡只渲染终态正文与颜色标题、不重复编号，避免 `close_review_topics.py` 在话题面板里匹配到 2 张卡而 `stop`；单卡片话题仍在原卡携带编号。`close_review_topics.py` 关闭前会扫描 `feishu-dialogue-jobs/{pending,processing}` 与 `feishu-dialogue-outbox/pending`，若作业的 `item_id`/`root_id` 仍对应本话题（1800 秒内的新鲜作业）则本轮跳过关闭。修订发卡按 outbox `job_id` 持久化 `pending_revision`，飞书超时重跑复用同一 `version`/`uuid`，靠飞书 uuid 去重避免孤儿卡；外部 `message_id`/`job_id` 拼文件名前统一做 `^[A-Za-z0-9_.-]{1,128}$` 且禁止 `..` 校验，宿主机守护进程会把损坏的 pending 作业隔离到 `failed/`。
+
+在 Mac 宿主机安装守护：
+
+```bash
+cd growth-dashboard
+python3 install_review_dialogue.py
+```
+
+它安装 `top.morefreeze.rss-pal.review-dialogue` LaunchAgent：`WatchPaths` 指向 `.orca-workflow/feishu-dialogue-jobs/pending`，并以 `StartInterval=30`、`ThrottleInterval=2`、`RunAtLoad=true` 兜底；每次运行通过 `fcntl.flock` 保证单实例，排空全部待处理 job 后退出。可用环境变量覆盖 `REVIEW_DIALOGUE_ORCA_BIN`、`REVIEW_DIALOGUE_AGENT`、`REVIEW_DIALOGUE_MODEL`、`REVIEW_DIALOGUE_EFFORT`、`REVIEW_DIALOGUE_WORKTREE`、`REVIEW_DIALOGUE_DEBOUNCE_SECONDS`、`REVIEW_DIALOGUE_WAIT_TIMEOUT`、`REVIEW_DIALOGUE_DASHBOARD_URL`。
+
+飞书应用需要在开放平台开启权限：`im:message:readonly`（读取话题回复/消息内容）与 `im:message.reactions:write_only`（即时 `OnIt` 表情确认），并确保事件订阅包含 `im.message.receive_v1` 与 `card.action.trigger`。
+
+单元测试：`python3 -m unittest discover -s tests -v`（覆盖指纹长轮询、回复入队/竞态、多版本发卡与禁用、终态根卡同步、老状态迁移、outbox 重试、会话复用/重建/防抖、改稿 reopen 与错误回写）。
