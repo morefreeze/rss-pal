@@ -418,8 +418,12 @@ def update_queue_item(
         if target["platform"] in ("xiaohongshu", "wechat") and not target.get("title"):
             raise ValueError("小红书和公众号稿件必须填写标题")
 
-        # If user edited a previously rejected/failed post and asked to reopen or didn't specify status
-        if payload.get("reopen") is True and target.get("status") in ("rejected", "ai_rejected", "failed"):
+        # If user edited a previously approved/rejected/failed post and asked to
+        # reopen (or the host dialogue guard forces it), restore the review queue.
+        # published / ai_reviewing / awaiting_qr remain non-editable via the guard above.
+        if payload.get("reopen") is True and target.get("status") in (
+            "approved", "rejected", "ai_rejected", "failed"
+        ):
             target["status"] = "pending_review"
             target["human_review"] = {"decision": None, "note": "", "reviewed_at": None}
 
