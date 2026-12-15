@@ -106,7 +106,7 @@ func extractGrowthReviewReplyText(msgType, rawContent string, mentions []*larkim
 			continue
 		}
 		kind, key := derefString(m.MentionedType), derefString(m.Key)
-		if strings.EqualFold(kind, "bot") || (kind == "" && key != "") {
+		if strings.EqualFold(kind, "bot") {
 			mentionedBot = true
 			if key != "" {
 				keys[key] = true
@@ -196,15 +196,7 @@ func recordGrowthReviewReply(ctx context.Context, ch *FeishuAppChannel, event *l
 	if root == "" || !reviewMessageID.MatchString(id) {
 		return false, nil
 	}
-	// Older events omit mentioned_type. Exclude self mentions before applying the key fallback.
-	mentions := make([]*larkim.MentionEvent, 0, len(msg.Mentions))
-	for _, m := range msg.Mentions {
-		if m != nil && derefString(m.MentionedType) == "" && m.Id != nil && derefString(m.Id.OpenId) == reviewer {
-			continue
-		}
-		mentions = append(mentions, m)
-	}
-	text, mentioned := extractGrowthReviewReplyText(derefString(msg.MessageType), derefString(msg.Content), mentions)
+	text, mentioned := extractGrowthReviewReplyText(derefString(msg.MessageType), derefString(msg.Content), msg.Mentions)
 	if text == "" {
 		return false, nil
 	}
@@ -217,6 +209,14 @@ func recordGrowthReviewReply(ctx context.Context, ch *FeishuAppChannel, event *l
 			return false, nil
 		}
 		self, err := ch.IsMessageFromSelf(ctx, parent)
+		if err != nil && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+				self, err = ch.IsMessageFromSelf(ctx, parent)
+			}
+		}
 		if err != nil {
 			log.Printf("growth review parent lookup failed: %v", err)
 			return false, err
@@ -227,8 +227,12 @@ func recordGrowthReviewReply(ctx context.Context, ch *FeishuAppChannel, event *l
 	}
 	record := growthReviewReplyRecord{MessageID: id, RootID: root, ParentID: parent, ThreadID: derefString(msg.ThreadId), ChatID: chat, SenderOpenID: reviewer, Text: text, MentionedBot: mentioned, CreateTime: derefString(msg.CreateTime)}
 	replies := filepath.Join(dir, "replies")
-	if err := os.MkdirAll(replies, 0700); err != nil {
+	if err := os.MkdirAll(replies, 0755); err != nil {
 		return false, err
+	}
+	// The host bridge runs as a different user. Repair older root-only directories too.
+	if err := os.Chmod(replies, 0755); err != nil {
+		log.Printf("growth review replies chmod failed: %v", err)
 	}
 	f, err := os.CreateTemp(replies, ".reply-*")
 	if err != nil {

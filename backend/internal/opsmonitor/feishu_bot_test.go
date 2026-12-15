@@ -493,7 +493,7 @@ func TestReviewReplyRouting(t *testing.T) {
 	dir := t.TempDir()
 	b := &FeishuAlertBot{Channel: ch, ReviewInboxDir: dir, ReviewChatID: "group", ReviewOpenID: "owner"}
 	ctx := context.Background()
-	for _, id := range []string{"text", "post", "direct", "reject", "other", "api", "stranger", "wrong", "top", "empty", "command", "../bad", "mentionSelf"} {
+	for _, id := range []string{"text", "post", "direct", "reject", "other", "api", "stranger", "wrong", "top", "empty", "command", "../bad", "mentionSelf", "mentionOther"} {
 		e := makeMessageEvent(id, "group", "group", "user", "owner", "@_user_1 change")
 		m := e.Event.Message
 		m.RootId = strPtr("self")
@@ -522,6 +522,10 @@ func TestReviewReplyRouting(t *testing.T) {
 			m.Content = strPtr(`{"text":" @_user_1 "}`)
 		case "command":
 			m.Content = strPtr(`{"text":"@_user_1 /mihomo"}`)
+		case "mentionOther":
+			m.Mentions[0].MentionedType = strPtr("")
+			m.Mentions[0].Id = &larkim.UserId{OpenId: strPtr("other")}
+			m.ParentId = strPtr("user")
 		case "mentionSelf":
 			m.Mentions[0].MentionedType = nil
 			m.Mentions[0].Id = e.Event.Sender.SenderId
@@ -542,7 +546,7 @@ func TestReviewReplyRouting(t *testing.T) {
 		}
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "replies"))
-	if err != nil || len(entries) != 4 || calls.gets.Load() != 5 || calls.reactions.Load() != 4 || calls.cards.Load() != 1 {
+	if err != nil || len(entries) != 4 || calls.gets.Load() != 7 || calls.reactions.Load() != 4 || calls.cards.Load() != 1 {
 		t.Fatalf("files %v err %v gets %d reactions %d cards %d", entries, err, calls.gets.Load(), calls.reactions.Load(), calls.cards.Load())
 	}
 	for _, id := range []string{"text", "post", "direct", "reject"} {
@@ -551,5 +555,50 @@ func TestReviewReplyRouting(t *testing.T) {
 		if err != nil || json.Unmarshal(data, &rec) != nil || rec.MessageID != id || rec.Text != "change" || rec.ParentID != "self" || rec.MentionedBot != (id == "text" || id == "post") || rec.SenderOpenID != "owner" || rec.ChatID != "group" {
 			t.Errorf("%s: %s %v", id, data, err)
 		}
+	}
+}
+
+func TestReviewRetryAndReplay(t *testing.T) {
+	for _, parent := range []string{"retry", "replay"} {
+		t.Run(parent, func(t *testing.T) {
+			ch, calls := reviewTestChannel(t)
+			dir := t.TempDir()
+			replies := filepath.Join(dir, "replies")
+			t.Setenv("REVIEW_INBOX_DIR", " "+dir+" ")
+			t.Setenv("REVIEW_CHAT_ID", " group\n")
+			t.Setenv("REVIEW_OPEN_ID", " owner ")
+			bot := &FeishuAlertBot{Channel: ch}
+			e := makeMessageEvent("reply", "group", "group", "user", "owner", "change")
+			e.Event.Message.RootId = strPtr(parent)
+			ctx := context.Background()
+			wantGets := int32(2)
+			if parent == "replay" {
+				if err := bot.HandleMessageEvent(ctx, e); err == nil || calls.gets.Load() != 2 || calls.reactions.Load() != 0 {
+					t.Fatalf("expected two failed attempts, got %v", err)
+				}
+				if _, err := os.Stat(replies); !os.IsNotExist(err) {
+					t.Fatalf("unexpected inbox: %v", err)
+				}
+				if err := os.Mkdir(replies, 0700); err != nil {
+					t.Fatal(err)
+				}
+				wantGets++
+			}
+			if err := bot.HandleMessageEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			if calls.gets.Load() != wantGets || calls.reactions.Load() != 1 {
+				t.Fatalf("gets=%d reactions=%d", calls.gets.Load(), calls.reactions.Load())
+			}
+			for path, mode := range map[string]os.FileMode{replies: 0755, filepath.Join(replies, "reply.json"): 0644} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != mode {
+					t.Errorf("%s mode=%o", path, info.Mode().Perm())
+				}
+			}
+		})
 	}
 }

@@ -426,6 +426,14 @@ func reviewTestChannel(t *testing.T) (*FeishuAppChannel, *reviewCalls) {
 			id, kind := "test-app", "app"
 			switch path {
 			case "/self":
+			case "/large":
+				fmt.Fprintf(w, `{"code":0,"data":{"items":[{"body":{"content":%q},"sender":{"sender_type":"app","id":"test-app"}}]}}`, strings.Repeat("x", 128<<10))
+				return
+			case "/retry", "/replay":
+				if calls.gets.Load() == 1 || (path == "/replay" && calls.gets.Load() == 2) {
+					w.WriteHeader(503)
+					return
+				}
 			case "/other":
 				id = "another-app"
 			case "/user":
@@ -469,5 +477,12 @@ func TestReviewMessageAPIs(t *testing.T) {
 	}
 	if calls.reactions.Load() != 2 || calls.gets.Load() != 5 {
 		t.Fatal("unexpected API calls")
+	}
+}
+
+func TestReviewLargeParent(t *testing.T) {
+	ch, _ := reviewTestChannel(t)
+	if self, err := ch.IsMessageFromSelf(context.Background(), "large"); err != nil || !self {
+		t.Fatalf("self=%v err=%v", self, err)
 	}
 }

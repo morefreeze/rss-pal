@@ -60,7 +60,7 @@ func TestReviewImmediateCard(t *testing.T) {
 
 func TestReviewPostText(t *testing.T) {
 	post := `{"title":"Title","content":[[{"tag":"at","user_id":"@_user_1"},{"tag":"text","text":"First"}],[{"tag":"a","text":"link"},{"tag":"at","user_name":"Alice","user_id":"@_user_2"}]]}`
-	mentions := []*larkim.MentionEvent{nil, {Key: strPtr("@_user_1")}, {Key: strPtr("@_user_2"), MentionedType: strPtr("user")}}
+	mentions := []*larkim.MentionEvent{nil, {Key: strPtr("@_user_1"), MentionedType: strPtr("BOT")}, {Key: strPtr("@_user_2"), MentionedType: strPtr("user")}}
 	for _, raw := range []string{post, `{"en_us":` + post + "}"} {
 		if text, bot := extractGrowthReviewReplyText("post", raw, mentions); text != "Title\nFirst\nlink@Alice" || !bot {
 			t.Errorf("%q %v", text, bot)

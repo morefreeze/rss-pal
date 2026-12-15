@@ -357,8 +357,6 @@ func (f *FeishuAppChannel) IsMessageFromSelf(ctx context.Context, messageID stri
 		return false, err
 	}
 	var reply struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
 		Data struct {
 			Items []struct {
 				Sender struct {
@@ -369,11 +367,8 @@ func (f *FeishuAppChannel) IsMessageFromSelf(ctx context.Context, messageID stri
 			} `json:"items"`
 		} `json:"data"`
 	}
-	if err = f.doJSON(ctx, http.MethodGet, "/open-apis/im/v1/messages/"+url.PathEscape(messageID), token, "message_get", nil, 64<<10, &reply); err != nil {
+	if err = f.doJSON(ctx, http.MethodGet, "/open-apis/im/v1/messages/"+url.PathEscape(messageID), token, "message_get", nil, 2<<20, &reply); err != nil {
 		return false, err
-	}
-	if reply.Code != 0 {
-		return false, fmt.Errorf("Feishu message_get rejected (code %d)", reply.Code)
 	}
 	if len(reply.Data.Items) == 0 {
 		return false, nil

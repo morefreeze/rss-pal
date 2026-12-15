@@ -150,12 +150,22 @@ func (b *FeishuAlertBot) HandleMessageEvent(ctx context.Context, event *larkim.P
 	if dedupKey == "" && event.EventV2Base != nil && event.EventV2Base.Header != nil {
 		dedupKey = strings.TrimSpace(event.EventV2Base.Header.EventID)
 	}
+	if reviewReply {
+		now := b.now()
+		b.dedupMu.Lock()
+		seen := now.Before(b.seen[dedupKey])
+		b.dedupMu.Unlock()
+		if seen {
+			return nil
+		}
+		saved, err := recordGrowthReviewReply(ctx, b.Channel, event, b.reviewInboxDir(), b.reviewChatID(), b.reviewOpenID())
+		if saved && err == nil {
+			b.markSeen(dedupKey)
+		}
+		return err
+	}
 	if b.markSeen(dedupKey) {
 		return nil
-	}
-	if reviewReply {
-		_, err := recordGrowthReviewReply(ctx, b.Channel, event, b.reviewInboxDir(), b.reviewChatID(), b.reviewOpenID())
-		return err
 	}
 	chatID := derefString(msg.ChatId)
 	if chatID == "" {
@@ -736,22 +746,25 @@ func StartFeishuAlertBot(db *sql.DB) func() {
 }
 
 func (b *FeishuAlertBot) reviewInboxDir() string {
-	if b.ReviewInboxDir != "" {
-		return b.ReviewInboxDir
+	if value := strings.TrimSpace(b.ReviewInboxDir); value != "" {
+		return value
+	}
+	if dir := strings.TrimSpace(os.Getenv("REVIEW_INBOX_DIR")); dir != "" {
+		return dir
 	}
 	return "/review-inbox"
 }
 
 func (b *FeishuAlertBot) reviewChatID() string {
-	if b.ReviewChatID != "" {
-		return b.ReviewChatID
+	if value := strings.TrimSpace(b.ReviewChatID); value != "" {
+		return value
 	}
-	return os.Getenv("REVIEW_CHAT_ID")
+	return strings.TrimSpace(os.Getenv("REVIEW_CHAT_ID"))
 }
 
 func (b *FeishuAlertBot) reviewOpenID() string {
-	if b.ReviewOpenID != "" {
-		return b.ReviewOpenID
+	if value := strings.TrimSpace(b.ReviewOpenID); value != "" {
+		return value
 	}
-	return os.Getenv("REVIEW_OPEN_ID")
+	return strings.TrimSpace(os.Getenv("REVIEW_OPEN_ID"))
 }
