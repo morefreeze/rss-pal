@@ -34,6 +34,45 @@ class PublishQueueUnitTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmpdir.cleanup()
 
+    def test_next_cycle_preserves_draft_and_archives_decision(self):
+        root = self.tmpdir.name
+        draft = create_queue_item(root, dict(
+            platform="wechat", title="原稿", body="原文", topics=["阅读"], images=["demo/card.png"],
+            scheduled_at="2026-12-08 20:00", status="approved",
+        ), self.now)
+        payload = dict(next_cycle=True, scheduled_at="2026-12-15 20:00", expected_revision=draft["revision"])
+        for invalid in (dict(expected_revision=None), dict(scheduled_at="2026-12-09 11:30"),
+                        dict(body="覆盖原稿"), dict(expected_revision="old")):
+            with self.assertRaises(ValueError):
+                update_queue_item(root, draft["id"], {**payload, **invalid}, self.now)
+        new = update_queue_item(root, draft["id"], payload, self.now)
+        self.assertEqual(new["status"], "pending_review")
+        self.assertEqual(new["scheduled_at"], payload["scheduled_at"])
+        self.assertFalse(new["is_due"])
+        self.assertIsNone(new["human_review"]["decision"])
+        self.assertEqual(new["review_history"][0]["human_review"]["decision"], "approved")
+        for field in ("id", "title", "body", "topics", "images", "require_human_approval"):
+            self.assertEqual(new[field], draft[field])
+        for revision in (draft["revision"], new["revision"]):
+            with self.assertRaises(ValueError):
+                update_queue_item(root, draft["id"], dict(payload, expected_revision=revision), self.now)
+        self.assertEqual(len(load_queue(root, self.now)["items"]), 1)
+
+    def test_next_cycle_keeps_weekday_and_rechecks_conflict(self):
+        root = self.tmpdir.name
+        old = create_queue_item(root, dict(platform="x", body="晚间稿", scheduled_at="2026-11-22 22:45"), self.now)
+        self.assertEqual(old["next_cycle_at"], "2026-12-13 22:45")
+        payload = dict(next_cycle=True, scheduled_at=old["next_cycle_at"], expected_revision=old["revision"])
+        other = create_queue_item(root, dict(platform="x", body="占位", scheduled_at=old["next_cycle_at"]), self.now)
+        self.assertIsNone(other["next_cycle_at"])
+        with self.assertRaisesRegex(ValueError, "已有排期"):
+            update_queue_item(root, old["id"], payload, self.now)
+        review_queue_item(root, other["id"], "rejected", now_cst=self.now)
+        with self.assertRaisesRegex(ValueError, "排期已变化"):
+            update_queue_item(root, old["id"], payload, self.now + timedelta(days=7))
+        new = update_queue_item(root, old["id"], payload, self.now)
+        self.assertIsNone(new["next_cycle_at"])
+
     def test_crud_and_review_state_transitions(self) -> None:
         created = create_queue_item(
             self.tmpdir.name,
@@ -316,14 +355,17 @@ class PublishQueueHTTPTest(unittest.TestCase):
                 headers={
                     "Origin": origin,
                     "Access-Control-Request-Method": "PATCH",
-                    "Access-Control-Request-Headers": "content-type",
+                    "Access-Control-Request-Headers": "content-type,x-review-revision",
                     "Access-Control-Request-Private-Network": "true",
                 },
             )
             with urllib.request.urlopen(opt_req) as resp:
                 self.assertEqual(resp.status, 204)
                 self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
-                self.assertIn("PATCH", resp.headers.get("Access-Control-Allow-Methods") or "")
+                allowed = {v.strip().lower() for v in resp.headers["Access-Control-Allow-Headers"].split(",")}
+                self.assertTrue({"content-type", "x-review-revision"} <= allowed)
+                for method in ("PATCH", "POST", "DELETE"):
+                    self.assertIn(method, resp.headers["Access-Control-Allow-Methods"])
                 self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
 
             get_req = urllib.request.Request(

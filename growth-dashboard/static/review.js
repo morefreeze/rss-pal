@@ -67,6 +67,37 @@
   const byId = id => document.getElementById(id);
   const root = byId("review-root");
   const reload = byId("review-reload-btn");
+  const embed = window.parent !== window && new URLSearchParams(location.search).get("embed");
+  // Send lifecycle events only. No draft data or approval commands cross frames.
+  function signal(event) {
+    if (embed) window.parent.postMessage("rss-review-" + event, "*");
+  }
+  if (embed) {
+    document.querySelector(".home").removeAttribute("href");
+    const link = document.querySelector(".console");
+    link.remove();
+    if (embed === "queue") {
+      const back = document.createElement("button");
+      back.textContent = "返回总览";
+      back.id = "review-back";
+      back.onclick = () => {
+        if (busy) return;
+        if (editing || hasDraftNote()) {
+          back.textContent = "放弃修改并返回";
+          if (!back.dataset.confirm) {
+            back.dataset.confirm = "yes";
+            setTimeout(() => {
+              delete back.dataset.confirm;
+              back.textContent = "返回总览";
+            }, 3500);
+            return;
+          }
+        }
+        signal("back");
+      };
+      document.querySelector("nav").prepend(back);
+    }
+  }
   const api = "/api/queue/" + encodeURIComponent(getItemId());
   let busy = false;
   let editing = false;
@@ -92,6 +123,10 @@
         <ul>${(a.checklist || []).map(v => `<li>${esc(v)}</li>`).join("")}</ul>` : ""}
       ${p.published_at ? `<p>发布于 ${esc(p.published_at)} ${esc(p.audit_status)}</p>` : ""}
       ${published ? `<a href="${esc(p.url)}" target="_blank" rel="noreferrer">查看已发布文章 ↗</a>` : ""}
+      ${(it.review_history || []).slice().reverse().map(entry => `<p>原排期 ${esc(entry.scheduled_at)} · ${esc(statusMeta(entry).label)}
+        ${entry.human_review?.note ? "<br>" + esc(entry.human_review.note) : ""}
+        ${entry.ai_review?.decision ? "<br>AI 审核 · " + esc(entry.ai_review.decision) : ""}
+        ${entry.publish_result?.error ? "<br>" + esc(entry.publish_result.error) : ""}</p>`).join("")}
       ${it.strategy_note ? `<p>${esc(it.strategy_note)}</p>` : ""}
       <p>创建于 ${esc(it.created_at)}<br>更新于 ${esc(it.updated_at)}<br>${esc(it.id)}</p>
     </details>`;
@@ -114,12 +149,22 @@
       ${it.publish_result?.error ? `<p class="warning">${esc(it.publish_result.error)}</p>` : ""}
       ${pending ? `<p class="hint">${overdue ? "已过排期，批准后可能随即发布。" : ""}${tip}</p>` : ""}
       ${actionable ? `<div id="controls">
+        ${it.next_cycle_at ? `<div class="cycle">
+          <p>已过排期 · 下轮 ${esc(it.next_cycle_at)}</p>
+          <button id="act-cycle" aria-expanded="false" aria-controls="cycle-confirm">进入下个轮回</button>
+          <div id="cycle-confirm" hidden>
+            <p>确认将原稿顺延至上述北京时间并重新待审？上轮审批结果将归档。</p>
+            <div class="choices"><button id="cycle-cancel">取消</button><button class="primary" id="cycle-save">确认顺延</button></div>
+          </div>
+        </div>` : ""}
+        <div id="regular-review">
         <label>审批意见（选填）<textarea id="review-note-input" rows="3" placeholder="写下修改建议或通过理由">${esc(it.human_review?.note)}</textarea></label>
         <div class="choices">
           ${it.status !== "rejected" ? '<button id="act-reject">驳回</button>' : ""}
           ${it.status !== "approved" ? `<button class="primary" id="act-approve">${overdue ? "批准发布" : "批准按计划发布"}</button>` : ""}
         </div>
         ${!pending ? '<button id="act-pending">恢复待审</button>' : ""}
+        </div>
       </div>
       <p id="pause" hidden>正在编辑，请先保存或取消修改。</p>` : ""}
       ${history(it)}
@@ -245,15 +290,19 @@
         body: payload ? JSON.stringify({...payload, expected_revision:revision}) : undefined,
       });
       notifyQueueChanged(currentItem.id);
+      signal("changed");
       if (method === "DELETE") {
         currentItem = null;
-        location.assign("/");
+        if (embed) {
+          root.textContent = "计划稿已删除";
+          signal("back");
+        } else location.assign("/");
         return;
       }
       render(item);
       if (method === "PATCH" && note != null) byId("review-note-input").value = note;
       message(success);
-      const target = method === "PATCH" ? root.querySelector("h1") : byId("decision");
+      const target = method === "PATCH" && !payload.next_cycle ? root.querySelector("h1") : byId("decision");
       target.scrollIntoView({block:"start"});
     } catch (err) {
       message(editing && err.message.includes("稿件已更新")
@@ -264,7 +313,22 @@
     }
   }
 
+  function toggleCycle(open) {
+    byId("act-cycle").setAttribute("aria-expanded", String(open));
+    byId("cycle-confirm").hidden = !open;
+    byId("regular-review").hidden = open;
+    byId("more").hidden = open;
+    byId("act-edit").disabled = open;
+    byId(open ? "cycle-cancel" : "act-cycle").focus();
+  }
+
   function bindActions() {
+    byId("act-cycle")?.addEventListener("click", () => toggleCycle(byId("cycle-confirm").hidden));
+    byId("cycle-cancel")?.addEventListener("click", () => toggleCycle(false));
+    byId("cycle-save")?.addEventListener("click", () => {
+      const scheduled = currentItem.next_cycle_at;
+      submit("PATCH", {next_cycle:true, scheduled_at:scheduled}, "已顺延至 " + scheduled + "，待重新审批");
+    });
     byId("act-edit")?.addEventListener("click", () => editingMode(true));
     byId("ef-cancel")?.addEventListener("click", () => editingMode(false));
     byId("inline-edit-form")?.addEventListener("submit", e => {
@@ -286,7 +350,19 @@
     byId("act-reject")?.addEventListener("click", () => review("rejected", "已驳回，稿件暂停发布"));
     byId("act-pending")?.addEventListener("click", () => review("pending", "已恢复待审"));
     byId("act-delete")?.addEventListener("click", () => {
-      if (!editing && confirm("确认删除计划稿「" + (currentItem.title || currentItem.id) + "」？")) submit("DELETE");
+      if (editing) return;
+      if (!embed) {
+        if (confirm("确认删除计划稿「" + (currentItem.title || currentItem.id) + "」？")) submit("DELETE");
+        return;
+      }
+      byId("more").innerHTML = `<summary>删除后无法恢复</summary>
+        <div class="choices"><button id="cancel-delete">取消</button><button id="confirm-delete">确认删除</button></div>`;
+      byId("cancel-delete").onclick = () => {
+        const note = byId("review-note-input").value;
+        render(currentItem);
+        byId("review-note-input").value = note;
+      };
+      byId("confirm-delete").onclick = () => submit("DELETE");
     });
     root.querySelectorAll("[data-index]").forEach(btn => btn.onclick = () => {
       byId("lightbox-img").src = btn.querySelector("img").src;
@@ -309,7 +385,7 @@
       if (id !== requestId || editing || note !== byId("review-note-input")?.value) return;
       if (manual) message("已刷新");
       if (!manual && currentItem?.revision === item.revision &&
-          currentItem.is_due === item.is_due &&
+          currentItem.is_due === item.is_due && currentItem.next_cycle_at === item.next_cycle_at &&
           currentItem.awaiting_human_approval === item.awaiting_human_approval) return;
       const keepNote = hasDraftNote();
       render(item);
@@ -337,6 +413,9 @@
   modal.onclick = e => { if (e.target === modal) byId("lightbox-close").click(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") byId("lightbox-close").click(); });
   const boot = window.__REVIEW_BOOTSTRAP__;
-  if (boot?.item) render(boot.item);
+  if (boot?.item) {
+    render(boot.item);
+    signal("ready");
+  }
   else loadItem();
 })();

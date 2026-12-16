@@ -55,6 +55,10 @@ curl -s http://127.0.0.1:9988/api/heartbeat
 ## Verification
 - 运行单元测试：`cd growth-dashboard && python3 -m unittest discover -s tests -v`
 
+## 过期稿件
+
+审批详情页的「恢复待审」保留原排期，已到期的短稿可能在下一次执行时进入自动审核。「进入下个轮回」先展示下一次北京时间，确认后按原排期每次顺延七天，直到时间在未来。同平台同一时刻已有有效排期时会提示冲突。顺延沿用稿件 ID、内容、配图和审批要求，将旧审批与发布结果存入 `review_history`，新一轮从待审开始。已发布、正在 AI 审核、AI 已批准待发和待扫码的稿件不可顺延。
+
 ## 飞书话题审核
 
 待审卡片的「网页审批」在运行看板的 Mac 上打开对应稿件（`http://127.0.0.1:9987/review/<id>`），打开页面不会提交决定。手机及其他设备可直接使用「通过」「驳回」。
@@ -109,3 +113,9 @@ python3 install_review_dialogue.py
 飞书应用需要在开放平台开启权限：`im:message:readonly`（读取话题回复/消息内容）与 `im:message.reactions:write_only`（即时 `OnIt` 表情确认），并确保事件订阅包含 `im.message.receive_v1` 与 `card.action.trigger`。
 
 单元测试：`python3 -m unittest discover -s tests -v`（覆盖指纹长轮询、回复入队/竞态、多版本发卡与禁用、终态根卡同步、老状态迁移、outbox 重试、会话复用/重建/防抖、改稿 reopen 与错误回写）。
+
+### Orca 分享页内审批
+
+在运行本机看板的电脑上，允许浏览器为 share.orca.dev 访问本地网络，然后点击文章标题或「页内审批」。分享页在当前页面加载 127.0.0.1:9987 的稿件详情，审批、编辑和顺延由详情页直接提交。无法连接时只显示快照，可点「重新连接」。总览自动同步时保留打开的编辑器。
+
+本机的 `.orca-workflow/build_growth_artifact.py` 在输出总览 HTML 前调用 `artifact_review.with_review(doc)`，在输出独立文章前调用 `with_review(doc, qid)`。两处均需将 growth-dashboard 加入 Python 模块路径。分享页只接收就绪、变更和返回事件，不传递审批决定或本机凭据。
