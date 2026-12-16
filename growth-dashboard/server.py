@@ -373,6 +373,7 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                         item_id,
                         decision=str(body.get("decision") or ""),
                         note=str(body.get("note") or ""),
+                        expected_revision=body.get("expected_revision"),
                     )
                     self._send_json({"ok": True, "item": item, "queue": load_queue(orca_dir)})
                 except KeyError as exc:
@@ -412,7 +413,7 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 try:
-                    removed = delete_queue_item(orca_dir, item_id)
+                    removed = delete_queue_item(orca_dir, item_id, expected_revision=self.headers.get("X-Review-Revision"))
                     self._send_json({"ok": True, "deleted": removed, "queue": load_queue(orca_dir)})
                 except KeyError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.NOT_FOUND)

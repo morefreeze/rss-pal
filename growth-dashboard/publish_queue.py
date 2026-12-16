@@ -215,8 +215,18 @@ def _sanitize_topics(topics: Any) -> list[str]:
     return []
 
 
+def _revision(item):
+    return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+
+
+def _check_revision(item, expected):
+    if expected is not None and expected != _revision(item):
+        raise ValueError("稿件已更新，请刷新后核对最新版本")
+
+
 def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
     out = dict(item)
+    out["revision"] = _revision(item)
     content_type = resolve_content_type(out)
     req_human = requires_human_approval(out)
     sched_dt = parse_cst_time(out.get("scheduled_at"))
@@ -384,6 +394,7 @@ def update_queue_item(
         target = next((it for it in doc["items"] if it.get("id") == item_id), None)
         if target is None:
             raise KeyError(f"未找到计划稿: {item_id}")
+        _check_revision(target, payload.get("expected_revision"))
         if target.get("status") not in EDITABLE_STATUSES:
             raise ValueError(f"当前状态 {target.get('status')} 不允许编辑")
 
@@ -458,7 +469,7 @@ def review_queue_item(
     decision: str,
     note: str = "",
     now_cst: datetime | None = None,
-    *, expected_digest: str | None = None,
+    *, expected_digest: str | None = None, expected_revision: str | None = None,
 ) -> dict[str, Any]:
     now = _now_cst(now_cst)
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -471,6 +482,7 @@ def review_queue_item(
         target = next((it for it in doc["items"] if it.get("id") == item_id), None)
         if target is None:
             raise KeyError(f"未找到计划稿: {item_id}")
+        _check_revision(target, expected_revision)
         if expected_digest is not None and (
             target.get("status") != "pending_review"
             or review_digest(orca_dir, _enrich_item(target, now)) != expected_digest
@@ -496,13 +508,15 @@ def review_queue_item(
     return _enrich_item(updated, now)
 
 
-def delete_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None) -> dict[str, Any]:
+def delete_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None,
+                      *, expected_revision: str | None = None) -> dict[str, Any]:
     now = _now_cst(now_cst)
     with _QUEUE_LOCK:
         doc = _read_raw_unlocked(orca_dir)
         idx = next((i for i, it in enumerate(doc["items"]) if it.get("id") == item_id), None)
         if idx is None:
             raise KeyError(f"未找到计划稿: {item_id}")
+        _check_revision(doc["items"][idx], expected_revision)
         if doc["items"][idx].get("status") == "published":
             raise ValueError("已发布的稿件不可删除，以保留审计台账")
         removed = doc["items"].pop(idx)

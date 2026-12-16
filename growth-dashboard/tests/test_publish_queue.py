@@ -240,6 +240,35 @@ class PublishQueueHTTPTest(unittest.TestCase):
         with urllib.request.urlopen(req) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
 
+    def test_review_page_rejects_stale_writes(self):
+        _, created = self._req("/api/queue", "POST", {
+            "platform": "wechat", "title": "旧稿", "body": "正文", "scheduled_at": "2026-12-09 22:30",
+        })
+        path = "/api/queue/" + created["item"]["id"]
+        revision = created["item"]["revision"]
+        _, updated = self._req(path, "PATCH", {"title": "新稿", "expected_revision": revision})
+        self.assertNotEqual(updated["item"]["revision"], revision)
+        for endpoint, method, payload in (
+            (path, "PATCH", {"title": "覆盖"}),
+            (path + "/review", "POST", {"decision": "approved"}),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._req(endpoint, method, dict(payload, expected_revision=revision))
+            self.assertEqual(error.exception.code, 400)
+            self.assertIn("稿件已更新", json.load(error.exception)["error"])
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method="DELETE",
+                                         headers={"X-Review-Revision": revision})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        self.assertEqual(error.exception.code, 400)
+        _, latest = self._req(path)
+        self.assertEqual(latest["item"]["title"], "新稿")
+        self.assertEqual(latest["item"]["status"], "pending_review")
+        _, decision = self._req(path + "/review", "POST", {
+            "decision": "approved", "expected_revision": updated["item"]["revision"],
+        })
+        self.assertEqual(decision["item"]["status"], "approved")
+
     def test_queue_endpoints_and_asset_serving(self) -> None:
         status, res = self._req(
             "/api/queue",
