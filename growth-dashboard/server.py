@@ -172,7 +172,7 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Review-Revision")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
 
         def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:

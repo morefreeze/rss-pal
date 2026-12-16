@@ -316,14 +316,17 @@ class PublishQueueHTTPTest(unittest.TestCase):
                 headers={
                     "Origin": origin,
                     "Access-Control-Request-Method": "PATCH",
-                    "Access-Control-Request-Headers": "content-type",
+                    "Access-Control-Request-Headers": "content-type,x-review-revision",
                     "Access-Control-Request-Private-Network": "true",
                 },
             )
             with urllib.request.urlopen(opt_req) as resp:
                 self.assertEqual(resp.status, 204)
                 self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
-                self.assertIn("PATCH", resp.headers.get("Access-Control-Allow-Methods") or "")
+                allowed = {v.strip().lower() for v in resp.headers["Access-Control-Allow-Headers"].split(",")}
+                self.assertTrue({"content-type", "x-review-revision"} <= allowed)
+                for method in ("PATCH", "POST", "DELETE"):
+                    self.assertIn(method, resp.headers["Access-Control-Allow-Methods"])
                 self.assertEqual(resp.headers.get("Access-Control-Allow-Private-Network"), "true")
 
             get_req = urllib.request.Request(
