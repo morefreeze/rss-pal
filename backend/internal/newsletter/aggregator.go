@@ -13,7 +13,7 @@ import (
 )
 
 const poolSQL = `
-select a.id,a.url,a.title,coalesce(f.title,''),coalesce(a.summary_brief,''),left(coalesce(a.content,''),1500),coalesce(a.published_at,a.fetched_at),coalesce(a.category,''),coalesce(f.owner_id,-f.id),0::float8,s.*
+select a.id,a.url,a.title,coalesce(f.title,''),f.url,a.parent_article_id is not null,coalesce(a.summary_brief,''),left(coalesce(a.content,''),1500),coalesce(a.published_at,a.fetched_at),coalesce(a.category,''),coalesce(f.owner_id,-f.id),0::float8,s.*
 from articles a join feeds f on f.id=a.feed_id
 cross join lateral (
 select count(distinct user_id) filter(where kind='like'),count(distinct user_id) filter(where kind='save'),
@@ -24,10 +24,11 @@ from (select user_id,signal_type kind from user_preferences where article_id=a.i
 union all select user_id,event_type from article_events where article_id=a.id and event_type='click') signals
 ) s
 where a.is_clip=false and f.feed_type in ('rss','html') and f.url ~* '^https?://'
+  AND NOT (COALESCE(f.expand_links, false) AND a.parent_article_id IS NULL)
   AND f.url NOT LIKE '%extension://%' AND f.url NOT LIKE '%bookmarklet://%'
   and a.url ~* '^https?://' and coalesce(a.published_at,a.fetched_at) between $1::timestamptz and $2::timestamptz
 union all
-select null,ea.url,ea.title,rf.title,coalesce(ea.excerpt,''),left(coalesce(ea.content,''),1500),coalesce(ea.published_at,ea.fetched_at),rf.category,0,coalesce(rf.health_score,0),
+select null,ea.url,ea.title,rf.title,rf.url,false,coalesce(ea.excerpt,''),left(coalesce(ea.content,''),1500),coalesce(ea.published_at,ea.fetched_at),rf.category,0,coalesce(rf.health_score,0),
 0,(select count(*) from explore_article_states es where es.normalized_url=ea.normalized_url and es.saved),0,0,0,0,0
 from explore_articles ea join recommended_feeds rf on rf.id=ea.source_id
 where rf.validation_status='valid' and rf.is_broken=false and coalesce(ea.published_at,ea.fetched_at) between $1::timestamptz and $2::timestamptz`
@@ -51,10 +52,13 @@ func (s Store) Pool(ctx context.Context, start, end time.Time, issue int) ([]Can
 	for rows.Next() {
 		var x Candidate
 		var owner int
-		if e = rows.Scan(&x.ArticleID, &x.URL, &x.Title, &x.SourceName, &x.Summary, &x.excerpt, &x.PublishedAt, &x.Category, &owner, &x.HealthScore, &x.LikeCount, &x.SaveCount, &x.DislikeCount, &x.CompletedListenUsers, &x.DeepReadUsers, &x.ClickUsers, &x.ReaderCount); e != nil {
+		var feedURL string
+		var child bool
+		if e = rows.Scan(&x.ArticleID, &x.URL, &x.Title, &x.SourceName, &feedURL, &child, &x.Summary, &x.excerpt, &x.PublishedAt, &x.Category, &owner, &x.HealthScore, &x.LikeCount, &x.SaveCount, &x.DislikeCount, &x.CompletedListenUsers, &x.DeepReadUsers, &x.ClickUsers, &x.ReaderCount); e != nil {
 			return nil, e
 		}
-		if !Valid(x.URL) {
+		// Expanded links inherit their parent's feed identity.
+		if !Valid(x.URL) || (!child && IsPeriodicalDigest(x.Title, x.URL, x.SourceName, feedURL)) {
 			continue
 		}
 		key := util.NormalizeURL(x.URL)

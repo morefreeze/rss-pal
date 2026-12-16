@@ -155,3 +155,115 @@ func TestNewsletterBatchDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPeriodicalDigest(t *testing.T) {
+	for _, tc := range []struct {
+		title, article, source, feed string
+		want                         bool
+	}{
+		{"科技爱好者周刊", "", "", "", true},
+		{"潮流周刊", "", "", "", true},
+		{"学习周刊-总第290期", "", "", "", true},
+		{"小白周刊 Vol.006｜开源", "", "", "", true},
+		{"独立开发变现周刊", "", "", "", true},
+		{"精选周刊", "", "", "", true},
+		{"派早报：新闻", "", "", "", true},
+		{"[安全周报] 漏洞", "", "", "", true},
+		{"第294期 - 小自行车", "", "", "", true},
+		{"技术月刊 2026年12月", "", "", "", true},
+		{"工程周报 12.11", "", "", "", true},
+		{"产品期刊（第 8 期）", "", "", "", true},
+		{"BestBlogs.dev 第12期", "", "", "", true},
+		{"BestBlogs Issue #12", "", "", "", true},
+		{"Hacker Newsletter", "", "", "", true},
+		{"LWN Weekly Edition", "", "", "", true},
+		{"Self-Host Weekly (11 December 2026)", "", "", "", true},
+		{"JavaScript Weekly #700", "", "", "", true},
+		{"Golang Weekly Issue 500", "", "", "", true},
+		{"Java News Roundup: JVM", "", "", "", true},
+		{"Global Digital Policy Roundup: November 2026", "", "", "", true},
+		{"Policy Roundup Week 12", "", "", "", true},
+		{"This Week in Rust", "", "", "", true},
+		{"Daily Briefing", "", "", "", true},
+		{"Monthly Digest", "", "", "", true},
+		{"Express Weekly", "", "", "", true},
+		{"story", "", "Tw93 潮流周刊", "", true},
+		{"story", "", "BestBlogs.dev 精选文章期刊", "", true},
+		{"story", "", " Indie Dev WEEKLY ", "", true},
+		{"story", "", "TLDR", "", true},
+		{"story", "", "News Digest", "", true},
+		{"story", "", "Hacker Newsletter", "", true},
+		{"story", "", "财经日报", "", true},
+		{"story", "", "News Roundup", "", true},
+		{"story", "https://buttondown.com/hacker-newsletter/rss", "", "", true},
+		{"story", "https://bestblogs.dev/feeds/rss/newsletter", "", "", true},
+		{"story", "https://bestblogs.dev/newsletter", "", "", true},
+		{"story", "https://dujian.net/columns/ai-featured-weekly", "", "", true},
+		{"story", "https://weekly.tw93.fun", "", "", true},
+		{"story", "https://ezindie.com", "", "", true},
+		{"story", "https://shudao.wang", "", "", true},
+		{"story", "https://rss.morefreeze.top/newsletter", "", "", true},
+		{"story", "https://rss.morefreeze.top/newsletter/42", "", "", true},
+		{"story", "https://example.org/newsletter/rss.xml", "", "", true},
+		{"story", "https://example.org/newsletter/issue12", "", "", true},
+		{"story", "https://xbstack.com/newsletter/vol-006/", "", "", true},
+		{"story", "https://selfh.st/weekly/2026-12-11/", "", "", true},
+		{"story", "https://ruanyifeng.com/blog/weekly-issue-423.html", "", "", true},
+		{"story", "", "", "https://BUTTONDOWN.COM/hacker-newsletter", true},
+		{"A grounding conversation on what AI is not changing | Jeff Patton", "", "Lenny's Newsletter", "", false},
+		{"story", "", "Hacker News", "https://news.ycombinator.com/rss", false},
+		{"story", "https://example.org/newsletter", "The Big Newsletter", "", false},
+		{"Warhammer 40,000 introduces a Weekly Clash mode", "", "", "", false},
+		{"US weekly jobless claims drop to 181,000", "", "", "", false},
+		{"Security Release for issue 15256", "", "", "", false},
+		{"Fix notification mails about digest mails", "", "", "", false},
+		{"我办了一份周刊", "", "", "", false},
+		{"代运营周报的净回款怎么算？", "", "", "", false},
+		{"活动周报里，这笔成交算本期吗？", "", "", "", false},
+		{"story", "https://example.org/post?next=/weekly/", "", "", false},
+	} {
+		t.Run(strings.Join([]string{tc.title, tc.article, tc.source, tc.feed}, " "), func(t *testing.T) {
+			if got := IsPeriodicalDigest(tc.title, tc.article, tc.source, tc.feed); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPoolPeriodicals(t *testing.T) {
+	db, done := testdb.New(t)
+	defer done()
+	_, err := db.Exec(`
+insert into users(id,username,password_hash) values(101,'editor','x');
+insert into feeds(id,owner_id,url,title,feed_type,expand_links) values
+(101,101,'https://example.org/rss','Blog','rss',false),
+(102,101,'https://example.org/links','Links','rss',true),
+(103,101,'https://buttondown.com/hacker-newsletter/rss','HN','rss',false),
+(104,101,'https://weekly.tw93.fun/rss','潮流周刊','rss',true);
+insert into articles(id,feed_id,title,url,parent_article_id) values
+(101,101,'科技爱好者周刊 第423期','https://example.org/tech',null),
+(102,102,'Links','https://example.org/parent',null),
+(103,103,'HN','https://example.org/hn',null),
+(104,104,'Links','https://example.org/list',null),
+(105,104,'Interview','https://example.org/child',104);
+insert into recommended_feeds(id,url,normalized_url,title,category,language,validation_status) values
+(991122,'https://bestblogs.dev/feeds/rss/newsletter','https://bestblogs.dev/feeds/rss/newsletter','BestBlogs','ai','zh','valid');
+insert into explore_articles(source_id,url,normalized_url,title) values(991122,'https://example.org/best','https://example.org/best','AI');
+insert into newsletter_candidate_states(normalized_url,url,title,source_name,status,updated_by) values
+('https://example.org/tech','https://example.org/tech','科技爱好者周刊','Blog','pending',101),
+('https://example.org/weekly/1','https://example.org/weekly/1','Weekly Digest','Weekly','shortlisted',101);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := (Store{db}).Pool(t.Context(), time.Now().Add(-time.Hour), time.Now().Add(time.Hour), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range p {
+		got[c.URL] = c.SourceOrigin
+	}
+	if len(p) != 2 || got["https://example.org/child"] != "rss" || got["https://example.org/weekly/1"] != "manual" {
+		t.Fatal(got)
+	}
+}
