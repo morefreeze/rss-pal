@@ -3,6 +3,8 @@ package repository_test
 import (
 	"context"
 	"database/sql"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/bytedance/rss-pal/internal/repository/testdb"
@@ -418,5 +420,37 @@ func TestRLS_NoUserIDSeesNothingPrivate(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("unset app.user_id leaks reading_progress (got %d rows)", n)
+	}
+}
+
+func TestNewsletterRLS(t *testing.T) {
+	db, schema, done := testdb.NewWithSchema(t)
+	defer done()
+	b, e := os.ReadFile("../../migrations/088_newsletter_workbench.sql")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec(string(b)); e != nil {
+		t.Fatal(e)
+	}
+	app, closeApp := testdb.NewAsApp(t, schema)
+	defer closeApp()
+	for _, pair := range [][2]string{
+		{"newsletter_issues", "(issue_number,slug,title,period_start,period_end) values(1,'week','week',now(),now())"},
+		{"newsletter_items", "(issue_id,url,normalized_url,title) values(1,'x','x','x')"},
+		{"newsletter_candidate_states", "(normalized_url,url) values('x','x')"},
+		{"newsletter_subscribers", "(email,normalized_email,unsubscribe_token) values('x','x','x')"},
+	} {
+		q := "insert into " + pair[0] + pair[1]
+		if _, e = db.Exec(q); e != nil {
+			t.Fatal(e)
+		}
+		var n int
+		if e = app.QueryRow("select count(*) from " + pair[0]).Scan(&n); e != nil || n != 0 {
+			t.Fatal(pair, n, e)
+		}
+		if _, e = app.Exec(q); e == nil || !strings.Contains(e.Error(), "row-level security") {
+			t.Fatal(pair, e)
+		}
 	}
 }

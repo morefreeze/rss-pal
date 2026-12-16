@@ -416,6 +416,9 @@ func main() {
 	// Restrict previews before charging any task budget or opening the user's RLS transaction.
 	registerPreviewRoutes(apiGroup.Group("", api.AdminPreviewOnly(adminDB), userTaskBudget, userRLS),
 		exploreHandler, dailyHandler, weeklyHandler, briefingHandler, briefingIndexHandler)
+	newsletterHandler := api.NewNewsletterHandler(adminDB, summarizer, cfg.Auth.PublicOrigin)
+	newsletterHandler.Public(router)
+	newsletterHandler.Admin(apiGroup.Group("/admin/newsletter", newsletterHandler.RequireAdmin))
 	apiGroup.Use(userTaskBudget, userRLS)
 	{
 		// Private PDF assets use JWT and the owning article RLS boundary.
