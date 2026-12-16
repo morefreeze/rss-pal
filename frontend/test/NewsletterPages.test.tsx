@@ -1,3 +1,4 @@
+import { newsletter } from '../src/api/newsletter'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { it, expect, vi } from 'vitest'
 import axios from 'axios'
@@ -88,17 +89,15 @@ it('offers archive recovery on private or missing issues', async () => {
   )
 })
 it('filters the pool, adds an AI pick and saves issue metadata', async () => {
-  const get = vi
-    .spyOn(api, 'get')
-    .mockImplementation(async (url) => ({
-      data: url.endsWith('/issues')
-        ? { issues: [issue] }
-        : url.endsWith('/candidates')
-          ? { candidates: [article], total: 1 }
-          : url.endsWith('/subscribers')
-            ? { active_count: 5 }
-            : { issue },
-    }))
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: url.endsWith('/issues')
+      ? { issues: [issue] }
+      : url.endsWith('/candidates')
+        ? { candidates: [article], total: 1 }
+        : url.endsWith('/subscribers')
+          ? { active_count: 5 }
+          : { issue },
+  }))
   const post = vi
     .spyOn(api, 'post')
     .mockResolvedValue({ data: { item: article } })
@@ -131,4 +130,103 @@ it('filters the pool, adds an AI pick and saves issue metadata', async () => {
     }),
   )
   await screen.findByText('已更新')
+})
+function renderDraft(withNext = false) {
+  const draft = { ...issue, status: 'draft' }
+  const next = { ...issue, id: 2, title: '已发布一期', status: 'published' }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: url.endsWith('/issues')
+      ? { issues: withNext ? [draft, next] : [draft] }
+      : url.endsWith('/candidates')
+        ? { candidates: [article], total: 1 }
+        : url.endsWith('/subscribers')
+          ? { active_count: 0 }
+          : { issue: url.endsWith('/2') ? next : draft },
+  }))
+  render(<Admin />)
+}
+it('updates sections, protects occupied sections, syncs dropdowns and persists section order', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockImplementation(async (_, data) => ({
+      data: { issue: { ...issue, ...(data as object) } },
+    }))
+  renderDraft()
+  fireEvent.click(await screen.findByText(/编辑板块/))
+  const change = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  change('板块标题 1', '模型进展')
+  change('板块简介 1', '本周进展')
+  fireEvent.click(screen.getByText('新增板块'))
+  change('板块标题 2', '随笔')
+  change('板块简介 2', '编辑推荐')
+  expect(
+    (screen.getAllByText('删除板块')[0] as HTMLButtonElement).disabled,
+  ).toBe(true)
+  fireEvent.click(screen.getAllByText('上移板块')[1])
+  for (const label of ['所属板块', '补录板块', '加入板块']) {
+    expect((await screen.findByLabelText(label)).textContent).toBe(
+      '随笔模型进展',
+    )
+  }
+  fireEvent.click(screen.getByText('新增板块'))
+  fireEvent.click(screen.getAllByText('删除板块')[2])
+  fireEvent.click(screen.getByText('保存本期'))
+  await screen.findByText('本期已保存')
+  expect(put).toHaveBeenCalledWith(
+    '/admin/newsletter/issues/1',
+    expect.objectContaining({
+      sections: [
+        {
+          key: expect.stringMatching(/^[a-z][a-z0-9_]{0,63}$/),
+          title: '随笔',
+          description: '编辑推荐',
+          sort_order: 0,
+        },
+        {
+          key: 'ai',
+          title: '模型进展',
+          description: '本周进展',
+          sort_order: 1,
+        },
+      ],
+    }),
+  )
+})
+it.each([true, false])(
+  'confirms draft deletion and resolves remaining issues (next=%s)',
+  async (withNext) => {
+    const remove = vi
+      .spyOn(api, 'delete')
+      .mockResolvedValue({ data: { deleted: true } })
+    vi.spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true)
+    renderDraft(withNext)
+    fireEvent.click(await screen.findByText('删除草稿'))
+    expect(remove).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('删除草稿'))
+    await screen.findByText('草稿已删除')
+    expect(remove).toHaveBeenCalledWith('/admin/newsletter/issues/1')
+    expect(screen.queryByText('删除草稿')).toBeNull()
+    if (withNext) expect(screen.getByDisplayValue('已发布一期')).toBeTruthy()
+    else expect(screen.getByText(/新建一期，开始选择文章/)).toBeTruthy()
+  },
+)
+it('numbers reordered articles independently within each section', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { issue } })
+  const items = ['ai', 'tech', 'tech', 'ai'].map((section_key, id) => ({
+    id,
+    section_key,
+  }))
+  await newsletter.reorder(1, items)
+  expect(post).toHaveBeenCalledWith(
+    '/admin/newsletter/issues/1/items/reorder',
+    {
+      items: items.map((item, index) => ({
+        ...item,
+        sort_order: index < 2 ? 0 : 1,
+      })),
+    },
+  )
 })

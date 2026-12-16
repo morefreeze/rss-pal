@@ -143,10 +143,16 @@ export const newsletter = {
     }),
   update: (id: number, item: Item) => api.put(path(id) + '/items/' + item.id, item),
   drop: (id: number, item: number) => api.delete(path(id) + '/items/' + item),
-  reorder: (id: number, items: Item[]) =>
-    api.post<Detail>(path(id) + '/items/reorder', {
-      items: items.map(({ id, section_key }, sort_order) => ({ id, section_key, sort_order })),
-    }),
+  reorder: (id: number, items: Pick<Item, 'id' | 'section_key'>[]) => {
+    const positions = new Map<string, number>()
+    return api.post<Detail>(path(id) + '/items/reorder', {
+      items: items.map(({ id, section_key }) => {
+        const sort_order = positions.get(section_key) ?? 0
+        positions.set(section_key, sort_order + 1)
+        return { id, section_key, sort_order }
+      }),
+    })
+  },
   subscribers: () => api.get<Subscribers>(subs, { params: { status: 'active', format: 'json' } }),
   csv: () => api.get<string>(subs, { params: { status: 'active', format: 'csv' }, responseType: 'text' }),
 }

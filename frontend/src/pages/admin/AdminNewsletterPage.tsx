@@ -60,13 +60,19 @@ function download({ content, filename, content_type }: FileData) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([content], { type: content_type }))
   a.download = filename
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  document.body.appendChild(a)
+  try {
+    a.click()
+  } finally {
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
 }
 function Modal({ children, close }: { children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
-    ref.current?.showModal()
+    const dialog = ref.current
+    if (dialog && !dialog.open) dialog.showModal()
   }, [])
   return (
     <dialog ref={ref} onCancel={close}>
@@ -134,6 +140,79 @@ function Preview({ issue }: { issue: Issue }) {
       )}
       <p role="status">{message}</p>
     </>
+  )
+}
+function SectionEditor({ issue, change }: { issue: Issue; change: (sections: Section[]) => void }) {
+  const { sections, items } = issue
+  function apply(next: Section[]) {
+    change(next.map((section, sort_order) => ({ ...section, sort_order })))
+  }
+  function add() {
+    let n = 1
+    while (sections.some((s) => s.key === 'custom_' + n)) n++
+    apply([...sections, { key: 'custom_' + n, title: '', description: '', sort_order: sections.length }])
+  }
+  return (
+    <details className="nw-sections">
+      <summary>编辑板块（{sections.length}）</summary>
+      {sections.map((s, index) => {
+        const used = items?.some((item) => item.section_key === s.key)
+        function move(delta: number) {
+          const next = [...sections]
+          next.splice(index, 1)
+          next.splice(index + delta, 0, s)
+          apply(next)
+        }
+        return (
+          <div key={s.key}>
+            <label>
+              板块标题 {index + 1}
+              <input
+                required
+                pattern=".*\S.*"
+                value={s.title}
+                onChange={(e) => apply(sections.map((row) => (row === s ? { ...s, title: e.target.value } : row)))}
+              />
+            </label>
+            <label>
+              板块简介 {index + 1}
+              <textarea
+                value={s.description || ''}
+                onChange={(e) =>
+                  apply(sections.map((row) => (row === s ? { ...s, description: e.target.value } : row)))
+                }
+              />
+            </label>
+            <div className="nw-row">
+              <button className="secondary" type="button" disabled={!index} onClick={() => move(-1)}>
+                上移板块
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={index === sections.length - 1}
+                onClick={() => move(1)}
+              >
+                下移板块
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={used || sections.length === 1}
+                onClick={() => apply(sections.filter((row) => row !== s))}
+              >
+                删除板块
+              </button>
+              <small>{used ? '请先移走条目再删除' : sections.length === 1 ? '至少保留一个板块' : ''}</small>
+            </div>
+          </div>
+        )
+      })}
+      <button type="button" className="secondary" onClick={add}>
+        新增板块
+      </button>
+      <small> 点击「保存本期」后生效</small>
+    </details>
   )
 }
 function ItemForm({
@@ -235,7 +314,14 @@ export default function AdminNewsletterPage() {
   const id = issue?.id,
     published = issue?.status === 'published',
     stats = pool?.stats
+  const [savedKeys, saveKeys] = useState<string[]>([])
+  function ready(key: string) {
+    if (savedKeys.includes(key)) return true
+    tell('请先保存本期，再向新增板块添加文章')
+    return false
+  }
   function select(i: Issue) {
+    saveKeys(i.sections.map((s) => s.key))
     set(i)
     mark(false)
     suggest([])
@@ -363,6 +449,27 @@ export default function AdminNewsletterPage() {
               >
                 {published ? '撤回草稿' : '发布本期'}
               </button>
+              {issue.status === 'draft' && (
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    if (!confirm('确认删除草稿《' + issue.title + '》及全部条目？此操作无法撤销。')) return
+                    run(async () => {
+                      await api.remove(issue.id)
+                      const rest = issues.filter((i) => i.id !== issue.id)
+                      list(rest)
+                      set(undefined)
+                      pending([])
+                      mark(false)
+                      page(0)
+                      if (rest.length) select((await api.get(rest[0].id)).data.issue)
+                      tell('草稿已删除')
+                    })
+                  }}
+                >
+                  删除草稿
+                </button>
+              )}
             </>
           )}
           <button className="secondary" onClick={() => open('subs')}>
@@ -448,6 +555,7 @@ export default function AdminNewsletterPage() {
                   e.preventDefault()
                   const form = e.currentTarget,
                     d = new FormData(form)
+                  if (d.has('join') && !ready(String(d.get('section_key')))) return
                   updateItems(
                     api
                       .manual({
@@ -492,11 +600,16 @@ export default function AdminNewsletterPage() {
                     key={c.url}
                     onSubmit={(e) => {
                       e.preventDefault()
-                      if (id) updateItems(api.add(id, c, String(new FormData(e.currentTarget).get('section'))))
+                      const key = String(new FormData(e.currentTarget).get('section'))
+                      if (id && ready(key)) updateItems(api.add(id, c, key))
                     }}
                   >
                     <h3>
-                      <a href={/^https?:\/\//i.test(c.url) ? c.url : undefined} target="_blank" rel="noreferrer">
+                      <a
+                        href={/^https?:\/\//i.test(c.url) ? c.url : undefined}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
                         {c.title || c.url} ↗
                       </a>
                     </h3>
@@ -614,6 +727,7 @@ export default function AdminNewsletterPage() {
                       {t}
                     </button>
                   ))}
+                  <SectionEditor issue={issue} change={(sections) => edit({ sections })} />
                   <button>保存本期</button>
                 </form>
                 {issue.sections.map((s) => {
@@ -633,7 +747,7 @@ export default function AdminNewsletterPage() {
                           list={issue.sections}
                           index={n}
                           count={entries.length}
-                          save={(item) => updateItems(api.update(issue.id, item), a.id)}
+                          save={(item) => ready(item.section_key) && updateItems(api.update(issue.id, item), a.id)}
                           drop={() => {
                             if (confirm('确认移除这篇文章？')) updateItems(api.drop(issue.id, a.id), a.id)
                           }}
