@@ -5,15 +5,33 @@ import tempfile
 import unittest
 
 from db_client import (
+    DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS,
     JSON_END_MARKER,
     JSON_START_MARKER,
     ProdDBClient,
     SSHConfig,
+    build_read_only_funnel_sql,
     extract_json_payload,
+    parse_excluded_visitor_ids,
 )
 
 
 class DBClientTest(unittest.TestCase):
+    def test_excluded_admin_visitor_ids_filtered_in_sql(self) -> None:
+        sql = build_read_only_funnel_sql(DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS)
+        for vid in DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS:
+            self.assertIn(f"'{vid}'::uuid", sql)
+        self.assertIn("spv.visitor_id NOT IN", sql)
+        self.assertIn("fe.visitor_id NOT IN", sql)
+
+        # Malformed entries are ignored safely
+        parsed = parse_excluded_visitor_ids(
+            "14B645C4-9097-4690-B547-639DC8E9218A, not-a-uuid; DROP TABLE users;, 546301eb-81ad-4c3f-8e9a-827facd0de30"
+        )
+        self.assertEqual(parsed, DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS)
+        self.assertEqual(parse_excluded_visitor_ids(""), ())
+        self.assertNotIn("NOT IN", build_read_only_funnel_sql(()))
+
     def test_extract_json_payload_ignores_motd_banner(self) -> None:
         raw = (
             "████████ QR BANNER ████████\n"

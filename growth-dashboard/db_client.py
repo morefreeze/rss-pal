@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,7 +19,38 @@ CST = timezone(timedelta(hours=8))
 JSON_START_MARKER = "__RSSPAL_GROWTH_JSON_START__"
 JSON_END_MARKER = "__RSSPAL_GROWTH_JSON_END__"
 
-READ_ONLY_FUNNEL_SQL = """
+# Admin browser visitor_ids excluded from PV / funnel telemetry queries
+# (site_page_views & funnel_events are anonymous and carry no user_id column).
+DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS: tuple[str, ...] = (
+    "14b645c4-9097-4690-b547-639dc8e9218a",
+    "546301eb-81ad-4c3f-8e9a-827facd0de30",
+)
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def parse_excluded_visitor_ids(raw: str | None) -> tuple[str, ...]:
+    if raw is None:
+        return DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS
+    cleaned = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
+    return tuple(tok for tok in cleaned if _UUID_RE.match(tok))
+
+
+def build_read_only_funnel_sql(excluded_visitor_ids: tuple[str, ...] = DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS) -> str:
+    valid_ids = [vid.lower() for vid in excluded_visitor_ids if _UUID_RE.match(vid)]
+    if valid_ids:
+        id_list = ", ".join(f"'{vid}'::uuid" for vid in valid_ids)
+        fe_filter = f"AND visitor_id NOT IN ({id_list})"
+        spv_filter = f"AND visitor_id NOT IN ({id_list})"
+        spv_join_filter = f"AND spv.visitor_id NOT IN ({id_list})"
+        fe_sub_filter = f"AND fe.visitor_id NOT IN ({id_list})"
+    else:
+        fe_filter = ""
+        spv_filter = ""
+        spv_join_filter = ""
+        fe_sub_filter = ""
+
+    return f"""
 SET default_transaction_read_only = on;
 WITH
 user_stats AS (
@@ -63,7 +95,7 @@ funnel_7d AS (
   SELECT json_agg(row_to_json(t)) AS items FROM (
     SELECT step, entry, count(DISTINCT visitor_id)::int AS uv, count(*)::int AS events
     FROM funnel_events
-    WHERE at >= NOW() - INTERVAL '7 days'
+    WHERE at >= NOW() - INTERVAL '7 days' {fe_filter}
     GROUP BY step, entry
     ORDER BY step, entry
   ) t
@@ -72,7 +104,7 @@ funnel_30d AS (
   SELECT json_agg(row_to_json(t)) AS items FROM (
     SELECT step, entry, count(DISTINCT visitor_id)::int AS uv, count(*)::int AS events
     FROM funnel_events
-    WHERE at >= NOW() - INTERVAL '30 days'
+    WHERE at >= NOW() - INTERVAL '30 days' {fe_filter}
     GROUP BY step, entry
     ORDER BY step, entry
   ) t
@@ -90,7 +122,7 @@ traffic_sources AS (
       count(DISTINCT visitor_id)::int AS uv_30d,
       count(*)::int AS pv_30d
     FROM site_page_views
-    WHERE at >= NOW() - INTERVAL '30 days'
+    WHERE at >= NOW() - INTERVAL '30 days' {spv_filter}
     GROUP BY source
     ORDER BY pv_72h DESC, pv_30d DESC
   ) t
@@ -102,10 +134,10 @@ daily_traffic AS (
       count(DISTINCT spv.visitor_id)::int AS total_uv,
       count(spv.event_id)::int AS total_pv,
       count(DISTINCT spv.visitor_id) FILTER (WHERE spv.source IN ('campaign', 'external'))::int AS acquisition_uv,
-      (SELECT count(DISTINCT fe.visitor_id)::int FROM funnel_events fe WHERE fe.step = 'public_view' AND fe.entry = 'landing' AND (fe.at AT TIME ZONE 'Asia/Shanghai')::date = d.day) AS landing_uv,
-      (SELECT count(DISTINCT fe.visitor_id)::int FROM funnel_events fe WHERE fe.step = 'cta_click' AND (fe.at AT TIME ZONE 'Asia/Shanghai')::date = d.day) AS cta_uv
+      (SELECT count(DISTINCT fe.visitor_id)::int FROM funnel_events fe WHERE fe.step = 'public_view' AND fe.entry = 'landing' AND (fe.at AT TIME ZONE 'Asia/Shanghai')::date = d.day {fe_sub_filter}) AS landing_uv,
+      (SELECT count(DISTINCT fe.visitor_id)::int FROM funnel_events fe WHERE fe.step = 'cta_click' AND (fe.at AT TIME ZONE 'Asia/Shanghai')::date = d.day {fe_sub_filter}) AS cta_uv
     FROM days d
-    LEFT JOIN site_page_views spv ON (spv.at AT TIME ZONE 'Asia/Shanghai')::date = d.day
+    LEFT JOIN site_page_views spv ON (spv.at AT TIME ZONE 'Asia/Shanghai')::date = d.day {spv_join_filter}
     GROUP BY d.day
   ) t
 )
@@ -123,6 +155,9 @@ SELECT '__RSSPAL_GROWTH_JSON_START__' || json_build_object(
 """.strip()
 
 
+READ_ONLY_FUNNEL_SQL = build_read_only_funnel_sql(DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS)
+
+
 @dataclass
 class SSHConfig:
     host: str
@@ -135,6 +170,7 @@ class SSHConfig:
     pg_db: str = "rsspal"
     connect_timeout: int = 8
     command_timeout: int = 20
+    excluded_visitor_ids: tuple[str, ...] = DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS
 
     @classmethod
     def from_env(cls) -> "SSHConfig":
@@ -149,6 +185,7 @@ class SSHConfig:
             pg_db=os.environ.get("PROD_PG_DB", "rsspal").strip() or "rsspal",
             connect_timeout=int(os.environ.get("PROD_SSH_CONNECT_TIMEOUT", "8")),
             command_timeout=int(os.environ.get("PROD_SSH_COMMAND_TIMEOUT", "20")),
+            excluded_visitor_ids=parse_excluded_visitor_ids(os.environ.get("EXCLUDED_ADMIN_VISITOR_IDS")),
         )
 
 
@@ -245,7 +282,7 @@ class ProdDBClient:
             started = time.monotonic()
             proc = self._runner(
                 cmd,
-                input=READ_ONLY_FUNNEL_SQL,
+                input=build_read_only_funnel_sql(self.config.excluded_visitor_ids),
                 text=True,
                 capture_output=True,
                 timeout=self.config.command_timeout,
