@@ -109,3 +109,9 @@ textarea { resize:vertical }
 #act-cycle { background:var(--accent-soft); color:var(--accent); border-color:#b9ccef; width:100% }
 #act-cycle:hover { border-color:var(--accent) }
 #cycle-confirm { margin-top:12px; color:var(--ink-secondary) }
+
+#review-back { color:var(--accent); padding-inline:10px }
+#confirm-delete { color:var(--danger) }
+@media(max-width:600px) {
+  nav:has(#review-back) .home,nav:has(#review-back) span { display:none }
+}

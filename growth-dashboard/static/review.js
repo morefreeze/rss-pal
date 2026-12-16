@@ -67,6 +67,37 @@
   const byId = id => document.getElementById(id);
   const root = byId("review-root");
   const reload = byId("review-reload-btn");
+  const embed = window.parent !== window && new URLSearchParams(location.search).get("embed");
+  // Send lifecycle events only. No draft data or approval commands cross frames.
+  function signal(event) {
+    if (embed) window.parent.postMessage("rss-review-" + event, "*");
+  }
+  if (embed) {
+    document.querySelector(".home").removeAttribute("href");
+    const link = document.querySelector(".console");
+    link.remove();
+    if (embed === "queue") {
+      const back = document.createElement("button");
+      back.textContent = "返回总览";
+      back.id = "review-back";
+      back.onclick = () => {
+        if (busy) return;
+        if (editing || hasDraftNote()) {
+          back.textContent = "放弃修改并返回";
+          if (!back.dataset.confirm) {
+            back.dataset.confirm = "yes";
+            setTimeout(() => {
+              delete back.dataset.confirm;
+              back.textContent = "返回总览";
+            }, 3500);
+            return;
+          }
+        }
+        signal("back");
+      };
+      document.querySelector("nav").prepend(back);
+    }
+  }
   const api = "/api/queue/" + encodeURIComponent(getItemId());
   let busy = false;
   let editing = false;
@@ -259,9 +290,13 @@
         body: payload ? JSON.stringify({...payload, expected_revision:revision}) : undefined,
       });
       notifyQueueChanged(currentItem.id);
+      signal("changed");
       if (method === "DELETE") {
         currentItem = null;
-        location.assign("/");
+        if (embed) {
+          root.textContent = "计划稿已删除";
+          signal("back");
+        } else location.assign("/");
         return;
       }
       render(item);
@@ -315,7 +350,19 @@
     byId("act-reject")?.addEventListener("click", () => review("rejected", "已驳回，稿件暂停发布"));
     byId("act-pending")?.addEventListener("click", () => review("pending", "已恢复待审"));
     byId("act-delete")?.addEventListener("click", () => {
-      if (!editing && confirm("确认删除计划稿「" + (currentItem.title || currentItem.id) + "」？")) submit("DELETE");
+      if (editing) return;
+      if (!embed) {
+        if (confirm("确认删除计划稿「" + (currentItem.title || currentItem.id) + "」？")) submit("DELETE");
+        return;
+      }
+      byId("more").innerHTML = `<summary>删除后无法恢复</summary>
+        <div class="choices"><button id="cancel-delete">取消</button><button id="confirm-delete">确认删除</button></div>`;
+      byId("cancel-delete").onclick = () => {
+        const note = byId("review-note-input").value;
+        render(currentItem);
+        byId("review-note-input").value = note;
+      };
+      byId("confirm-delete").onclick = () => submit("DELETE");
     });
     root.querySelectorAll("[data-index]").forEach(btn => btn.onclick = () => {
       byId("lightbox-img").src = btn.querySelector("img").src;
@@ -366,6 +413,9 @@
   modal.onclick = e => { if (e.target === modal) byId("lightbox-close").click(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") byId("lightbox-close").click(); });
   const boot = window.__REVIEW_BOOTSTRAP__;
-  if (boot?.item) render(boot.item);
+  if (boot?.item) {
+    render(boot.item);
+    signal("ready");
+  }
   else loadItem();
 })();

@@ -113,3 +113,9 @@ python3 install_review_dialogue.py
 飞书应用需要在开放平台开启权限：`im:message:readonly`（读取话题回复/消息内容）与 `im:message.reactions:write_only`（即时 `OnIt` 表情确认），并确保事件订阅包含 `im.message.receive_v1` 与 `card.action.trigger`。
 
 单元测试：`python3 -m unittest discover -s tests -v`（覆盖指纹长轮询、回复入队/竞态、多版本发卡与禁用、终态根卡同步、老状态迁移、outbox 重试、会话复用/重建/防抖、改稿 reopen 与错误回写）。
+
+### Orca 分享页内审批
+
+在运行本机看板的电脑上，允许浏览器为 share.orca.dev 访问本地网络，然后点击文章标题或「页内审批」。分享页在当前页面加载 127.0.0.1:9987 的稿件详情，审批、编辑和顺延由详情页直接提交。无法连接时只显示快照，可点「重新连接」。总览自动同步时保留打开的编辑器。
+
+本机的 `.orca-workflow/build_growth_artifact.py` 在输出总览 HTML 前调用 `artifact_review.with_review(doc)`，在输出独立文章前调用 `with_review(doc, qid)`。两处均需将 growth-dashboard 加入 Python 模块路径。分享页只接收就绪、变更和返回事件，不传递审批决定或本机凭据。
