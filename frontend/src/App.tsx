@@ -23,6 +23,9 @@ import AdminFeedbackPage from './pages/AdminFeedbackPage'
 import AdminMonitoringPage from './pages/AdminMonitoringPage'
 import AdminUsersPage from './pages/AdminUsersPage'
 import AdminAIPage from './pages/AdminAIPage'
+import NewsletterArchivePage from './pages/NewsletterArchivePage'
+import NewsletterIssuePage from './pages/NewsletterIssuePage'
+import AdminNewsletterPage from './pages/admin/AdminNewsletterPage'
 import SharePage from './pages/SharePage'
 import WeeklyPage from './pages/WeeklyPage'
 import DailyPage from './pages/DailyPage'
@@ -117,6 +120,8 @@ export function AppRoutes({
       <Route path="/login" element={<LoginPage onLogin={onLogin} />} />
       <Route path="/register" element={<RegisterPage onLogin={onLogin} />} />
       <Route path="/auth/complete" element={<AccountAuthComplete onLogin={onLogin} />} />
+      <Route path="/newsletter" element={<NewsletterArchivePage />} />
+      <Route path="/newsletter/:slug" element={<NewsletterIssuePage />} />
       <Route path="/share/:token" element={<SharePage />} />
       <Route path="/extension-config" element={<ExtensionConfigPage />} />
       <Route path="/capture" element={<ShareCapturePage />} />
@@ -144,6 +149,7 @@ export function AppRoutes({
         <Route path="settings" element={<SettingsPage user={user} onUserUpdate={onLogin} />} />
         <Route path="admin" element={<AdminLayout user={user} />}>
           <Route index element={<Navigate to="feed-catalog" replace />} />
+          <Route path="newsletter" element={<AdminNewsletterPage />} />
           <Route path="feed-catalog" element={<AdminFeedCatalogPage user={user} />} />
           <Route path="users" element={<AdminUsersPage user={user} />} />
           <Route path="monitoring" element={<AdminMonitoringPage user={user} />} />

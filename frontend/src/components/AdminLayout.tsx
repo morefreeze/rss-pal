@@ -17,6 +17,7 @@ export default function AdminLayout({ user }: { user: { is_admin: boolean } | nu
       {(desktop || open) && <nav id="admin-sidebar-nav" aria-label="后台导航">
         <NavLink to="/admin/users"><UiIcon name="user" /> 用户数据</NavLink>
         <NavLink to="/admin/feed-catalog"><UiIcon name="book" /> 公共推荐目录</NavLink>
+        <NavLink to="/admin/newsletter"><UiIcon name="articles" /> 周刊工作台</NavLink>
         <NavLink to="/admin/feedback"><UiIcon name="feedback" /> 用户反馈</NavLink>
         <NavLink to="/admin/monitoring"><UiIcon name="shield" /> 运行监控</NavLink>
         <NavLink to="/admin/ai"><UiIcon name="bot" /> AI 模型配置</NavLink>

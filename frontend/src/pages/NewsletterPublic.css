@@ -1,0 +1,103 @@
+#root:has(main.weekly) {
+  max-width: none;
+  padding: 0;
+}
+.weekly {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  line-height: 1.85;
+  font-size: 16px;
+}
+main.weekly,
+.weekly:where(div) {
+  max-width: var(--content-max);
+  margin: auto;
+}
+main.weekly {
+  padding: 16px clamp(16px, 4vw, 36px) 80px;
+}
+.weekly nav,
+.weekly form {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.weekly nav {
+  padding: 14px 0;
+  border-block: 1px solid var(--border);
+}
+.weekly nav:first-child a:first-child {
+  font-weight: bold;
+  margin-right: auto;
+}
+.weekly header {
+  padding: 40px 0 20px;
+}
+.weekly h1,
+.weekly h2,
+.weekly h3 {
+  font-family: var(--font-serif);
+  line-height: 1.45;
+  margin: 8px 0;
+}
+.weekly h1 {
+  font-size: clamp(30px, 5vw, 46px);
+}
+.weekly h2 {
+  font-size: 22px;
+  color: var(--accent);
+}
+.weekly small,
+.weekly header p {
+  color: var(--fg-muted);
+}
+.weekly section {
+  padding: 24px 0;
+  scroll-margin-top: 20px;
+}
+.weekly article,
+.weekly section + section {
+  border-top: 1px solid var(--border);
+  padding: 18px 0;
+  margin-top: 12px;
+}
+.weekly aside,
+.weekly-feature,
+.weekly blockquote {
+  display: block;
+  background: var(--surface);
+  border-left: 3px solid var(--accent);
+  padding: 16px 20px;
+  margin: 16px 0;
+}
+.weekly-feature h3 {
+  font-size: 26px;
+}
+.weekly a {
+  text-decoration: none;
+  color: var(--link);
+}
+.weekly a:hover {
+  text-decoration: underline;
+}
+.weekly input {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.weekly p {
+  margin: 10px 0;
+  white-space: pre-line;
+}
+.weekly img {
+  max-width: 100%;
+}
+.weekly pre,
+.weekly table {
+  display: block;
+  overflow: auto;
+}
+.weekly ul,
+.weekly ol {
+  padding-left: 22px;
+}

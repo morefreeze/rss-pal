@@ -1,0 +1,142 @@
+.nw {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.nw h1 {
+  font-size: 24px;
+}
+.nw h2 {
+  font-size: 19px;
+}
+.nw h3 {
+  font-size: 16px;
+}
+.nw fieldset {
+  border: 0;
+  min-width: 0;
+}
+.nw-row,
+.nw-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+  margin: 10px 0;
+}
+.nw-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.nw-grid > section {
+  min-width: 0;
+  max-height: 80vh;
+  overflow: auto;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.nw-grid form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+.nw b,
+.nw [role='status'] {
+  color: var(--accent);
+}
+.nw b {
+  background: var(--accent-soft);
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+.nw small {
+  color: var(--fg-muted);
+}
+.nw summary {
+  padding: 12px 0;
+  cursor: pointer;
+  font-weight: bold;
+}
+.nw :is(input, select, textarea, button) {
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+}
+.nw :is(textarea, label input:not([type='checkbox'])) {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.nw dialog {
+  margin: auto;
+  width: min(94vw, 820px);
+  max-height: 90vh;
+  padding: 22px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.nw dialog::backdrop {
+  background: rgb(0 0 0/0.45);
+}
+.nw pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nw-tabs {
+  display: none;
+}
+@media (max-width: 960px) {
+  .nw-tabs {
+    display: flex;
+  }
+  .nw-tabs [aria-pressed='false'] {
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .nw-grid {
+    display: block;
+  }
+  .nw-grid > section {
+    max-height: none;
+  }
+  .nw-grid[data-edit='true'] > section:first-child,
+  .nw-grid[data-edit='false'] > section:last-child {
+    display: none;
+  }
+}
+.nw input[type='checkbox'] {
+  width: auto;
+  accent-color: var(--accent);
+}
+.nw select {
+  padding: 7px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.nw-grid form > p {
+  max-height: 10em;
+  overflow: auto;
+}
+.nw-sections > div {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 10px;
+}
+.nw-sections label {
+  display: block;
+  margin-bottom: 8px;
+}
