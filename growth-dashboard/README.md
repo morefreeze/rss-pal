@@ -57,6 +57,8 @@ curl -s http://127.0.0.1:9988/api/heartbeat
 
 ## 飞书话题审核
 
+待审卡片的「网页审批」在运行看板的 Mac 上打开对应稿件（`http://127.0.0.1:9987/review/<id>`），打开页面不会提交决定。手机及其他设备可直接使用「通过」「驳回」。
+
 腾讯云在项目 .env 设置 REVIEW_CHAT_ID（话题群）和 REVIEW_OPEN_ID（该应用下的审核人），复用告警机器人及 card.action.trigger 长连接。部署前由 SSH 用户在项目根目录执行 `mkdir -m 700 review-inbox`。API 只接受指定人在指定群的首次版本决定，回执在该目录持久化。无需开放公网端口。
 
 本机 growth-dashboard/.env 设置 `FEISHU_REVIEW_ENABLED=1` 后重建 growth-dashboard。通过已有 SSH 身份等待并读取回执，按需获取短期应用令牌。需保持本机 Docker 运行。点击按钮后以卡片状态更新为准。审核前会在队列锁内校验消息对应稿件的内容、配图和排期版本。原有发布规则保持不变。

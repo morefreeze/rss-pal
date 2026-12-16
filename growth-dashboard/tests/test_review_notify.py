@@ -45,6 +45,23 @@ class ReviewTests(unittest.TestCase):
         Notifier(self.root, self.api).tick(at(14, 8))
         self.assertEqual(self.api.card.call_count, 9)
 
+    def test_web_review_link_only_on_active_pending_card(self):
+        api = Feishu()
+        api.reviewer = "ou_test"
+        state = dict(version="a" * 64, images=[])
+        item = self.add(1)
+        card = api.build_card(item, state)
+        approve, reject, web = card["elements"][-1]["actions"]
+        self.assertEqual([b["value"]["decision"] for b in (approve, reject)],
+                         ["approved", "rejected"])
+        self.assertEqual(web["text"]["content"], "网页审批")
+        self.assertEqual(web["url"], "http://127.0.0.1:9987/review/item1")
+        self.assertNotIn("value", web)
+        for inactive in (api.build_card(item, state, disabled=True),
+                         api.build_card(dict(item, status="approved"), state),
+                         api.build_card(dict(item, status="rejected"), state)):
+            self.assertFalse(any(e["tag"] == "action" for e in inactive["elements"]))
+
     def test_working_clock(self):
         self.assertEqual(remaining(at(13, 23), at(14, 7)), 0)
         self.assertEqual(remaining(at(13, 22), at(15, 10)), 20*3600)

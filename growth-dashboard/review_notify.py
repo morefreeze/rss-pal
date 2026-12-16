@@ -213,11 +213,14 @@ class Feishu:
         for key in state.get("images") or []:
             elements.append({"tag": "img", "img_key": key, "alt": plain_text("稿件配图"), "mode": "fit_horizontal"})
         if pending:
-            elements.append({"tag": "action", "actions": [
+            actions = [
                 {"tag": "button", "type": style, "text": plain_text(text),
                  "value": {"action": "growth_review", "version": version, "decision": decision,
                            "title": (item.get("title") or platform)[:100]}}
-                for decision, text, style in [("approved", "通过", "primary"), ("rejected", "驳回", "danger")]]})
+                for decision, text, style in [("approved", "通过", "primary"), ("rejected", "驳回", "danger")]]
+            actions.append({"tag": "button", "type": "default", "text": plain_text("网页审批"),
+                            "url": f"http://127.0.0.1:9987/review/{item['id']}"})
+            elements.append({"tag": "action", "actions": actions})
         if include_code and status in ("approved", "rejected"):
             elements.append({"tag": "div", "text": plain_text("审核编号 · " + version[:20])})
         card = {"config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
