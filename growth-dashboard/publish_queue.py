@@ -259,6 +259,7 @@ def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
         out["thread_segment_count"] = len(_split_x_thread(str(out.get("body") or "")))
     out["compliance_warnings"] = lint_queue_item(out)
     out["can_edit"] = status in EDITABLE_STATUSES
+    out["next_cycle_at"] = _next_cycle(item, now)
     return out
 
 
@@ -300,6 +301,47 @@ def load_queue(orca_dir: str, now_cst: datetime | None = None) -> dict[str, Any]
         "counts": counts,
         "items": enriched,
     }
+
+
+def _empty_results():
+    return {
+        "ai_review": {
+            "reviewer": None,
+            "decision": None,
+            "summary": "",
+            "checklist": [],
+            "reviewed_at": None,
+        },
+        "publish_result": {
+            "published_at": None,
+            "external_id": None,
+            "url": None,
+            "audit_status": None,
+            "error": None,
+        },
+    }
+
+
+def _next_cycle(item, now):
+    original = parse_cst_time(item.get("scheduled_at"))
+    if (not original or original > now or item.get("status") not in EDITABLE_STATUSES
+            or (item.get("publish_result") or {}).get("published_at")):
+        return None
+    start = original.replace(second=0)
+    weeks = (now - start).days // 7 + 1
+    return (start + timedelta(weeks=weeks)).strftime("%Y-%m-%d %H:%M")
+
+
+def _restart_review(item, now):
+    item.setdefault("review_history", []).append({
+        "ended_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        **{key: item.get(key) for key in (
+            "scheduled_at", "status", "human_review", "ai_review", "publish_result"
+        )},
+    })
+    item.update(_empty_results())
+    item["status"] = "pending_review"
+    item["human_review"] = {"decision": None, "note": "", "reviewed_at": None}
 
 
 def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime | None = None) -> dict[str, Any]:
@@ -355,20 +397,7 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
             "note": "",
             "reviewed_at": now_str if status == "approved" else None,
         },
-        "ai_review": {
-            "reviewer": None,
-            "decision": None,
-            "summary": "",
-            "checklist": [],
-            "reviewed_at": None,
-        },
-        "publish_result": {
-            "published_at": None,
-            "external_id": None,
-            "url": None,
-            "audit_status": None,
-            "error": None,
-        },
+        **_empty_results(),
     }
 
     with _QUEUE_LOCK:
@@ -397,6 +426,21 @@ def update_queue_item(
         _check_revision(target, payload.get("expected_revision"))
         if target.get("status") not in EDITABLE_STATUSES:
             raise ValueError(f"当前状态 {target.get('status')} 不允许编辑")
+
+        if payload.get("next_cycle") is True:
+            if not payload.get("expected_revision"):
+                raise ValueError("请刷新稿件后重新排期")
+            if payload.keys() - {"expected_revision", "scheduled_at", "next_cycle"}:
+                raise ValueError("重新排期时不能同时修改稿件")
+            next_at = _next_cycle(target, now)
+            if not next_at or next_at != payload.get("scheduled_at"):
+                raise ValueError("下轮排期已变化或稿件尚未过期，请刷新后重试")
+            if any(other.get("platform") == target["platform"]
+                   and other.get("status") not in ("failed", "rejected", "ai_rejected")
+                   and parse_cst_time(other.get("scheduled_at")) == parse_cst_time(next_at)
+                   for other in doc["items"]):
+                raise ValueError("同平台该时间已有排期，请通过编辑稿件调整时间")
+            _restart_review(target, now)
 
         if "platform" in payload:
             platform = str(payload["platform"] or "").strip().lower()
@@ -498,6 +542,8 @@ def review_queue_item(
             target["status"] = "rejected"
             target["human_review"] = {"decision": "rejected", "note": note.strip(), "reviewed_at": now_str}
         else:
+            if target["status"] in ("failed", "ai_rejected"):
+                _restart_review(target, now)
             target["status"] = "pending_review"
             target["human_review"] = {"decision": None, "note": note.strip(), "reviewed_at": None}
 
