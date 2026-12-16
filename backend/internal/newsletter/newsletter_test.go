@@ -200,8 +200,8 @@ func TestIsPeriodicalDigest(t *testing.T) {
 		{"story", "https://bestblogs.dev/newsletter", "", "", true},
 		{"story", "https://dujian.net/columns/ai-featured-weekly", "", "", true},
 		{"story", "https://weekly.tw93.fun", "", "", true},
-		{"story", "https://ezindie.com", "", "", true},
-		{"story", "https://shudao.wang", "", "", true},
+		{"story", "https://ezindie.com", "", "", false},
+		{"story", "https://shudao.wang", "", "", false},
 		{"story", "https://rss.morefreeze.top/newsletter", "", "", true},
 		{"story", "https://rss.morefreeze.top/newsletter/42", "", "", true},
 		{"story", "https://example.org/newsletter/rss.xml", "", "", true},
@@ -220,6 +220,25 @@ func TestIsPeriodicalDigest(t *testing.T) {
 		{"我办了一份周刊", "", "", "", false},
 		{"代运营周报的净回款怎么算？", "", "", "", false},
 		{"活动周报里，这笔成交算本期吗？", "", "", "", false},
+		{"story", "https://x.example/weekly-clash-mode", "", "", false},
+		{"story", "https://www.ezindie.com/blog/zhifu-jicheng", "", "", false},
+		{"story", "https://www.ezindie.com/feed/rss.xml", "", "", true},
+		{"story", "https://shudao.wang/blog/zh/hello-world", "", "", false},
+		{"story", "", "", "https://shudao.wang/feed.xml", true},
+		{"story", "https://shudao.wang/blog/weekly/123", "", "", true},
+		{"高朋满座，核周报 12.12", "", "", "", true},
+		{"story", "://bad", "", "", false},
+		{"story", "", "TL;DR", "", true},
+		{"story", "", "每日早报", "", true},
+		{"story", "", "人民日报 Weekly", "", true},
+		{"story", "", "华尔街日报", "", false},
+		{"story", "", "人民日报", "", false},
+		{"story", "", "中国日报", "", false},
+		{"story", "", "经济日报", "", false},
+		{"story", "", "光明日报", "", false},
+		{"story", "", "南方日报", "", false},
+		{"story", "", "科技日报", "", false},
+		{"story", "", "证券日报", "", false},
 		{"story", "https://example.org/post?next=/weekly/", "", "", false},
 	} {
 		t.Run(strings.Join([]string{tc.title, tc.article, tc.source, tc.feed}, " "), func(t *testing.T) {
@@ -245,7 +264,9 @@ insert into articles(id,feed_id,title,url,parent_article_id) values
 (102,102,'Links','https://example.org/parent',null),
 (103,103,'HN','https://example.org/hn',null),
 (104,104,'Links','https://example.org/list',null),
-(105,104,'Interview','https://example.org/child',104);
+(105,104,'Interview','https://example.org/child',104),
+(106,101,'Original','https://example.org/shared',null),
+(107,103,'Longer syndicated title','https://example.org/shared',null);
 insert into recommended_feeds(id,url,normalized_url,title,category,language,validation_status) values
 (991122,'https://bestblogs.dev/feeds/rss/newsletter','https://bestblogs.dev/feeds/rss/newsletter','BestBlogs','ai','zh','valid');
 insert into explore_articles(source_id,url,normalized_url,title) values(991122,'https://example.org/best','https://example.org/best','AI');
@@ -261,9 +282,12 @@ insert into newsletter_candidate_states(normalized_url,url,title,source_name,sta
 	}
 	got := map[string]string{}
 	for _, c := range p {
+		if c.URL == "https://example.org/shared" && (c.Title != "Original" || c.SourceName != "Blog" || c.ArticleID == nil || *c.ArticleID != 106) {
+			t.Fatalf("unexpected shared candidate: %+v", c)
+		}
 		got[c.URL] = c.SourceOrigin
 	}
-	if len(p) != 2 || got["https://example.org/child"] != "rss" || got["https://example.org/weekly/1"] != "manual" {
+	if len(p) != 3 || got["https://example.org/shared"] != "rss" || got["https://example.org/child"] != "rss" || got["https://example.org/weekly/1"] != "manual" {
 		t.Fatal(got)
 	}
 }
