@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bytedance/rss-pal/internal/util"
 )
@@ -69,6 +70,8 @@ values($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10) on conflict(normalized_url) do upda
 var slots = make(chan struct{}, 3)
 
 func (s Store) Batch(ctx context.Context, g Generator, pool []Candidate, urls []string, limit, uid int) map[string]any {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
 	index := map[string]Candidate{}
 	for _, c := range pool {
 		index[c.NormalizedURL] = c

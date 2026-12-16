@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/csv"
 	"errors"
@@ -329,10 +330,8 @@ func (h *NewsletterHandler) subscribers(c *gin.Context) (any, error) {
 	if c.Query("format") != "csv" {
 		return gin.H{"active_count": active, "total_count": total, "subscribers": rows}, nil
 	}
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header("Content-Disposition", "attachment; filename=subscribers.csv")
-	w := csv.NewWriter(c.Writer)
-	defer w.Flush()
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
 	if e = w.Write([]string{"email", "source", "status", "subscribed_at", "unsubscribed_at"}); e != nil {
 		return nil, e
 	}
@@ -345,5 +344,11 @@ func (h *NewsletterHandler) subscribers(c *gin.Context) (any, error) {
 			return nil, e
 		}
 	}
+	w.Flush()
+	if e = w.Error(); e != nil {
+		return nil, e
+	}
+	c.Header("Content-Disposition", "attachment; filename=subscribers.csv")
+	c.Data(200, "text/csv; charset=utf-8", buf.Bytes())
 	return nil, nil
 }

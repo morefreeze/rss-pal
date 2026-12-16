@@ -81,6 +81,10 @@ func TestNewsletterFlow(t *testing.T) {
 	}
 	call("POST", a+"/1/unpublish", "", 200)
 	call("GET", slug, "", 404)
+	if _, e := db.Exec("update newsletter_issues set status='archived' where id=1"); e != nil {
+		t.Fatal(e)
+	}
+	call("GET", slug, "", 404)
 	call("DELETE", a+"/1", "", 200)
 	call("POST", p+"/subscribe", `{"email":"invalid"}`, 400)
 	sub := func() { call("POST", p+"/subscribe", `{"email":"A@example.org","source":"=unsafe"}`, 200) }
@@ -107,4 +111,15 @@ func TestNewsletterFlow(t *testing.T) {
 		sub()
 	}
 	call("POST", p+"/subscribe", `{"email":"A@example.org"}`, 429)
+}
+
+func TestNewsletterCSVSafe(t *testing.T) {
+	for _, s := range []string{"=1", "+2", "-3", "@cmd", "\tfoo", "  =1"} {
+		if csvSafe(s) != "'"+s {
+			t.Fatal(s)
+		}
+	}
+	if csvSafe("a@example.org") != "a@example.org" {
+		t.Fatal("email altered")
+	}
 }

@@ -23,7 +23,9 @@ count(distinct user_id) filter(where kind<>'dislike')
 from (select user_id,signal_type kind from user_preferences where article_id=a.id and (signal_type in ('like','save','dislike','completed_listen') or signal_type='read_duration' and signal_value>=120)
 union all select user_id,event_type from article_events where article_id=a.id and event_type='click') signals
 ) s
-where a.is_clip=false and f.feed_type in ('rss','html') and f.url ~* '^https?://' and a.url ~* '^https?://' and coalesce(a.published_at,a.fetched_at) between $1::timestamptz and $2::timestamptz
+where a.is_clip=false and f.feed_type in ('rss','html') and f.url ~* '^https?://'
+  AND f.url NOT LIKE '%extension://%' AND f.url NOT LIKE '%bookmarklet://%'
+  and a.url ~* '^https?://' and coalesce(a.published_at,a.fetched_at) between $1::timestamptz and $2::timestamptz
 union all
 select null,ea.url,ea.title,rf.title,coalesce(ea.excerpt,''),left(coalesce(ea.content,''),1500),coalesce(ea.published_at,ea.fetched_at),rf.category,0,coalesce(rf.health_score,0),
 0,(select count(*) from explore_article_states es where es.normalized_url=ea.normalized_url and es.saved),0,0,0,0,0
@@ -191,6 +193,9 @@ func Filter(pool []Candidate, q url.Values) ([]Candidate, map[string]int) {
 	match := func(key, v string) bool { x := q.Get(key); return x == "" || x == "all" || x == v }
 	out := []Candidate{}
 	for _, c := range pool {
+		if c.Status == "" {
+			c.Status = "pending"
+		}
 		if c.CommunityScore > 0 {
 			stats["with_community_signals"]++
 		}

@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var markdownLabel = strings.NewReplacer("[", "\\[", "]", "\\]", "\r\n", " ", "\n", " ", "\r", " ")
+
 func Export(i Issue, format string) (map[string]string, error) {
 	var b strings.Builder
 	esc := html.EscapeString
@@ -22,7 +24,7 @@ func Export(i Issue, format string) (map[string]string, error) {
 		fmt.Fprintf(&b, "<h1>%s</h1><p>%s</p><p>%s</p>", esc(i.Title), esc(i.Subtitle), strings.ReplaceAll(esc(i.Editorial), "\n", "<br>"))
 	case "markdown":
 		ext, mime = "md", "text/markdown"
-		fmt.Fprintf(&b, "# %s\n\n%s\n\n%s\n", esc(i.Title), esc(i.Subtitle), esc(i.Editorial))
+		fmt.Fprintf(&b, "# %s\n\n%s\n\n%s\n", i.Title, i.Subtitle, i.Editorial)
 	case "social":
 		ext, mime = "txt", "text/plain"
 		fmt.Fprintf(&b, "%s\n%s\n", i.Title, i.Subtitle)
@@ -49,7 +51,7 @@ func Export(i Issue, format string) (map[string]string, error) {
 			if first {
 				switch format {
 				case "markdown":
-					fmt.Fprintf(&b, "\n## %s\n\n%s\n", esc(s.Title), esc(s.Description))
+					fmt.Fprintf(&b, "\n## %s\n\n%s\n", s.Title, s.Description)
 				case "html", "wechat":
 					fmt.Fprintf(&b, "<h2>%s</h2><p>%s</p>", esc(s.Title), esc(s.Description))
 				}
@@ -57,7 +59,7 @@ func Export(i Issue, format string) (map[string]string, error) {
 			}
 			switch format {
 			case "markdown":
-				fmt.Fprintf(&b, "\n### [%s](<%s>)\n\n%s · %s\n\n%s\n\n%s\n", strings.ReplaceAll(esc(t.Title), "]", "\\]"), esc(t.URL), esc(t.SourceName), esc(t.Author), esc(t.Summary), esc(t.EditorComment))
+				fmt.Fprintf(&b, "\n### [%s](<%s>)\n\n%s · %s\n\n%s\n\n%s\n", markdownLabel.Replace(t.Title), t.URL, t.SourceName, t.Author, t.Summary, t.EditorComment)
 			case "social":
 				fmt.Fprintf(&b, "• %s %s\n", t.Title, t.URL)
 			default:
