@@ -23,7 +23,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o backfill_clip_dates ./cmd/backfill_clip
 FROM postgres:15-alpine AS postgres-client
 FROM alpine:latest AS backup-client
 ARG ALPINE_MIRROR=mirrors.cloud.tencent.com
-RUN sed -i "s@https://dl-cdn.alpinelinux.org/alpine@https://${ALPINE_MIRROR}/alpine@g" /etc/apk/repositories \
+RUN sed -i -E "s@https?://(dl-cdn|cdn)\.alpinelinux\.org(/alpine)?@https://${ALPINE_MIRROR}/alpine@g" /etc/apk/repositories \
     && apk --no-cache add libpq
 COPY --from=postgres-client /usr/local/bin/pg_dump /usr/local/bin/pg_restore /usr/local/bin/
 RUN pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 15\.' \
@@ -36,7 +36,7 @@ FROM backup-client
 # Tencent deployment keeps Alpine signature verification with a nearby mirror.
 # Override for builds elsewhere: --build-arg ALPINE_MIRROR=dl-cdn.alpinelinux.org
 ARG ALPINE_MIRROR=mirrors.cloud.tencent.com
-RUN sed -i "s@https://dl-cdn.alpinelinux.org/alpine@https://${ALPINE_MIRROR}/alpine@g" /etc/apk/repositories \
+RUN sed -i -E "s@https?://(dl-cdn|cdn)\.alpinelinux\.org(/alpine)?@https://${ALPINE_MIRROR}/alpine@g" /etc/apk/repositories \
     && apk --no-cache add ca-certificates tzdata \
     yt-dlp \
     poppler-utils \
