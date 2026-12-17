@@ -1,9 +1,10 @@
 import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ShareCapturePage from '../src/pages/ShareCapturePage'
 import { authSearch, parseAuthIntent, postAuthURL } from '../src/utils/authIntent'
+import { clearPendingTryArticle, readPendingTryArticle, savePendingTryArticle } from '../src/utils/tryArticleHandoff'
 
 const mocks = vi.hoisted(() => ({
   isLoggedIn: vi.fn(), createOneoffLinkSet: vi.fn(),
@@ -11,10 +12,19 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/api/client', () => mocks)
 
 function subject(search = '?url=https%3A%2F%2Fexample.com%2Farticle%3Fq%3Dhello%26x%3D2') {
-  render(<StrictMode><MemoryRouter initialEntries={[`/capture${search}`]}><ShareCapturePage /></MemoryRouter></StrictMode>)
+  render(
+    <StrictMode>
+      <MemoryRouter initialEntries={[`/capture${search}`]}>
+        <Routes>
+          <Route path="/capture" element={<ShareCapturePage />} />
+          <Route path="/articles/:id" element={<p data-testid="opened-article">Opened article</p>} />
+        </Routes>
+      </MemoryRouter>
+    </StrictMode>
+  )
 }
 
-beforeEach(() => { vi.resetAllMocks(); mocks.isLoggedIn.mockReturnValue(true) })
+beforeEach(() => { clearPendingTryArticle(); vi.resetAllMocks(); mocks.isLoggedIn.mockReturnValue(true) })
 
 describe('share capture handoff', () => {
   it('keeps long encoded CJK URLs through authentication', () => {
@@ -68,5 +78,30 @@ describe('share capture handoff', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('抓取失败'))
     expect(screen.getByRole('button', { name: '重试抓取' })).toBeTruthy()
     expect(screen.getByText('https://example.com/article?q=hello&x=2')).toBeTruthy()
+  })
+
+  it('auto-captures and opens the article once when handed off from landing try-now', async () => {
+    const url = 'https://example.com/article?q=hello&x=2'
+    savePendingTryArticle(url)
+    mocks.createOneoffLinkSet.mockResolvedValue({ parent_article_id: 99, feed_id: 7 })
+    const onSubscriptionsChanged = vi.fn()
+    window.addEventListener('subscriptions-changed', onSubscriptionsChanged)
+    try {
+      subject()
+      await waitFor(() => expect(screen.getByTestId('opened-article')).toBeTruthy())
+      expect(mocks.createOneoffLinkSet).toHaveBeenCalledTimes(1)
+      expect(mocks.createOneoffLinkSet).toHaveBeenCalledWith(url, false)
+      expect(readPendingTryArticle()).toBeNull()
+      expect(onSubscriptionsChanged).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('subscriptions-changed', onSubscriptionsChanged)
+    }
+  })
+
+  it('does not auto-capture when sessionStorage holds a different try-now URL', () => {
+    savePendingTryArticle('https://paulgraham.com/read.html')
+    subject('?url=https%3A%2F%2Fevil.example%2Fcsrf')
+    expect(mocks.createOneoffLinkSet).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '加入抓取' })).toBeTruthy()
   })
 })

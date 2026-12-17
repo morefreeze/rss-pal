@@ -192,3 +192,37 @@ func TestPublicTrySummaryRejectsShortContentAndFetchErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicTrySummaryLookupCached(t *testing.T) {
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	h := NewPublicTrySummaryHandler(
+		&stubPublicFetcher{},
+		&stubPublicSummarizer{},
+		&memoryAttemptStore{},
+		"secret",
+	)
+	h.now = func() time.Time { return now }
+	h.putCached("https://example.com/deep-post", PublicTrySummaryResult{
+		URL:            "https://example.com/deep-post",
+		Title:          "Deep Post",
+		SummaryBrief:   "核心要点",
+		SummaryDetails: "详细要点",
+	})
+
+	got, ok := h.LookupCached("https://EXAMPLE.com/deep-post#section-2")
+	if !ok {
+		t.Fatalf("expected LookupCached to hit canonicalized URL")
+	}
+	if !got.Cached || got.SummaryBrief != "核心要点" || got.SummaryDetails != "详细要点" {
+		t.Fatalf("unexpected cached lookup result: %+v", got)
+	}
+
+	if _, ok := h.LookupCached("http://127.0.0.1/private"); ok {
+		t.Fatalf("expected LookupCached to reject non-public URL")
+	}
+
+	now = now.Add(publicTryCacheTTL + time.Minute)
+	if _, ok := h.LookupCached("https://example.com/deep-post"); ok {
+		t.Fatalf("expected LookupCached to miss after TTL expiry")
+	}
+}

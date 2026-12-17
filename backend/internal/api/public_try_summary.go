@@ -153,6 +153,17 @@ func (h *PublicTrySummaryHandler) getCached(key string) (PublicTrySummaryResult,
 	return res, true
 }
 
+// LookupCached returns a fresh cached try-summary for rawURL without triggering
+// any network or AI calls. Used when a visitor signs up right after trying an
+// article on the landing page so their saved clip immediately includes it.
+func (h *PublicTrySummaryHandler) LookupCached(rawURL string) (PublicTrySummaryResult, bool) {
+	canonical, _, ok := validatePublicTryURL(rawURL)
+	if !ok {
+		return PublicTrySummaryResult{}, false
+	}
+	return h.getCached(canonical)
+}
+
 func (h *PublicTrySummaryHandler) putCached(key string, res PublicTrySummaryResult) {
 	now := h.now()
 	h.mu.Lock()

@@ -9,9 +9,16 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const publicPage = /^\/$|^\/(?:login|register|capture|extension-config|packs(?:\/[^/]+)?|share\/[^/]+)\/?$/i
 const privatePage = /^\/(?:articles(?:\/\d+)?|explore(?:\/articles\/\d+)?|feeds(?:\/health)?|daily|weekly|clip|interests|stats|history|settings)\/?$/i
 
-function landingSource(search: string): string {
-  const params = new URLSearchParams(search)
-  if (params.get('utm_source') || params.get('utm_campaign')) return 'campaign'
+function hasCampaignParams(rawQuery: string): boolean {
+  if (!rawQuery) return false
+  const params = new URLSearchParams(rawQuery)
+  return Boolean(params.get('utm_source') || params.get('utm_campaign'))
+}
+
+function landingSource(search: string, hash = ''): string {
+  if (hasCampaignParams(search)) return 'campaign'
+  const hashQueryIndex = hash.indexOf('?')
+  if (hashQueryIndex >= 0 && hasCampaignParams(hash.slice(hashQueryIndex + 1))) return 'campaign'
   if (!document.referrer) return 'direct'
   try {
     return new URL(document.referrer).origin === window.location.origin ? 'internal' : 'external'
@@ -21,9 +28,9 @@ function landingSource(search: string): string {
 }
 
 export default function SiteTraffic() {
-  const { pathname, search } = useLocation()
+  const { pathname, search, hash } = useLocation()
   const lastPath = useRef('')
-  const entrance = useRef(landingSource(search))
+  const entrance = useRef(landingSource(search, hash))
   const reported = useRef(false)
 
   useEffect(() => {

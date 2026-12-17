@@ -6,6 +6,7 @@ import SummaryMarkdown from '../components/SummaryMarkdown'
 import { landingSamples } from '../data/landingSamples'
 import { authPath, safePublicSourceURL } from '../utils/authIntent'
 import { emitFunnel } from '../utils/funnel'
+import { savePendingTryArticle } from '../utils/tryArticleHandoff'
 import './LandingPage.css'
 
 interface PublicTrySummaryResult {
@@ -66,6 +67,7 @@ export default function LandingPage() {
     setTryLimitHit(false)
     try {
       const response = await axios.post<PublicTrySummaryResult>('/api/public/try-summary', { url: normalized }, { timeout: 55000 })
+      savePendingTryArticle(response.data.url || normalized)
       setTryResult(response.data)
     } catch (cause: unknown) {
       const err = cause as { response?: { status?: number; data?: { error?: string; code?: string } } }
@@ -84,6 +86,9 @@ export default function LandingPage() {
     void runTrySummary(tryURL)
   }
 
+  const captureTryPath = tryResult
+    ? authPath('register', { kind: 'capture', returnTo: '/capture', source: tryResult.url })
+    : '/register'
   const subscribeTryPath = tryResult
     ? authPath('register', { kind: 'subscribe', returnTo: '/feeds', source: tryResult.url })
     : '/register'
@@ -171,11 +176,14 @@ export default function LandingPage() {
                 <div className="landing-try-cta">
                   <div>
                     <strong>喜欢这种先看要点、再决定精读的节奏？</strong>
-                    <p>免费注册后自动订阅该站点，每天把新长文整理成你的专属阅读台。</p>
+                    <p>免费注册后自动把这篇文章和这份 AI 要点存进你的阅读台，随时继续精读。</p>
                   </div>
                   <div className="landing-try-cta-actions">
-                    <Link className="landing-button" to={subscribeTryPath} onClick={() => emitFunnel('cta_click', 'landing')}>
-                      免费注册并订阅此来源 →
+                    <Link className="landing-button" to={captureTryPath} onClick={() => emitFunnel('cta_click', 'landing')}>
+                      免费注册并保存这篇到阅读台 →
+                    </Link>
+                    <Link className="landing-source-link" to={subscribeTryPath} onClick={() => emitFunnel('cta_click', 'landing')}>
+                      订阅此站点
                     </Link>
                     <a className="landing-source-link" href={tryResult.url} target="_blank" rel="noopener noreferrer">
                       阅读原文 ↗

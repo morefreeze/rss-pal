@@ -2,7 +2,8 @@ import { emitFunnel, rememberFunnelEntry } from '../utils/funnel'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, Link } from 'react-router-dom'
 import { getRegistrationConfig, register } from '../api/client'
-import { authSearch, parseAuthIntent, postAuthURL } from '../utils/authIntent'
+import { authSearch, parseAuthIntent, postAuthURL, type AuthIntent } from '../utils/authIntent'
+import { readPendingTryArticle } from '../utils/tryArticleHandoff'
 
 import { verifyTencentCaptcha } from '../utils/tencentCaptcha'
 import RegistrationChallenge from '../components/RegistrationChallenge'
@@ -21,7 +22,11 @@ export default function RegisterPage({ onLogin }: RegisterPageProps) {
   const navigate = useNavigate()
   const location = useLocation()
   useEffect(() => { rememberFunnelEntry(location.pathname, location.search) }, [location.pathname, location.search])
-  const intent = parseAuthIntent(location.search)
+  const parsedIntent = parseAuthIntent(location.search)
+  const pendingTryURL = parsedIntent.kind === 'use' ? readPendingTryArticle() : null
+  const intent: AuthIntent = pendingTryURL
+    ? { ...parsedIntent, kind: 'capture', returnTo: '/capture', source: pendingTryURL }
+    : parsedIntent
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')

@@ -28,11 +28,12 @@ type feedContentFetcher interface {
 }
 
 type FeedHandler struct {
-	repo           *repository.FeedRepository
-	articleRepo    *repository.ArticleRepository
-	fetcher        *rss.Fetcher
-	contentFetcher feedContentFetcher
-	backup         *backup.Runner // nil when backup is disabled
+	repo             *repository.FeedRepository
+	articleRepo      *repository.ArticleRepository
+	fetcher          *rss.Fetcher
+	contentFetcher   feedContentFetcher
+	backup           *backup.Runner // nil when backup is disabled
+	trySummaryLookup func(string) (PublicTrySummaryResult, bool)
 }
 
 func NewFeedHandler(repo *repository.FeedRepository, articleRepo *repository.ArticleRepository, rsshubBase string) *FeedHandler {
@@ -48,6 +49,13 @@ func NewFeedHandler(repo *repository.FeedRepository, articleRepo *repository.Art
 // snapshot. Pass nil to disable.
 func (h *FeedHandler) WithBackupRunner(r *backup.Runner) *FeedHandler {
 	h.backup = r
+	return h
+}
+
+// WithTrySummaryLookup wires an optional cache lookup from PublicTrySummaryHandler
+// so newly captured clips inherit a fresh anonymous try-summary without re-running AI.
+func (h *FeedHandler) WithTrySummaryLookup(fn func(string) (PublicTrySummaryResult, bool)) *FeedHandler {
+	h.trySummaryLookup = fn
 	return h
 }
 
@@ -722,6 +730,7 @@ func (h *FeedHandler) createOneoffLinkSet(c *gin.Context, allowExpand bool) {
 		}
 	}
 	req.Expand = req.Expand && allowExpand
+	rawInputURL := strings.TrimSpace(req.URL)
 	var err error
 	req.URL, err = normalizeFeedURL(req.URL)
 	if err != nil {
@@ -860,6 +869,18 @@ func (h *FeedHandler) createOneoffLinkSet(c *gin.Context, allowExpand bool) {
 	if err := h.articleRepo.WithCtx(c).Create(article); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存文章失败: " + err.Error()})
 		return
+	}
+
+	if !req.Expand && h.trySummaryLookup != nil {
+		cached, ok := h.trySummaryLookup(req.URL)
+		if !ok && rawInputURL != "" && rawInputURL != req.URL {
+			cached, ok = h.trySummaryLookup(rawInputURL)
+		}
+		if ok && (cached.SummaryBrief != "" || cached.SummaryDetails != "") {
+			if err := h.articleRepo.WithCtx(c).UpdateSummary(article.ID, cached.SummaryBrief, cached.SummaryDetails); err != nil {
+				log.Printf("oneoff_link_set: reuse cached try-summary for article %d: %v", article.ID, err)
+			}
+		}
 	}
 
 	jsonAfterCommit(c, http.StatusCreated, gin.H{

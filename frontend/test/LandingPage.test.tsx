@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { AppRoutes } from '../src/App'
 import { isLoggedIn } from '../src/api/client'
 import { landingSamples } from '../src/data/landingSamples'
+import { clearPendingTryArticle, readPendingTryArticle } from '../src/utils/tryArticleHandoff'
 
 vi.mock('../src/api/client', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api/client')>(),
@@ -19,7 +20,7 @@ function Path() { return <output data-testid="path">{useLocation().pathname}</ou
 function view(path = '/') {
   render(<MemoryRouter initialEntries={[path]}><Path /><AppRoutes user={null} onLogin={vi.fn()} onLogout={vi.fn()} /></MemoryRouter>)
 }
-beforeEach(() => { vi.mocked(isLoggedIn).mockReturnValue(false) })
+beforeEach(() => { clearPendingTryArticle(); vi.mocked(isLoggedIn).mockReturnValue(false) })
 
 it('offers an anonymous showcase, working sample switches, original text and registration CTAs', () => {
   view()
@@ -45,7 +46,7 @@ it('offers an anonymous showcase, working sample switches, original text and reg
   expect(screen.getByRole('link', { name: /免费注册并添加来源/ }).getAttribute('href')).toBe('/register')
 })
 
-it('lets anonymous visitors try summarizing a live URL and leads to subscribe CTA', async () => {
+it('lets anonymous visitors try summarizing a live URL and hands off capture CTA + sessionStorage', async () => {
   const postSpy = vi.spyOn(axios, 'post').mockResolvedValueOnce({
     data: {
       url: 'https://paulgraham.com/read.html',
@@ -62,8 +63,11 @@ it('lets anonymous visitors try summarizing a live URL and leads to subscribe CT
   fireEvent.click(screen.getByRole('button', { name: /Paul Graham · How to Read/ }))
   expect(await screen.findByRole('heading', { name: 'The Need to Read' })).toBeTruthy()
   expect(screen.getByText(/阅读不仅获取信息/)).toBeTruthy()
-  expect(screen.getByRole('link', { name: /免费注册并订阅此来源/ }).getAttribute('href'))
+  expect(screen.getByRole('link', { name: /免费注册并保存这篇到阅读台/ }).getAttribute('href'))
+    .toBe('/register?intent=capture&source=https%3A%2F%2Fpaulgraham.com%2Fread.html')
+  expect(screen.getByRole('link', { name: '订阅此站点' }).getAttribute('href'))
     .toBe('/register?intent=subscribe&source=https%3A%2F%2Fpaulgraham.com%2Fread.html')
+  expect(readPendingTryArticle()).toBe('https://paulgraham.com/read.html')
   postSpy.mockRestore()
 })
 

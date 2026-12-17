@@ -61,3 +61,14 @@ it.each(['/', '/share/token', '/packs', '/packs/chinese', '/packs/engineering', 
     expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({ step: 'public_view', entry: path.startsWith('/share/') ? 'share' : 'landing' })
   } finally { vi.unstubAllGlobals() }
 })
+
+it('still classifies utm params accidentally placed after a URL hash as campaign', () => {
+  const request = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', request)
+  try {
+    render(<MemoryRouter initialEntries={['/#try-now?utm_source=github_opml']}><SiteTraffic /></MemoryRouter>)
+    const pageView = request.mock.calls.find(([url]) => url === '/api/traffic/page-view')
+    expect(pageView).toBeTruthy()
+    expect(JSON.parse(pageView![1].body)).toMatchObject({ source: 'campaign' })
+  } finally { vi.unstubAllGlobals() }
+})
