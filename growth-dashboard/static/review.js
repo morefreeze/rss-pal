@@ -3,7 +3,8 @@
 
   const PLATFORM_LABELS = {
     xiaohongshu: "小红书",
-    x: "X (Twitter)",
+    x: "X 中文 (@fred17304866704)",
+    x_en: "X 英文 (@morefreeze)",
     jike: "即刻",
     wechat: "微信公众号",
   };

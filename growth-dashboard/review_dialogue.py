@@ -606,7 +606,7 @@ class DialogueDaemon:
     def _title_for(self, item: dict[str, Any] | None) -> str:
         if not item:
             return "审核对话"
-        platform = {"x": "X", "jike": "即刻", "wechat": "公众号",
+        platform = {"x": "X", "x_en": "X 英文 (@morefreeze)", "jike": "即刻", "wechat": "公众号",
                     "xiaohongshu": "小红书"}.get(item.get("platform"), item.get("platform") or "")
         title = str(item.get("title") or "").strip()[:24]
         return f"审核 · {platform} {title}".strip()

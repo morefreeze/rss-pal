@@ -49,7 +49,7 @@ def safe_filename_component(value) -> bool:
 class _OutboxTopicMissing(Exception):
     """Internal signal: an outbox job references an unknown topic."""
 
-PLATFORM_LABELS = {"x": "X", "jike": "即刻", "wechat": "公众号", "xiaohongshu": "小红书"}
+PLATFORM_LABELS = {"x": "X", "x_en": "X 英文 (@morefreeze)", "jike": "即刻", "wechat": "公众号", "xiaohongshu": "小红书"}
 STATUS_LABELS = {"approved": "已通过", "rejected": "已驳回", "pending_review": "待审核",
                  "published": "已发布", "deleted": "已删除"}
 STATUS_COLORS = {"approved": "green", "rejected": "red", "pending_review": "blue"}

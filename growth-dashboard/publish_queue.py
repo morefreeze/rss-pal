@@ -17,7 +17,7 @@ CST = timezone(timedelta(hours=8))
 QUEUE_FILENAME = "publish-queue.json"
 ASSETS_DIRNAME = "queue-assets"
 
-VALID_PLATFORMS = {"xiaohongshu", "x", "jike", "wechat"}
+VALID_PLATFORMS = {"xiaohongshu", "x", "x_en", "jike", "wechat"}
 VALID_CONTENT_TYPES = {"short", "long_form"}
 VALID_STATUSES = {
     "pending_review",
@@ -115,7 +115,9 @@ def lint_queue_item(item: dict[str, Any]) -> list[str]:
         images = item.get("images") or []
         if not images:
             warnings.append("尚未挂载小红书配图（建议提前渲染 4 张 900×1200 卡片以便预览）")
-    elif platform == "x":
+    elif platform in ("x", "x_en"):
+        if platform == "x_en" and any("\u4e00" <= ch <= "\u9fff" for ch in body):
+            warnings.append("X 英文账号 (@morefreeze) 正文包含中文字符，请改为英文或切回中文 X 平台")
         if content_type == "long_form":
             if not title:
                 warnings.append("X 串推长文建议填写标题，方便在看板审批与公众号配对")
@@ -255,7 +257,7 @@ def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
     out["is_due"] = is_due
     out["awaiting_human_approval"] = awaiting_human_approval
     out["within_3d"] = within_3d
-    if out.get("platform") == "x" and content_type == "long_form":
+    if out.get("platform") in ("x", "x_en") and content_type == "long_form":
         out["thread_segment_count"] = len(_split_x_thread(str(out.get("body") or "")))
     out["compliance_warnings"] = lint_queue_item(out)
     out["can_edit"] = status in EDITABLE_STATUSES

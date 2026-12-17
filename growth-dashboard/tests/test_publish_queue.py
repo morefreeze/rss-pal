@@ -197,6 +197,47 @@ class PublishQueueUnitTest(unittest.TestCase):
         self.assertFalse(created["is_due"])
         self.assertTrue(created["awaiting_human_approval"])
 
+    def test_x_en_platform_linting_and_thread_support(self) -> None:
+        short_en = create_queue_item(
+            self.tmpdir.name,
+            {
+                "platform": "x_en",
+                "title": "EN short post",
+                "body": "Most RSS readers dump 100 unread links on you. Built RSS Pal to skim 30s faithful summaries first.",
+                "scheduled_at": "2026-12-09 22:30",
+            },
+            now_cst=self.now,
+        )
+        self.assertEqual(short_en["platform"], "x_en")
+        self.assertEqual(short_en["compliance_warnings"], [])
+
+        # CJK characters in x_en emit a warning
+        cjk_warn = lint_queue_item(
+            {
+                "platform": "x_en",
+                "title": "误写中文",
+                "body": "不小心把中文发到英文号了",
+            }
+        )
+        self.assertTrue(any("@morefreeze" in w for w in cjk_warn))
+
+        # English long_form thread requires human approval and counts segments
+        thread_en = create_queue_item(
+            self.tmpdir.name,
+            {
+                "platform": "x_en",
+                "content_type": "long_form",
+                "title": "EN thread on HTML cleaning",
+                "body": "1/ Why AI summaries hallucinate on engineering blogs.\n---\n2/ Half the time it is dirty HTML.\n---\n3/ Clean the DOM first, summarize second.",
+                "scheduled_at": "2026-12-09 11:30",
+            },
+            now_cst=self.now,
+        )
+        self.assertEqual(thread_en["thread_segment_count"], 3)
+        self.assertTrue(thread_en["require_human_approval"])
+        self.assertFalse(thread_en["is_due"])
+        self.assertTrue(thread_en["awaiting_human_approval"])
+
 
 class ReopenExpandedStatusesTest(unittest.TestCase):
     def setUp(self) -> None:

@@ -388,19 +388,32 @@
   function renderChannels(payload) {
     const ch = payload.ops.channels || {};
     const x = ch.x || {};
+    const xEn = ch.x_en || null;
     const jike = ch.jike || {};
     const wechat = ch.wechat || {};
     const gh = ch.github || {};
 
     const cards = [
       {
-        name: `X (${x.handle || "--"})`,
+        name: `X 中文 (${x.handle || "--"})`,
         metric: `今日回复 ${x.today_reply_count ?? 0}/${x.daily_reply_limit ?? 4}`,
         tag: (x.pending_replies || 0) > 0 ? `${x.pending_replies} 待回` : "0 新互动",
         tagLevel: (x.pending_replies || 0) > 0 ? "warning" : "ok",
         desc: x.summary || "暂无数据",
         url: x.profile_url,
       },
+      ...(xEn
+        ? [
+            {
+              name: `X 英文 (${xEn.handle || "@morefreeze"})`,
+              metric: `今日回复 ${xEn.today_reply_count ?? 0}/${xEn.daily_reply_limit ?? 4}`,
+              tag: (xEn.pending_replies || 0) > 0 ? `${xEn.pending_replies} 待回` : "已接入",
+              tagLevel: (xEn.pending_replies || 0) > 0 ? "warning" : "ok",
+              desc: xEn.summary || "英文增长主号",
+              url: xEn.profile_url || "https://x.com/morefreeze",
+            },
+          ]
+        : []),
       {
         name: `微信公众号 (${wechat.account || "--"})`,
         metric: `${wechat.reads ?? 0} 读 · ${wechat.recommends ?? 0} 推 · ${wechat.comments ?? 0} 评`,
@@ -552,7 +565,8 @@
 
   const PLATFORM_LABELS = {
     xiaohongshu: "小红书",
-    x: "X",
+    x: "X 中文",
+    x_en: "X 英文 (@morefreeze)",
     jike: "即刻",
     wechat: "微信公众号",
   };
