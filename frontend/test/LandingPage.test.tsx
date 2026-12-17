@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import axios from 'axios'
 import { MemoryRouter, Outlet, useLocation } from 'react-router-dom'
@@ -83,4 +85,20 @@ it.each(['/articles', '/feeds', '/settings', '/interests', '/stats', '/admin'])(
   view(path)
   expect(screen.getByTestId('path').textContent).toBe('/login')
   expect(screen.getByText('Login required')).toBeTruthy()
+})
+
+it('matches the logged-in ReadingWorkspace default theme palette tokens', () => {
+  const workspaceCSS = readFileSync(resolve(process.cwd(), 'src/workspace/ReadingWorkspace.css'), 'utf8')
+  const landingCSS = readFileSync(resolve(process.cwd(), 'src/pages/LandingPage.css'), 'utf8')
+  const packsCSS = readFileSync(resolve(process.cwd(), 'src/pages/StarterPacksPage.css'), 'utf8')
+  const workspaceBlock = workspaceCSS.match(/body\.reading-workspace-mounted\[data-theme\]\s*\{([^}]+)\}/)?.[1] ?? ''
+  const landingBlock = landingCSS.match(/\.landing-page\s*\{([^}]+)\}/)?.[1] ?? ''
+  const extractToken = (block: string, name: string) =>
+    block.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1]?.trim()
+
+  for (const token of ['--bg', '--surface', '--surface-hover', '--fg', '--fg-muted', '--border', '--accent', '--accent-soft', '--accent-fg']) {
+    expect(extractToken(landingBlock, token)).toBe(extractToken(workspaceBlock, token))
+  }
+  expect(landingCSS).not.toMatch(/#3a5a40|#24362b|#517357|#87a07c|#eef3ea/i)
+  expect(packsCSS).not.toMatch(/#eaf0e5|#3f5546|#70836a|#edf1e9|#b9c6b4/i)
 })

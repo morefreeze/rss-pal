@@ -1,4 +1,4 @@
-.packs-page { --pack-paper: #fffefa; }
+.packs-page { --pack-paper: var(--bg); }
 .packs-page main { padding-bottom: 64px; }
 .packs-heading { padding: 64px 0 44px; }
 .packs-page h1 { font-size: clamp(32px, 4vw, 48px); letter-spacing: -.04em; line-height: 1.3; margin: 0 0 20px; font-weight: 650; }
@@ -8,10 +8,10 @@
 .packs-heading .pack-copy-status { margin: 12px 0 0; font-size: 13px; color: var(--accent); }
 .packs-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
 .pack-card { border: 1px solid var(--border); border-radius: 10px; background: var(--pack-paper); padding: 26px; }
-.pack-card-label { display: flex; justify-content: space-between; align-items: center; color: #66785e; font-size: 12px; margin-bottom: 24px; }
-.pack-card-label > span:first-child { background: #eaf0e5; border-radius: 4px; padding: 3px 8px; }
+.pack-card-label { display: flex; justify-content: space-between; align-items: center; color: var(--accent); font-size: 12px; margin-bottom: 24px; }
+.pack-card-label > span:first-child { background: var(--accent-soft); border-radius: 4px; padding: 3px 8px; }
 .pack-card h2 { font-size: 22px; letter-spacing: -.03em; }
-.pack-tagline { margin: 12px 0; color: #3f5546; line-height: 1.8; }
+.pack-tagline { margin: 12px 0; color: var(--fg); line-height: 1.8; }
 .pack-card .pack-tagline { min-height: 54px; }
 .pack-audience { color: var(--fg-muted); font-size: 13px; line-height: 1.8; }
 .pack-card .pack-audience { min-height: 48px; }
@@ -35,11 +35,11 @@
 .pack-detail-sources .pack-feeds { margin-top: 16px; }
 .pack-detail-sources li { padding: 22px 0; }
 .pack-detail-sources strong { font-size: 19px; }
-.pack-feed-number { font-size: 12px; color: #70836a; padding-top: 4px; }
-.pack-detail-action { border: 1px solid var(--border); border-radius: 10px; padding: 28px; background: #edf1e9; }
+.pack-feed-number { font-size: 12px; color: var(--accent-muted); padding-top: 4px; }
+.pack-detail-action { border: 1px solid var(--accent-border); border-radius: 10px; padding: 28px; background: var(--accent-soft); }
 .pack-detail-action h2 { font-size: 24px; }
 .pack-detail-action > p:not(.landing-eyebrow) { font-size: 13px; color: var(--fg-muted); }
-.packs-page .pack-copy { display: block; color: var(--accent); background: transparent; border: 1px solid #b9c6b4; border-radius: 6px; width: 100%; min-height: 44px; margin-top: 12px; }
+.packs-page .pack-copy { display: block; color: var(--accent); background: transparent; border: 1px solid var(--accent-border); border-radius: 6px; width: 100%; min-height: 44px; margin-top: 12px; }
 .pack-copy-status:empty { display: none; }
 .pack-related { margin-top: 48px; padding-top: 28px; border-top: 1px solid var(--border); }
 .pack-related h2 { font-size: 20px; margin-bottom: 20px; }
