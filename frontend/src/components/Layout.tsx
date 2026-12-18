@@ -197,16 +197,16 @@ export default function Layout({ user, onLogout, allowPreviews = user?.is_admin 
   }
 
   const renderNavLabel = (item: NavItem) => {
-    if (item.to !== '/articles' || unreadCount === 0) {
+    if (item.to !== '/articles' || unreadCount <= 0) {
       return <><UiIcon name={item.icon} /><span className="workspace-nav-label">{item.label}</span></>
     }
     return (
-      <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <>
         <UiIcon name={item.icon} /><span className="workspace-nav-label">{item.label}</span>
-        <span className="unread-badge">
+        <span className="unread-badge" aria-hidden="true">
           {unreadCount > 99 ? '99+' : unreadCount}
         </span>
-      </span>
+      </>
     )
   }
 
@@ -275,7 +275,17 @@ function LayoutInner({ user, allowPreviews, unreadCount, onLogout, renderNavLabe
     document.body.style.setProperty('--shell-scroll-clearance', `${playerH + 16}px`)
     return () => { document.body.style.removeProperty('--bottom-chrome'); document.body.style.removeProperty('--mobile-tabs-offset'); document.body.style.removeProperty('--shell-scroll-clearance') }
   }, [showTabs, player.articleId])
-  const navigation = <nav className="workspace-nav" aria-label="主导航">{navItems.slice(0, 4).filter(item => allowPreviews || !isPreviewPath(item.to)).map(item => <Link key={item.to} to={moduleDestination(item.to, destinations)} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)}</nav>
+  const navigation = (
+    <nav className="workspace-nav" aria-label="主导航">
+      {navItems.slice(0, 4).filter(item => allowPreviews || !isPreviewPath(item.to)).map(item => (
+        <Link key={item.to} to={moduleDestination(item.to, destinations)} title={item.label}
+          aria-label={item.to === '/articles' && unreadCount > 0 ? `${item.label}，${unreadCount} 篇未读` : undefined}
+          className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>
+          {renderNavLabel(item)}
+        </Link>
+      ))}
+    </nav>
+  )
   const moreNavLinks = navItems.slice(4).map(item => <Link key={item.to} to={item.to} title={item.label} className={`nav-link${itemIsActive(item) ? ' active' : ''}`} aria-current={itemIsActive(item) ? 'page' : undefined}>{renderNavLabel(item)}</Link>)
   const account = ({ isRail }: { isRail: boolean }) => <>
     {isTallViewport && !isRail
