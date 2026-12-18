@@ -37,6 +37,12 @@ declare global {
   }
 }
 
+export const UMAMI_DISABLED_STORAGE_KEY = 'umami.disabled'
+export const NO_TRACK_COOKIE_NAME = 'rsspal_no_track'
+export const NO_TRACK_COOKIE_VALUE = '1'
+const NO_TRACK_COOKIE_DOMAIN = '.morefreeze.top'
+const NO_TRACK_COOKIE_MAX_AGE = 31536000
+
 const MAX_QUEUED_EVENTS = 10
 const SENSITIVE_PARAMS = new Set([
   'token',
@@ -57,6 +63,122 @@ let initPromise: Promise<void> | null = null
 let umamiDisabled = false
 let rumInitialized = false
 let pendingUmamiEvents: QueuedUmamiEvent[] = []
+
+export function buildNoTrackCookie(locationLike?: {
+  hostname?: string
+  protocol?: string
+}): string {
+  const loc = locationLike ?? (typeof window !== 'undefined' ? window.location : undefined)
+  const hostname = (loc?.hostname ?? '').toLowerCase().replace(/\.$/, '')
+  const isHttps = loc?.protocol === 'https:'
+  const isMorefreezeHost = hostname === 'morefreeze.top' || hostname.endsWith('.morefreeze.top')
+
+  const parts = [`${NO_TRACK_COOKIE_NAME}=${NO_TRACK_COOKIE_VALUE}`]
+  if (isMorefreezeHost && isHttps) {
+    parts.push(`Domain=${NO_TRACK_COOKIE_DOMAIN}`)
+  }
+  parts.push('Path=/', `Max-Age=${NO_TRACK_COOKIE_MAX_AGE}`, 'SameSite=Lax')
+  if (isHttps) {
+    parts.push('Secure')
+  }
+  return parts.join('; ')
+}
+
+export function hasNoTrackCookie(cookieHeader?: string): boolean {
+  try {
+    const raw = cookieHeader ?? (typeof document !== 'undefined' ? document.cookie : '')
+    if (!raw) return false
+    return raw.split(';').some(part => {
+      const eqIndex = part.indexOf('=')
+      if (eqIndex < 0) return false
+      const name = part.slice(0, eqIndex).trim()
+      const value = part.slice(eqIndex + 1).trim()
+      return name === NO_TRACK_COOKIE_NAME && value === NO_TRACK_COOKIE_VALUE
+    })
+  } catch {
+    return false
+  }
+}
+
+function hasUmamiDisabledStorage(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    const value = localStorage.getItem(UMAMI_DISABLED_STORAGE_KEY)
+    return Boolean(value && value.trim())
+  } catch {
+    return false
+  }
+}
+
+function isStoredAdminUser(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    const raw = localStorage.getItem('user')
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as { is_admin?: unknown } | null
+    return parsed?.is_admin === true
+  } catch {
+    return false
+  }
+}
+
+function persistAdminNoTrackMarkers(): void {
+  // These markers only suppress frontend Umami analytics on admin devices and
+  // are never used for authentication or authorization decisions.
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(UMAMI_DISABLED_STORAGE_KEY, '1')
+    }
+  } catch {
+    // Storage may be blocked in restricted browser contexts.
+  }
+  try {
+    if (typeof document !== 'undefined') {
+      document.cookie = buildNoTrackCookie()
+    }
+  } catch {
+    // Cookie writes must never interrupt user actions.
+  }
+}
+
+function disableUmamiRuntime(): void {
+  umamiDisabled = true
+  pendingUmamiEvents = []
+  if (typeof document !== 'undefined') {
+    document.querySelectorAll('script[data-rsspal-umami="1"]').forEach(el => {
+      const script = el as HTMLScriptElement
+      script.onload = null
+      script.onerror = null
+      script.remove()
+    })
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      delete window.umami
+    } catch {
+      window.umami = undefined
+    }
+  }
+}
+
+export function disableUmamiForAdmin(): void {
+  persistAdminNoTrackMarkers()
+  disableUmamiRuntime()
+}
+
+export function syncAdminUmamiExclusion(user: { is_admin?: unknown } | null | undefined): void {
+  if (user?.is_admin === true) {
+    disableUmamiForAdmin()
+  }
+}
+
+export function isUmamiExcluded(): boolean {
+  if (isStoredAdminUser()) {
+    persistAdminNoTrackMarkers()
+    return true
+  }
+  return hasUmamiDisabledStorage() || hasNoTrackCookie()
+}
 
 function isSafeEndpoint(raw?: string): raw is string {
   if (!raw) return false
@@ -133,6 +255,10 @@ function sanitizeAegisPayload(payload: unknown, currentOrigin: string): unknown 
 }
 
 function flushPendingUmamiEvents() {
+  if (umamiDisabled || isUmamiExcluded()) {
+    disableUmamiRuntime()
+    return
+  }
   if (!pendingUmamiEvents.length) return
   const tracker = typeof window !== 'undefined' ? window.umami?.track : undefined
   if (typeof tracker !== 'function') return
@@ -148,7 +274,11 @@ function flushPendingUmamiEvents() {
 }
 
 export function trackUmamiEvent(name: string, data?: UmamiEventData): void {
-  if (umamiDisabled || !name) return
+  if (!name) return
+  if (umamiDisabled || isUmamiExcluded()) {
+    disableUmamiRuntime()
+    return
+  }
   try {
     if (typeof window !== 'undefined' && typeof window.umami?.track === 'function') {
       window.umami.track(name, data)
@@ -164,13 +294,14 @@ export function trackUmamiEvent(name: string, data?: UmamiEventData): void {
 
 function loadUmamiScript(config: UmamiClientConfig): void {
   if (
+    umamiDisabled ||
+    isUmamiExcluded() ||
     !config.enabled ||
     !config.website_id ||
     !isSafeEndpoint(config.script_url) ||
     !isSafeEndpoint(config.host_url)
   ) {
-    umamiDisabled = true
-    pendingUmamiEvents = []
+    disableUmamiRuntime()
     return
   }
 
@@ -236,6 +367,9 @@ async function loadTencentRUM(
 export function initWebAnalytics(options?: {
   loadAegis?: () => Promise<{ default: AegisConstructor }>
 }): Promise<void> {
+  if (isUmamiExcluded()) {
+    disableUmamiRuntime()
+  }
   if (initPromise) return initPromise
 
   initPromise = fetch('/api/public/telemetry-config', {
@@ -250,11 +384,10 @@ export function initWebAnalytics(options?: {
         return
       }
       const data = (await res.json()) as TelemetryConfigResponse
-      if (data.umami) {
+      if (data.umami && !umamiDisabled && !isUmamiExcluded()) {
         loadUmamiScript(data.umami)
       } else {
-        umamiDisabled = true
-        pendingUmamiEvents = []
+        disableUmamiRuntime()
       }
       if (data.rum) {
         await loadTencentRUM(data.rum, options?.loadAegis)
@@ -274,7 +407,25 @@ export function resetTelemetryForTest(): void {
   rumInitialized = false
   pendingUmamiEvents = []
   if (typeof document !== 'undefined') {
-    document.querySelectorAll('script[data-rsspal-umami="1"]').forEach(el => el.remove())
+    document.querySelectorAll('script[data-rsspal-umami="1"]').forEach(el => {
+      const script = el as HTMLScriptElement
+      script.onload = null
+      script.onerror = null
+      script.remove()
+    })
+    try {
+      document.cookie = `${NO_TRACK_COOKIE_NAME}=; Path=/; Max-Age=0`
+      document.cookie = `${NO_TRACK_COOKIE_NAME}=; Domain=${NO_TRACK_COOKIE_DOMAIN}; Path=/; Max-Age=0`
+    } catch {
+      // Ignore cookie reset errors in restricted environments.
+    }
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(UMAMI_DISABLED_STORAGE_KEY)
+    } catch {
+      // Ignore storage reset errors in restricted environments.
+    }
   }
   if (typeof window !== 'undefined') {
     delete window.umami

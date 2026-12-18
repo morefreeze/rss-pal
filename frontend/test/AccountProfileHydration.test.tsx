@@ -1,6 +1,7 @@
 import { act, render, screen } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MainSiteApp, type User } from '../src/App'
+import { hasNoTrackCookie, resetTelemetryForTest, UMAMI_DISABLED_STORAGE_KEY } from '../src/utils/telemetry'
 
 const mocks = vi.hoisted(() => ({ me: vi.fn() }))
 vi.mock('../src/api/client', async importOriginal => ({
@@ -14,11 +15,17 @@ vi.mock('../src/components/Layout', () => ({ default: ({ user, allowPreviews }: 
 vi.mock('../src/components/AccountOnboarding', () => ({ default: ({ user }: { user: User }) => <p>{user.needs_password ? 'Password guidance' : user.needs_nickname ? 'Nickname guidance' : 'Setup complete'}</p> }))
 vi.mock('../src/hooks/useConnectionKeepAlive', () => ({ useConnectionKeepAlive: () => {} }))
 const user = { id: 19, username: 'reader_auto', is_admin: false, needs_password: true }
+const originalFetch = globalThis.fetch
 beforeEach(() => {
   localStorage.clear()
+  resetTelemetryForTest()
   localStorage.setItem('token', 'test-token')
   localStorage.setItem('user', JSON.stringify(user))
   window.history.replaceState({}, '', '/settings#account')
+})
+afterEach(() => {
+  globalThis.fetch = originalFetch
+  resetTelemetryForTest()
 })
 it('does not overwrite a newer persisted password state with delayed boot profile data', async () => {
   let finish!: (user: User) => void
@@ -67,4 +74,35 @@ it.each([
   await act(async () => { finish({ ...user, is_admin: currentAdmin }) })
   expect(window.location.pathname).toBe(destination)
   expect(Boolean(screen.queryByText('Preview available'))).toBe(currentAdmin)
+})
+
+it('disables and removes Umami automatically once getMe confirms admin status', async () => {
+  globalThis.fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      umami: {
+        enabled: true,
+        website_id: '550e8400-e29b-41d4-a716-446655440000',
+        script_url: '/u/s.js',
+        host_url: '/u',
+      },
+      rum: { enabled: false },
+    }),
+  }) as unknown as typeof fetch
+
+  let finish!: (user: User) => void
+  mocks.me.mockReturnValue(new Promise<User>(resolve => { finish = resolve }))
+
+  render(<MainSiteApp />)
+  await vi.waitFor(() => {
+    expect(document.querySelector('script[data-rsspal-umami="1"]')).not.toBeNull()
+  })
+  window.umami = { track: vi.fn() }
+
+  await act(async () => { finish({ ...user, is_admin: true }) })
+
+  expect(localStorage.getItem(UMAMI_DISABLED_STORAGE_KEY)).toBe('1')
+  expect(hasNoTrackCookie()).toBe(true)
+  expect(document.querySelector('script[data-rsspal-umami="1"]')).toBeNull()
+  expect(window.umami).toBeUndefined()
 })

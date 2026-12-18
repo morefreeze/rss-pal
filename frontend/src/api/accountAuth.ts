@@ -1,6 +1,7 @@
 import type { User } from '../App'
 import axios from 'axios'
 import { api } from './client'
+import { syncAdminUmamiExclusion } from '../utils/telemetry'
 export type AccountProvider = 'google' | 'apple' | 'github' | 'qq'
 export type AuthMethods = {
   public_registration: boolean
@@ -59,6 +60,7 @@ export function persistAccountSession(v: AccountSession) {
   sessionStorage.removeItem(`rsspal:password-skipped:${v.user.id}`)
   localStorage.setItem('token', v.token)
   localStorage.setItem('user', JSON.stringify(v.user))
+  syncAdminUmamiExclusion(v.user)
   for (const key of ['refresh_token', 'refresh_token_expires_at'] as const) {
     if (v[key]) localStorage.setItem(key, v[key]!)
     else localStorage.removeItem(key)

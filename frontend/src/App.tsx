@@ -44,6 +44,7 @@ import RoutePageTitle from './components/RoutePageTitle'
 import SiteTraffic from './components/SiteTraffic'
 import WebAnalytics from './components/WebAnalytics'
 import AccountOnboarding from './components/AccountOnboarding'
+import { syncAdminUmamiExclusion } from './utils/telemetry'
 
 export interface User {
   qq_nickname?: string
@@ -180,6 +181,10 @@ export function MainSiteApp() {
   }, [])
 
   useEffect(() => {
+    syncAdminUmamiExclusion(user)
+  }, [user])
+
+  useEffect(() => {
     if (!isLoggedIn()) return
     const profileAtRequest = localStorage.getItem('user')
     getMe()
@@ -188,6 +193,7 @@ export function MainSiteApp() {
         // A slow boot request must not overwrite a later login or profile save.
         if (cached?.id !== u.id || localStorage.getItem('user') !== profileAtRequest) return
         localStorage.setItem('user', JSON.stringify(u))
+        syncAdminUmamiExclusion(u)
         setUser(u)
         setOnboardingReady(true)
       })
@@ -199,6 +205,7 @@ export function MainSiteApp() {
   }, [])
 
   const handleLogin = (updated: User) => {
+    syncAdminUmamiExclusion(updated)
     setCheckingPreviewRole(false)
     setUser(updated)
     setOnboardingReady(true)

@@ -4,6 +4,7 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios'
 import { clearAllFabCollapsed } from '../components/CollapsibleFab'
 import { safePublicSourceURL } from '../utils/authIntent'
 import { resetMobilePushDevice } from '../utils/mobilePushDevice'
+import { syncAdminUmamiExclusion } from '../utils/telemetry'
 
 // Per-request retry counter so the interceptor never retries more than once.
 // __refreshed marks the request as already replayed after a refresh-token
@@ -153,6 +154,7 @@ export const login = (username: string, password: string, remember = false) =>
     sessionStorage.removeItem(`rsspal:password-skipped:${res.data.user.id}`)
     localStorage.setItem('token', res.data.token)
     localStorage.setItem('user', JSON.stringify(res.data.user))
+    syncAdminUmamiExclusion(res.data.user)
     if (res.data.refresh_token) {
       localStorage.setItem('refresh_token', res.data.refresh_token)
       if (res.data.refresh_token_expires_at) {
@@ -173,6 +175,7 @@ export const register = (username: string, password: string, code: string, proof
   api.post('/auth/register', { username, password, ...(shareRef ? {share_ref: shareRef} : {code}), captcha_response: proof }).then(res => {
     localStorage.setItem('token', res.data.token)
     localStorage.setItem('user', JSON.stringify(res.data.user))
+    syncAdminUmamiExclusion(res.data.user)
     return res.data
   })
 

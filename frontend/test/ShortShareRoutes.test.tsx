@@ -1,7 +1,8 @@
 // @vitest-environment-options { "url": "https://r.morefreeze.top/" }
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildNoTrackCookie, resetTelemetryForTest } from '../src/utils/telemetry'
 
 import App, {
   AppRoutes,
@@ -43,12 +44,20 @@ function sharedSnapshot() {
   }
 }
 
+const originalFetch = globalThis.fetch
+
 beforeEach(() => {
   window.history.replaceState({}, '', '/')
   axiosMock.get.mockReset()
   privateAPIMocks.isLoggedIn.mockClear()
   privateAPIMocks.getUser.mockReset()
   privateAPIMocks.getMe.mockReset()
+  resetTelemetryForTest()
+})
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+  resetTelemetryForTest()
 })
 
 describe('short-share hostname routing', () => {
@@ -164,5 +173,55 @@ describe('short-share hostname routing', () => {
     expect(screen.getByRole('link', { name: '免费开始使用' }).getAttribute('href')).toBe('https://rss.morefreeze.top/register')
     expect(axiosMock.get).not.toHaveBeenCalled()
     expect(privateAPIMocks.getMe).not.toHaveBeenCalled()
+  })
+
+  it('skips loading Umami on r.morefreeze.top when the cross-subdomain rsspal_no_track cookie is present', async () => {
+    window.history.replaceState({}, '', '/Aa0000000000')
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot() })
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        umami: {
+          enabled: true,
+          website_id: '550e8400-e29b-41d4-a716-446655440000',
+          script_url: '/u/s.js',
+          host_url: '/u',
+          domains: 'rss.morefreeze.top,r.morefreeze.top',
+        },
+        rum: { enabled: false },
+      }),
+    }) as unknown as typeof fetch
+
+    document.cookie = buildNoTrackCookie()
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: 'Short-domain article' })).toBeTruthy()
+    await Promise.resolve()
+    expect(document.querySelector('script[data-rsspal-umami="1"]')).toBeNull()
+  })
+
+  it('loads Umami on r.morefreeze.top for ordinary visitors without the exclusion cookie', async () => {
+    window.history.replaceState({}, '', '/Aa0000000000')
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot() })
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        umami: {
+          enabled: true,
+          website_id: '550e8400-e29b-41d4-a716-446655440000',
+          script_url: '/u/s.js',
+          host_url: '/u',
+          domains: 'rss.morefreeze.top,r.morefreeze.top',
+        },
+        rum: { enabled: false },
+      }),
+    }) as unknown as typeof fetch
+
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: 'Short-domain article' })).toBeTruthy()
+    await vi.waitFor(() => {
+      expect(document.querySelector('script[data-rsspal-umami="1"]')).not.toBeNull()
+    })
   })
 })
