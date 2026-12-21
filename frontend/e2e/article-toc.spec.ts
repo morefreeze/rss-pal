@@ -184,13 +184,25 @@ test('reader TOC pops out while scrolling and jumps to a section', async ({ page
 test('reader settings can disable TOC auto-open across articles and reloads', async ({ page, app }, testInfo) => {
   const project = testInfo.project.name
   await app.signIn()
+  await page.route('**/api/articles/1', route => route.fulfill({ json: {
+    article: { ...articles[0], summary_detailed: `- \`${'long_inline_identifier_'.repeat(12)}\`` },
+    signals: {}, children: [],
+  } }))
   await page.route(/\/api\/articles\/[12]\/toc$/, route => route.fulfill({ json: { state: 'ready', entries } }))
   await page.goto('/articles/1')
   await press(page.getByRole('button', { name: '更多操作' }), project)
   await press(page.getByRole('menuitem', { name: '阅读模式', exact: true }), project)
+  await expect(page.getByRole('button', { name: /退出阅读模式/ })).toBeVisible()
+  if (project !== 'desktop-chrome') {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width)
+  }
   await press(page.getByRole('button', { name: '阅读设置' }), project)
   const setting = page.getByRole('checkbox', { name: '滚动时自动展开目录' })
   await expect(setting).toBeChecked()
+  if (project !== 'desktop-chrome') {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width)
+    await expect(setting).toBeInViewport()
+  }
   await press(setting, project)
   await expect(setting).not.toBeChecked()
 
