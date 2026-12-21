@@ -16,6 +16,12 @@ const entries = [
 const press = (locator: Locator, project: string) =>
   project === 'desktop-chrome' ? locator.click() : locator.tap()
 
+// The Linux WebKit driver hit-tests the fixed edge rail correctly but drops
+// the synthesized touch activation there. Exercise its native button click;
+// Chromium covers real taps, and the touch-release fallback has its own test.
+const openRail = (strip: Locator, project: string) =>
+  project === 'mobile-safari' && process.platform === 'linux' ? strip.click() : press(strip, project)
+
 // Desktop scrolls the document, the phone shell scrolls .workspace-reader.
 // Scrolling whichever one owns the article keeps the test engine-agnostic.
 const scrollReader = (page: Page, distance = 600) => page.evaluate(async (dy) => {
@@ -140,7 +146,7 @@ test('reader TOC pops out while scrolling and jumps to a section', async ({ page
     expect(outside).not.toBeNull()
     await page.touchscreen.tap(outside!.x, outside!.y)
     await expect(panel).toBeHidden()
-    await press(strip, project)
+    await openRail(strip, project)
     await expect(panel).toBeVisible()
   }
 
@@ -158,7 +164,7 @@ test('reader TOC pops out while scrolling and jumps to a section', async ({ page
   // way a browser navigation does.)
   await settleReader(page)
   await expect(panel).toHaveAttribute('data-open', 'false')
-  await press(strip, project)
+  await openRail(strip, project)
   await expect(panel).toHaveAttribute('data-open', 'true')
   await press(panel.getByRole('button', { name: '本篇一直收起' }), project)
   await expect(panel).toHaveAttribute('data-open', 'false')
@@ -217,13 +223,13 @@ test('reader settings can disable TOC auto-open across articles and reloads', as
     expect(await scrollReader(page, -300)).toBeLessThan(0)
     await settleReader(page)
     await expect(panel).toBeHidden()
-    await press(strip, project)
+    await openRail(strip, project)
     await expect(panel).toBeVisible()
     await expect(panel.getByText('滚动自动展开已关闭')).toBeVisible()
     if (reload) {
       await press(panel.getByRole('button', { name: '关闭目录' }), project)
       await expect(panel).toBeHidden()
-      await press(strip, project)
+      await openRail(strip, project)
     }
     await press(panel.getByRole('button', { name: entries[1].title }), project)
     await expect(page.locator('#article-section-002')).toHaveClass(/article-anchor-highlight/)
