@@ -81,10 +81,29 @@ func appendDetailedArticleAnchorInstruction(prompt, instruction string) string {
 }
 
 func annotateArticle(content string) (string, int) {
+	annotated, _, stats := scanArticleBlocks(content)
+	return annotated, stats.Total
+}
+
+// ArticleBlockStats counts addressable blocks by kind. Total is the number of
+// block anchors the reader can jump to.
+type ArticleBlockStats struct {
+	Total      int
+	Heading    int
+	Paragraph  int
+	Blockquote int
+	List       int
+}
+
+// scanArticleBlocks is the single source of truth for "what can the reader
+// jump to": it inserts the markers and reports each anchor ID in body order
+// plus per-kind counts, so any caller (summary prompt, TOC derivation) agrees
+// with what the frontend renders.
+func scanArticleBlocks(content string) (string, []string, ArticleBlockStats) {
 	content = normalizeArticleAnchorSource(content)
 	lines := splitArticleAnchorLines(content)
 	if len(lines) == 0 {
-		return content, 0
+		return content, nil, ArticleBlockStats{}
 	}
 
 	newline := articleAnchorNewline(lines)
@@ -92,7 +111,8 @@ func annotateArticle(content string) (string, int) {
 	out.Grow(len(content) + len(lines)*32)
 
 	nextID := 1
-	count := 0
+	anchors := make([]string, 0, 16)
+	var stats ArticleBlockStats
 	var active articleBlockKind
 	var fence byte
 	fenceLen := 0
@@ -140,9 +160,21 @@ func annotateArticle(content string) (string, int) {
 			imageOnly = false
 		}
 		if start && !imageOnly {
-			out.WriteString(fmt.Sprintf("[正文锚点: %s]%s", articleAnchorID(nextID), newline))
+			anchor := articleAnchorID(nextID)
+			out.WriteString(fmt.Sprintf("[正文锚点: %s]%s", anchor, newline))
 			nextID++
-			count++
+			anchors = append(anchors, anchor)
+			stats.Total++
+			switch kind {
+			case articleBlockHeading:
+				stats.Heading++
+			case articleBlockBlockquote:
+				stats.Blockquote++
+			case articleBlockList:
+				stats.List++
+			default:
+				stats.Paragraph++
+			}
 		}
 		out.WriteString(line.text)
 		out.WriteString(line.ending)
@@ -153,7 +185,7 @@ func annotateArticle(content string) (string, int) {
 		}
 	}
 
-	return out.String(), count
+	return out.String(), anchors, stats
 }
 
 // normalizeArticleAnchorSource mirrors the frontend anchor normalization.

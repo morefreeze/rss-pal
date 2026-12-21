@@ -97,6 +97,10 @@ LEFT JOIN user_preferences up_save ON %s.id = up_save.article_id AND up_save.use
 type ArticleRepository struct {
 	db        Querier
 	summaryDB *sql.DB
+	// tocDB is the app pool used for the autonomous article-TOC lease and cache
+	// writes. It stays off summaryDB on purpose: summaryDB is the bypass pool
+	// (admin connection) and these writes must remain subject to RLS.
+	tocDB        *sql.DB
 	// imageBaseDir is the root for PDF clip image storage. Callers that
 	// need Delete() to clean image dirs MUST call SetImageBaseDir at
 	// startup. Forgetting silently turns image cleanup into a no-op.
@@ -104,7 +108,7 @@ type ArticleRepository struct {
 }
 
 func NewArticleRepository(db *sql.DB) *ArticleRepository {
-	return &ArticleRepository{db: db, summaryDB: db}
+	return &ArticleRepository{db: db, summaryDB: db, tocDB: db}
 }
 
 // WithCtx returns a repository view bound to the per-request transaction
@@ -115,7 +119,7 @@ func NewArticleRepository(db *sql.DB) *ArticleRepository {
 func (r *ArticleRepository) WithCtx(c ctxkey.CtxGetter) *ArticleRepository {
 	if v, ok := c.Get(ctxkey.Tx); ok {
 		if q, ok := v.(Querier); ok {
-			return &ArticleRepository{db: q, summaryDB: r.summaryDB, imageBaseDir: r.imageBaseDir}
+			return &ArticleRepository{db: q, summaryDB: r.summaryDB, tocDB: r.tocDB, imageBaseDir: r.imageBaseDir}
 		}
 	}
 	return r

@@ -55,6 +55,7 @@ import CollapsibleFab from '../components/CollapsibleFab'
 import { CodeWrapContext } from '../components/CodeWrapContext'
 import ArticleActionsMenu from '../components/ArticleActionsMenu'
 import ArticleProgressBar from '../components/ArticleProgressBar'
+import ArticleTOC from '../components/ArticleTOC'
 import ShareDialog from '../components/ShareDialog'
 import CopyPublicLinkButton from '../components/CopyPublicLinkButton'
 import { readNavList, readNavContext, writeNav, fetchMoreIds } from '../utils/articleNav'
@@ -1416,6 +1417,7 @@ function ArticlePageContent() {
           onBack={handleBack}
           readerActionContext={readerActionContext}
         />
+        <ArticleTOC articleId={article.id} contentRevision={article.content ? article.content.length : 0} />
         {fetchListControls}
       </>
     )
@@ -1816,6 +1818,7 @@ function ArticlePageContent() {
           {loadingNext ? '加载中…' : <>下一篇 <UiIcon name="chevronRight" /></>}
         </button>
       </div>
+      <ArticleTOC articleId={article.id} contentRevision={article.content ? article.content.length : 0} />
       {!workspace && <BackFab onClick={handleBack} />}
       <BackToTopButton />
     </div>

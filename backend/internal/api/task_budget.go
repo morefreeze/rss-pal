@@ -156,7 +156,7 @@ func taskRoute(method, path string) string {
 		return "subscribe"
 	case "/api/admin/feed-catalog/:id/check", "/api/admin/feed-catalog/:id/publication", "/api/feeds/preview", "/api/feeds/:id/fetch", "/api/articles/:id/content", "/api/articles/:id/expand", "/api/articles/:id/batch_fetch", "/api/articles/:id/confirm_link_set", "/api/articles/:id/youtube-playback":
 		return "fetch"
-	case "/api/articles/:id/summary", "/api/settings/polish-prompt":
+	case "/api/articles/:id/summary", "/api/settings/polish-prompt", "/api/articles/:id/toc":
 		return "interactive"
 	}
 	if strings.Contains(path, "interests/generate") || strings.Contains(path, "insights/generate") {

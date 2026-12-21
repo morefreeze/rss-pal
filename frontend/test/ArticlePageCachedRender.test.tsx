@@ -24,6 +24,7 @@ const apiMocks = vi.hoisted(() => ({
   fetchContent: vi.fn(async (): Promise<{ content: string; content_changed?: boolean; published_at?: string | null; message?: string }> => ({ content: '' })),
   generateSummaryStream: vi.fn(),
   getArticle: vi.fn(),
+  getArticleTOC: vi.fn(async () => ({ state: 'none' as const })),
   getTemplates: vi.fn(async (): Promise<SummaryTemplate[]> => []),
   hideArticle: vi.fn(async () => undefined),
   likeArticle: vi.fn(async () => undefined),
