@@ -25,6 +25,11 @@ const IDLE_RETRACT_MS = 3200
 const PENDING_RETRY_MS = 6000
 // Where "the section you are reading" sits: a bit above the vertical middle.
 const ACTIVE_OFFSET_RATIO = 0.38
+// Our own jump scrolls too; a panel that reopens the instant it retracts would
+// look broken, and popping back out under the reader's finger while they reach
+// for the next entry is worse. Auto-open stays off until the jump's scroll has
+// been quiet for this long.
+const JUMP_SETTLE_MS = 180
 
 const ANCHOR_SELECTOR = '[id^="article-section-"]'
 
@@ -93,6 +98,8 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
   const hoveringRef = useRef(false)
   const focusWithinRef = useRef(false)
   const idleTimerRef = useRef<number | undefined>(undefined)
+  const jumpQuietRef = useRef(false)
+  const settleTimerRef = useRef<number | undefined>(undefined)
 
   const available = entries.length >= MIN_ENTRIES
   openRef.current = open
@@ -159,6 +166,13 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
         lastTop = top
         setActiveAnchor(pickActiveAnchor(anchorPositions(), window.innerHeight))
         if (collapsed) return
+        if (jumpQuietRef.current) {
+          // Our jump's smooth scroll is still moving. Re-arm the settle timer on
+          // every event so the panel can only come back once the page is still.
+          window.clearTimeout(settleTimerRef.current)
+          settleTimerRef.current = window.setTimeout(() => { jumpQuietRef.current = false }, JUMP_SETTLE_MS)
+          return
+        }
         if (!openRef.current) setOpen(true)
         retractLater()
       })
@@ -169,6 +183,7 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
       window.removeEventListener('scroll', onScroll, { capture: true })
       if (frame) window.cancelAnimationFrame(frame)
       window.clearTimeout(idleTimerRef.current)
+      window.clearTimeout(settleTimerRef.current)
     }
   }, [available, collapsed, retractLater])
 
@@ -195,6 +210,11 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
 
   const jump = (entry: ArticleTOCEntry) => {
     setActiveAnchor(entry.anchor)
+    // Claim the quiet window even if the anchor turns out to be missing: it also
+    // covers the instant, motion-reduced jump that emits no scroll events.
+    jumpQuietRef.current = true
+    window.clearTimeout(settleTimerRef.current)
+    settleTimerRef.current = window.setTimeout(() => { jumpQuietRef.current = false }, JUMP_SETTLE_MS)
     // A body edit can leave the panel ahead of the DOM: nothing to scroll to.
     if (!jumpToArticleAnchor(entry.anchor)) return
     setOpen(false)

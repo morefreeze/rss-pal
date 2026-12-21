@@ -186,6 +186,15 @@ export const test = base.extend<{ app: AppFixture }>({
       if (method === 'POST' && /^\/api\/reading-history\/article\/[123]$/.test(path)) {
         return route.fulfill({ status: 204 })
       }
+      // Reader TOC defaults to "no TOC" so the article specs keep their existing
+      // layout assertions. article-toc.spec.ts overrides this route to serve
+      // entries and assert the rail itself.
+      const tocMatch = path.match(/^\/api\/articles\/(\d+)\/toc$/)
+      if (method === 'POST' && tocMatch) {
+        return articles.some(article => article.id === Number(tocMatch[1]))
+          ? reply({ state: 'none', reason: '页面验证固定返回无目录' })
+          : reply({ error: '文章不存在' }, 404)
+      }
       unexpected.push(key)
       return reply({ error: `Missing page CI fixture: ${key}` }, 500)
     })
