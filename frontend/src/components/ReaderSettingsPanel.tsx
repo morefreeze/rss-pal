@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReaderFontFamily } from '../hooks/useReaderSettings'
 import { useBreakpoint } from '../hooks/useBreakpoint'
 
+export type TOCAutoOpenSetting = { enabled: boolean; onChange: (enabled: boolean) => void }
+
 type Props = {
   fontSize: number
   fontFamily: ReaderFontFamily
@@ -9,10 +11,11 @@ type Props = {
   onFontSize: (n: number) => void
   onFontFamily: (f: ReaderFontFamily) => void
   onCodeWrap: (v: boolean) => void
+  tocAutoOpen?: TOCAutoOpenSetting
 }
 
 export default function ReaderSettingsPanel({
-  fontSize, fontFamily, codeWrap, onFontSize, onFontFamily, onCodeWrap,
+  fontSize, fontFamily, codeWrap, onFontSize, onFontFamily, onCodeWrap, tocAutoOpen,
 }: Props) {
   const [open, setOpen] = useState(false)
   const bp = useBreakpoint()
@@ -70,6 +73,23 @@ export default function ReaderSettingsPanel({
           style={{ flex: 1 }}
         >自动换行</button>
       </div>
+      {tocAutoOpen && (
+        <div style={{ marginTop: 14 }}>
+          <label className="text-sm flex gap-2" style={{ alignItems: 'center', minHeight: 32 }}>
+            <input
+              type="checkbox"
+              style={{ width: 'auto' }}
+              checked={tocAutoOpen.enabled}
+              onChange={event => tocAutoOpen.onChange(event.target.checked)}
+              aria-describedby="reader-toc-auto-open-help"
+            />
+            滚动时自动展开目录
+          </label>
+          <p id="reader-toc-auto-open-help" className="text-sm text-muted" style={{ margin: '4px 0 0' }}>
+            适用于所有文章。关闭后滚动不会展开目录，仍可点右侧细条手动展开。
+          </p>
+        </div>
+      )}
     </>
   )
 

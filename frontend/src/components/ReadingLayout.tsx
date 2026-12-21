@@ -2,7 +2,7 @@ import UiIcon from './UiIcon'
 import { SearchText } from './ArticleSearch'
 import MarkdownArticle from './MarkdownArticle'
 import SummaryMarkdown from './SummaryMarkdown'
-import ReaderSettingsPanel from './ReaderSettingsPanel'
+import ReaderSettingsPanel, { type TOCAutoOpenSetting } from './ReaderSettingsPanel'
 import { CodeWrapContext } from './CodeWrapContext'
 import type { ReaderFontFamily } from '../hooks/useReaderSettings'
 import { ReaderActionContext } from '../reader/ReaderActionContext'
@@ -33,6 +33,7 @@ type Props = {
   onFontSize: (n: number) => void
   onFontFamily: (f: ReaderFontFamily) => void
   onCodeWrap: (v: boolean) => void
+  tocAutoOpen?: TOCAutoOpenSetting
   onTapBody?: () => void
   // Bottom-of-page navigation. Pass undefined to disable a direction.
   onPrev?: () => void
@@ -155,6 +156,7 @@ export default function ReadingLayout(props: Props) {
         onFontSize={props.onFontSize}
         onFontFamily={props.onFontFamily}
         onCodeWrap={props.onCodeWrap}
+        tocAutoOpen={props.tocAutoOpen}
       />
     </div>
   )

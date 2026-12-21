@@ -9,6 +9,7 @@ import './ArticleTOC.css'
 
 type Props = {
   articleId: number
+  autoOpenOnScroll?: boolean
   // Cheap content fingerprint. The server invalidates the cached TOC whenever
   // the body changes, so a refetched body must re-derive instead of leaving
   // entries pointing at shifted anchors.
@@ -87,13 +88,15 @@ function anchorPositions(): AnchorPosition[] {
   return positions
 }
 
-export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
+export default function ArticleTOC({ articleId, autoOpenOnScroll = true, contentRevision = 0 }: Props) {
   const [entries, setEntries] = useState<ArticleTOCEntry[]>([])
   const [collapsed, setCollapsed] = useState(() => loadTOCCollapsed(articleId))
   const [open, setOpen] = useState(false)
   const [activeAnchor, setActiveAnchor] = useState<string | null>(null)
 
   const panelRef = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLButtonElement>(null)
+  const stripTouchStart = useRef<{ id: number; x: number; y: number } | null>(null)
   const openRef = useRef(false)
   const hoveringRef = useRef(false)
   const focusWithinRef = useRef(false)
@@ -102,6 +105,7 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
   const settleTimerRef = useRef<number | undefined>(undefined)
 
   const available = entries.length >= MIN_ENTRIES
+  const canAutoOpen = autoOpenOnScroll && !collapsed
   openRef.current = open
 
   // Derive-or-read, silently: a reader who never scrolls never sees a spinner,
@@ -142,12 +146,12 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
 
   const retractLater = useCallback(() => {
     window.clearTimeout(idleTimerRef.current)
-    if (collapsed) return
+    if (!canAutoOpen) return
     idleTimerRef.current = window.setTimeout(() => {
       if (hoveringRef.current || focusWithinRef.current) return
       setOpen(false)
     }, IDLE_RETRACT_MS)
-  }, [collapsed])
+  }, [canAutoOpen])
 
   // Pop the panel out while the reader moves through the article. One
   // capture-phase listener also catches the phone shell's scroll container.
@@ -165,7 +169,6 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
         if (top === lastTop) return
         lastTop = top
         setActiveAnchor(pickActiveAnchor(anchorPositions(), window.innerHeight))
-        if (collapsed) return
         if (jumpQuietRef.current) {
           // Our jump's smooth scroll is still moving. Re-arm the settle timer on
           // every event so the panel can only come back once the page is still.
@@ -173,6 +176,7 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
           settleTimerRef.current = window.setTimeout(() => { jumpQuietRef.current = false }, JUMP_SETTLE_MS)
           return
         }
+        if (!canAutoOpen) return
         if (!openRef.current) setOpen(true)
         retractLater()
       })
@@ -183,19 +187,28 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
       window.removeEventListener('scroll', onScroll, { capture: true })
       if (frame) window.cancelAnimationFrame(frame)
       window.clearTimeout(idleTimerRef.current)
-      window.clearTimeout(settleTimerRef.current)
     }
-  }, [available, collapsed, retractLater])
+  }, [available, canAutoOpen, retractLater])
 
-  useEffect(() => () => window.clearTimeout(idleTimerRef.current), [])
+  useEffect(() => () => window.clearTimeout(settleTimerRef.current), [])
 
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false)
     }
+    const onOutsideClick = (event: MouseEvent) => {
+      const target = event.target
+      if (target instanceof Node && !panelRef.current?.contains(target) && !stripRef.current?.contains(target)) {
+        setOpen(false)
+      }
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    document.addEventListener('click', onOutsideClick, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('click', onOutsideClick, true)
+    }
   }, [open])
 
   const toggleCollapsed = () => {
@@ -218,6 +231,11 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
     // A body edit can leave the panel ahead of the DOM: nothing to scroll to.
     if (!jumpToArticleAnchor(entry.anchor)) return
     setOpen(false)
+  }
+
+  const openFromStrip = () => {
+    window.clearTimeout(idleTimerRef.current)
+    setOpen(true)
   }
 
   const keepOpen = () => {
@@ -254,14 +272,27 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
   return (
     <>
       <button
+        ref={stripRef}
         type="button"
         className="toc-rail-strip"
         aria-label={open ? '收起文章目录' : '展开文章目录'}
         aria-expanded={open}
         aria-controls={`article-toc-${articleId}`}
-        onClick={() => {
-          window.clearTimeout(idleTimerRef.current)
-          setOpen(value => !value)
+        onClick={openFromStrip}
+        onPointerDown={(event) => {
+          if (event.pointerType === 'touch' && event.isPrimary) {
+            stripTouchStart.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+          }
+        }}
+        onPointerCancel={() => { stripTouchStart.current = null }}
+        onPointerUp={(event) => {
+          const start = stripTouchStart.current
+          stripTouchStart.current = null
+          // WebKit sometimes omits click on the fixed right-edge control.
+          // Recognize a tap here too, but leave vertical pans to the reader.
+          if (start?.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 8) {
+            openFromStrip()
+          }
         }}
       >
         <UiIcon name="list" size={14} />
@@ -286,15 +317,19 @@ export default function ArticleTOC({ articleId, contentRevision = 0 }: Props) {
       >
         <div className="toc-rail-header">
           <span className="toc-rail-title">目录</span>
-          <button
-            type="button"
-            className="toc-rail-pin"
-            aria-pressed={collapsed}
-            title={collapsed ? '恢复滚动时自动展开' : '本篇不再自动展开'}
-            onClick={toggleCollapsed}
-          >
-            {collapsed ? '已收起' : '自动展开'}
-          </button>
+          {autoOpenOnScroll ? (
+            <button
+              type="button"
+              className="toc-rail-pin"
+              aria-pressed={collapsed}
+              title={collapsed ? '恢复滚动时自动展开' : '本篇不再自动展开'}
+              onClick={toggleCollapsed}
+            >
+              {collapsed ? '已收起' : '本篇一直收起'}
+            </button>
+          ) : (
+            <span className="toc-rail-status">滚动自动展开已关闭</span>
+          )}
           <button
             type="button"
             className="toc-rail-pin"

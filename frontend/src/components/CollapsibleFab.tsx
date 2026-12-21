@@ -128,7 +128,7 @@ export default function CollapsibleFab({
   const baseStyles: React.CSSProperties = {
     position: 'fixed',
     right: 24,
-    bottom: 152,
+    bottom: 'var(--article-fetch-fab-bottom, 152px)',
     zIndex: 1100,
     transition: `transform ${TRANSITION_MS}ms ease, opacity ${TRANSITION_MS}ms ease`,
   }

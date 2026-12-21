@@ -1386,6 +1386,15 @@ function ArticlePageContent() {
     </>
   )
 
+  const articleTOC = (
+    <ArticleTOC
+      key={article.id}
+      articleId={article.id}
+      contentRevision={article.content?.length ?? 0}
+      autoOpenOnScroll={reader.tocAutoOpenOnScroll}
+    />
+  )
+
   if (reader.mode === 'reading') {
     return (
       <>
@@ -1411,13 +1420,14 @@ function ArticlePageContent() {
           onFontSize={reader.setFontSize}
           onFontFamily={reader.setFontFamily}
           onCodeWrap={reader.setCodeWrap}
+          tocAutoOpen={{ enabled: reader.tocAutoOpenOnScroll, onChange: reader.setTOCAutoOpenOnScroll }}
           onTapBody={toggleReadingChrome}
           onPrev={prevId ? goPrev : undefined}
           onNext={hasNext && !loadingNext ? goNext : undefined}
           onBack={handleBack}
           readerActionContext={readerActionContext}
         />
-        <ArticleTOC articleId={article.id} contentRevision={article.content ? article.content.length : 0} />
+        {articleTOC}
         {fetchListControls}
       </>
     )
@@ -1818,7 +1828,7 @@ function ArticlePageContent() {
           {loadingNext ? '加载中…' : <>下一篇 <UiIcon name="chevronRight" /></>}
         </button>
       </div>
-      <ArticleTOC articleId={article.id} contentRevision={article.content ? article.content.length : 0} />
+      {articleTOC}
       {!workspace && <BackFab onClick={handleBack} />}
       <BackToTopButton />
     </div>

@@ -14,6 +14,7 @@ html {
   --radius: 6px;
   --content-max: 760px;
   --bottom-chrome: 16px;
+  --article-fetch-fab-bottom: 152px;
 
   font-family: var(--font-sans);
   font-weight: 400;
@@ -866,6 +867,12 @@ a.card:hover, div.card[style*="cursor: pointer"]:hover {
   margin: 8px 0;
 }
 .markdown-body pre code { background: none; padding: 0; }
+@media (max-width: 767px) {
+  /* WebKit can let wrapped inline code extend past the prose column.
+     Tables and fenced code blocks still have their own scroll containers. */
+  :is(.article-reader, .reading-article) .markdown-body { overflow-x: clip; }
+  :is(.article-reader, .reading-article) .markdown-body :not(pre) > code { overflow-wrap: anywhere; }
+}
 
 /* Wrap toggle (per-fenced-code block). Default is overflow-scroll —
    matches the bare <pre> behavior — and data-wrap="true" flips to

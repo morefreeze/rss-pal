@@ -127,6 +127,63 @@ describe('ArticleTOC', () => {
     expect(panel.dataset.open).toBe('true')
   })
 
+  it('opens on a stationary touch release even if the browser omits the synthetic click', async () => {
+    ready()
+    render(<ArticleTOC articleId={7} autoOpenOnScroll={false} />)
+    const strip = await screen.findByRole('button', { name: '展开文章目录' })
+    const panel = document.querySelector<HTMLElement>('.toc-rail-panel')!
+    const touch = { pointerType: 'touch', isPrimary: true, pointerId: 1, clientX: 10, clientY: 30 }
+    fireEvent.pointerDown(strip, touch)
+    fireEvent.pointerUp(strip, { ...touch, clientX: 50 })
+    expect(panel.dataset.open).toBe('false')
+    fireEvent.pointerDown(strip, touch)
+    fireEvent.pointerCancel(strip, touch)
+    fireEvent.pointerUp(strip, touch)
+    expect(panel.dataset.open).toBe('false')
+    fireEvent.pointerDown(strip, touch)
+    fireEvent.pointerUp(strip, touch)
+    expect(panel.dataset.open).toBe('true')
+    fireEvent.click(strip)
+    expect(panel.dataset.open).toBe('true')
+  })
+
+  it('keeps a stored article override when global auto-open is off and allows outside dismissal', async () => {
+    localStorage.setItem('rsspal:toc-collapsed:7', '1')
+    ready()
+    const body = mountContent(['article-section-001', 'article-section-003', 'article-section-006'])
+    const { rerender } = render(<ArticleTOC articleId={7} autoOpenOnScroll={false} />)
+    const strip = await screen.findByRole('button', { name: '展开文章目录' })
+    const panel = document.querySelector<HTMLElement>('.toc-rail-panel')!
+
+    act(() => { document.documentElement.scrollTop = 640 })
+    flushScroll()
+    expect(panel.dataset.open).toBe('false')
+    fireEvent.click(strip)
+    expect(panel.dataset.open).toBe('true')
+    expect(screen.getByText('滚动自动展开已关闭')).toBeTruthy()
+    expect(screen.queryByTitle('恢复滚动时自动展开')).toBeNull()
+    fireEvent.click(body)
+    expect(panel.dataset.open).toBe('false')
+
+    rerender(<ArticleTOC articleId={7} autoOpenOnScroll />)
+    expect(loadTOCCollapsed(7)).toBe(true)
+    expect(screen.getByTitle('恢复滚动时自动展开')).toBeTruthy()
+  })
+
+  it('does not auto-open on scroll for an unpinned article when the global preference is off', async () => {
+    ready()
+    mountContent(['article-section-001', 'article-section-003', 'article-section-006'])
+    render(<ArticleTOC articleId={7} autoOpenOnScroll={false} />)
+    await screen.findByRole('button', { name: '展开文章目录' })
+    const panel = document.querySelector<HTMLElement>('.toc-rail-panel')!
+    act(() => { document.documentElement.scrollTop = 640 })
+    flushScroll()
+    expect(panel.dataset.open).toBe('false')
+    act(() => { document.documentElement.scrollTop = 120 })
+    flushScroll()
+    expect(panel.dataset.open).toBe('false')
+  })
+
   it('persists the per-article collapse choice and stops auto-expanding', async () => {
     ready()
     mountContent(['article-section-001', 'article-section-003', 'article-section-006'])

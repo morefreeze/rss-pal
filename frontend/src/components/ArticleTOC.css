@@ -94,6 +94,11 @@
   margin-right: auto;
 }
 
+.toc-rail-status {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
 .toc-rail-pin {
   padding: 2px 6px;
   font-size: 11px;
@@ -160,39 +165,55 @@
   font-weight: 600;
 }
 
-/* Phones: the right rail is thumb-hostile and the bottom-right corner already
-   holds the tab bar and FAB stack, so the panel becomes a bottom drawer that
-   sits above the bottom chrome instead of behind it. */
+/* Keep a column of actual, interactive article text in view. Clear the
+   tallest of the bottom chrome, the 48px reader FABs and the 56px fetch FAB,
+   including when the article-search toolbar pushes the reader FABs up. */
 @media (max-width: 767px) {
+  .toc-rail-strip,
+  .toc-rail-panel {
+    --toc-clearance: max(
+      calc(var(--bottom-chrome, 16px) + 8px),
+      calc(var(--article-floating-bottom, 88px) + 56px + env(safe-area-inset-bottom)),
+      calc(var(--article-fetch-fab-bottom, 152px) + 64px)
+    );
+  }
+
   .toc-rail-strip {
-    top: 38vh;
+    top: max(8px, min(38dvh, calc(100dvh - var(--toc-clearance) - 72px)));
     height: 72px;
+    flex-direction: column;
+    gap: 4px;
   }
 
   .toc-rail-panel {
-    right: 0;
-    left: 0;
     top: auto;
-    bottom: var(--bottom-chrome, 16px);
-    width: auto;
-    max-width: none;
-    max-height: 52vh;
-    padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
-    border-right: 1px solid var(--border);
-    border-bottom: 0;
-    border-radius: 14px 14px 0 0;
-    box-shadow: 0 -4px 22px rgba(0, 0, 0, 0.18);
+    bottom: var(--toc-clearance);
+    width: min(68vw, 260px);
+    max-height: min(54dvh, calc(100dvh - var(--toc-clearance) - 12px));
+    padding: 8px 10px 10px;
+  }
+
+  /* On touch browsers the decoration must not be the tap target. */
+  .toc-rail-strip > *,
+  .toc-rail-pin[aria-label='关闭目录'] > * {
+    pointer-events: none;
   }
 
   .toc-rail-panel[data-open='false'] {
-    transform: translateY(24px);
-    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  .toc-rail-pin[aria-label='关闭目录'] {
+    flex: none;
+    width: 40px;
+    height: 40px;
   }
 
   .toc-rail-item {
     padding: 9px 8px;
     font-size: 14px;
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .toc-rail-item[data-level='2'] {

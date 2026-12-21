@@ -13,6 +13,7 @@ export type ReaderSettings = {
   confettiEnabled: boolean
   codeWrap: boolean
   summaryOpenByDefault: boolean
+  tocAutoOpenOnScroll: boolean
 }
 
 const STORAGE_KEY = 'rsspal:reader-settings'
@@ -23,6 +24,7 @@ const DEFAULTS: ReaderSettings = {
   confettiEnabled: true,
   codeWrap: false,
   summaryOpenByDefault: true,
+  tocAutoOpenOnScroll: true,
 }
 
 function load(): ReaderSettings {
@@ -36,6 +38,7 @@ function load(): ReaderSettings {
       confettiEnabled: parsed.confettiEnabled !== false,
       codeWrap: parsed.codeWrap === true,
       summaryOpenByDefault: parsed.summaryOpenByDefault !== false,
+      tocAutoOpenOnScroll: parsed.tocAutoOpenOnScroll !== false,
     }
   } catch {
     return DEFAULTS
@@ -78,6 +81,9 @@ export function useReaderSettings() {
   const setSummaryOpenByDefault = useCallback((summaryOpenByDefault: boolean) =>
     setSettings(s => ({ ...s, summaryOpenByDefault })), [])
 
+  const setTOCAutoOpenOnScroll = useCallback((tocAutoOpenOnScroll: boolean) =>
+    setSettings(s => ({ ...s, tocAutoOpenOnScroll })), [])
+
   return {
     ...settings,
     mode,
@@ -88,5 +94,6 @@ export function useReaderSettings() {
     setConfettiEnabled,
     setCodeWrap,
     setSummaryOpenByDefault,
+    setTOCAutoOpenOnScroll,
   }
 }
