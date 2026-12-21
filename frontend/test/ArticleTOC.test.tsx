@@ -152,6 +152,34 @@ describe('ArticleTOC', () => {
     expect(entry.getAttribute('aria-current')).toBe('location')
   })
 
+  it('does not pop back out from the scroll its own jump starts', async () => {
+    ready()
+    mountContent(['article-section-001', 'article-section-003', 'article-section-006'])
+    render(<ArticleTOC articleId={7} />)
+    const panel = await waitFor(() => {
+      const node = document.querySelector('.toc-rail-panel')
+      expect(node).toBeTruthy()
+      return node as HTMLElement
+    })
+    act(() => { document.documentElement.scrollTop = 400 })
+    flushScroll()
+    expect(panel.dataset.open).toBe('true')
+
+    act(() => { fireEvent.click(screen.getByRole('button', { name: '第二节' })) })
+    expect(panel.dataset.open).toBe('false')
+
+    // The jump's own scroll must not fight the retraction it just performed.
+    act(() => { document.documentElement.scrollTop = 900 })
+    flushScroll()
+    expect(panel.dataset.open).toBe('false')
+
+    // Once the jump has settled, a real reader scroll brings it back.
+    act(() => { vi.advanceTimersByTime(400) })
+    act(() => { document.documentElement.scrollTop = 1300 })
+    flushScroll()
+    expect(panel.dataset.open).toBe('true')
+  })
+
   it('does not throw when the cached entry points at a missing anchor', async () => {
     ready([{ anchor: 'article-section-004', title: '已删除段落', level: 1 }, ...ENTRIES])
     mountContent(['article-section-001'])
