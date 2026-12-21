@@ -2,6 +2,7 @@ import { callLocalAI, clearLocalAISession, localAIAccount, readLocalAIConfig } f
 import type { User } from '../App'
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios'
 import { clearAllFabCollapsed } from '../components/CollapsibleFab'
+import { clearAllTOCCollapsed } from '../util/tocCollapse'
 import { safePublicSourceURL } from '../utils/authIntent'
 import { resetMobilePushDevice } from '../utils/mobilePushDevice'
 import { syncAdminUmamiExclusion } from '../utils/telemetry'
@@ -224,6 +225,7 @@ export const logout = () => {
   sessionStorage.removeItem('unreadOnly')
   sessionStorage.removeItem('savedOnly')
   clearAllFabCollapsed()
+  clearAllTOCCollapsed()
   return disconnectedPush
 }
 
@@ -817,6 +819,21 @@ export const getArticle = (id: number) =>
 
 export const getArticleSummaryHistory = (articleId: number) =>
   api.get<{ items: ArticleSummaryHistoryItem[] }>(`/articles/${articleId}/summaries`).then(res => res.data)
+
+export type ArticleTOCEntry = { anchor: string, title: string, level: 1 | 2 }
+// "pending" means another reader holds the derivation lease (or the retry
+// backoff has not elapsed); only "ready" and "none" are terminal.
+export type ArticleTOCState = 'ready' | 'none' | 'pending'
+export type ArticleTOCResponse = {
+  state: ArticleTOCState
+  entries?: ArticleTOCEntry[]
+  reason?: string
+}
+
+// POST, not GET: the first open derives the TOC and caches it. The server
+// bounds the call well above our other interactive requests.
+export const getArticleTOC = (articleId: number) =>
+  api.post<ArticleTOCResponse>(`/articles/${articleId}/toc`, undefined, { timeout: 55000 }).then(res => res.data)
 
 export const getRecommended = (limit?: number) =>
   api.get<Article[]>('/articles/recommended', { params: { limit } }).then(res => res.data)

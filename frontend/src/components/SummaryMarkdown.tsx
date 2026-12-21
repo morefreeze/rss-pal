@@ -5,6 +5,12 @@ import type { Components, ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { parseArticleAnchor } from '../util/articleAnchors'
 import { clearArticleAnchorRoundTrip, startArticleAnchorRoundTrip } from '../util/articleAnchorRoundTrip'
+import {
+  ARTICLE_LINK_LABEL,
+  focusArticleAnchor,
+  prefersReducedMotion,
+  restartArticleHighlight,
+} from '../util/articleAnchorJump'
 
 type Props = {
   source: string
@@ -12,48 +18,6 @@ type Props = {
 }
 
 const REMARK_PLUGINS = [remarkGfm]
-const ARTICLE_HIGHLIGHT_TIMEOUT_MS = 7_100
-const ARTICLE_LINK_LABEL = '跳转原文'
-
-const activeHighlights = new WeakMap<HTMLElement, () => void>()
-
-function restartArticleHighlight(target: HTMLElement) {
-  activeHighlights.get(target)?.()
-  target.classList.remove('article-anchor-highlight')
-  // Restart the CSS animation when a reader follows the same summary link.
-  void target.offsetWidth
-  target.classList.add('article-anchor-highlight')
-
-  let timeout: ReturnType<typeof window.setTimeout>
-  const onAnimationEnd = (event: AnimationEvent) => {
-    if (event.target === target) cleanup()
-  }
-  const cleanup = () => {
-    if (activeHighlights.get(target) !== cleanup) return
-    window.clearTimeout(timeout)
-    target.removeEventListener('animationend', onAnimationEnd)
-    target.classList.remove('article-anchor-highlight')
-    activeHighlights.delete(target)
-  }
-
-  activeHighlights.set(target, cleanup)
-  target.addEventListener('animationend', onAnimationEnd)
-  timeout = window.setTimeout(cleanup, ARTICLE_HIGHLIGHT_TIMEOUT_MS)
-}
-
-function isNativelyFocusable(target: HTMLElement): boolean {
-  return target.matches([
-    'a[href]',
-    'area[href]',
-    'button:not([disabled])',
-    'input:not([disabled])',
-    'select:not([disabled])',
-    'textarea:not([disabled])',
-    'iframe',
-    '[contenteditable="true"]',
-    '[tabindex]',
-  ].join(','))
-}
 
 type SummaryLinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps & {
   externalLinksNewTab?: boolean
@@ -94,8 +58,10 @@ function SummaryLink({ href, children, node: _node, onClick, onAuxClick, externa
     const target = document.getElementById(targetID)
     if (!target) return
 
-    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
-    target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' })
+    target.scrollIntoView({
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      block: 'center',
+    })
     restartArticleHighlight(target)
     const source = sourceRef.current
     if (source) {
@@ -105,10 +71,7 @@ function SummaryLink({ href, children, node: _node, onClick, onAuxClick, externa
     }
 
     if (event.detail !== 0) return
-    const needsTemporaryTabIndex = !isNativelyFocusable(target)
-    if (needsTemporaryTabIndex) target.setAttribute('tabindex', '-1')
-    target.focus({ preventScroll: true })
-    if (needsTemporaryTabIndex) target.removeAttribute('tabindex')
+    focusArticleAnchor(target)
   }
 
   const handleAuxClick = (event: React.MouseEvent<HTMLAnchorElement>) => {

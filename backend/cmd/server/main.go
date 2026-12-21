@@ -90,7 +90,16 @@ func main() {
 	ai.ConfigureUsageRecorder(aiusage.Recorder(adminDB))
 	articleAI := airouting.NewStore(adminDB, cfg.Share.Secret, cfg.Claude.APIKey, cfg.Claude.BaseURL, cfg.Claude.Model)
 	ai.ConfigureAdmission(func(ctx context.Context) (func(), error) {
-		return taskBudgets.Acquire(ctx, taskbudget.Owner(ctx), "ai_manual", 1, policies["ai_manual"])
+		// Handler-selected bucket, defaulting to manual summaries. On-demand
+		// article TOC derivation opts into ai_auto (automatic enrichment of a
+		// shared article) so a heavy reading day cannot starve explicit
+		// manual summary requests.
+		bucket := taskbudget.Bucket(ctx, "ai_manual")
+		policy, ok := policies[bucket]
+		if !ok {
+			bucket, policy = "ai_manual", policies["ai_manual"]
+		}
+		return taskBudgets.Acquire(ctx, taskbudget.Owner(ctx), bucket, 1, policy)
 	})
 
 	feedRepo := repository.NewFeedRepository(db)
@@ -478,6 +487,7 @@ func main() {
 		apiGroup.PATCH("/articles/:id/note", articleHandler.UpdateCaptureNote)
 		apiGroup.POST("/articles/:id/youtube-playback", youtubePlaybackHandler.Start)
 		apiGroup.POST("/articles/:id/summary", articleHandler.GenerateSummary)
+		apiGroup.POST("/articles/:id/toc", articleHandler.GetArticleTOC)
 		apiGroup.GET("/articles/:id/summary/input", articleHandler.LocalSummaryInput)
 		apiGroup.PUT("/articles/:id/summary/result", articleHandler.SaveLocalSummary)
 		apiGroup.POST("/articles/:id/content", contentHandler.FetchContent)
