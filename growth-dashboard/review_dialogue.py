@@ -389,11 +389,23 @@ def send_and_wait(session_id: str, prompt: str, client: OrcaClient | None = None
 ITEM_SNAPSHOT_FIELDS = (
     "id", "platform", "content_type", "status", "scheduled_at", "title", "body",
     "topics", "images", "strategy_note", "human_review", "updated_at",
+    "target_url", "target_id", "target_title", "target_context", "target_author",
 )
 
 
 def item_snapshot(item: dict[str, Any]) -> dict[str, Any]:
     return {key: item.get(key) for key in ITEM_SNAPSHOT_FIELDS if key in item}
+
+
+def _comment_prompt_note(item: dict[str, Any]) -> str:
+    """Extra guardrails for comment drafts; empty for normal posts."""
+    if str(item.get("content_type") or "").strip().lower() != "comment":
+        return ""
+    return (
+        "\n- 这是对外评论/回复草稿（`content_type=\"comment\"`），任何外部发送都必须先经审核人在卡片上点「通过」。"
+        "\n- 只修改 `body`（拟发评论正文）；`target_url`/`target_title`/`target_context` 等原帖事实信息除非审核人明确要求，否则保持不变。"
+        "\n- 严禁自行把 `status` 改为 `approved`：评论通过只能由审核人在卡片或网页上点「通过」。"
+    )
 
 
 def _queue_path(orca_dir: Path) -> str:
@@ -416,7 +428,7 @@ def build_first_prompt(item: dict[str, Any], reviewer_text: str, config: Dialogu
 - 也可以直接更新队列文件：`{_queue_path(orca_dir)}`。
 - 如果稿件当前状态是 `approved`、`rejected`、`ai_rejected` 或 `failed`（包括已驳回、或已通过但尚未发布的稿件），修改时务必在请求体中带上 `"reopen": true`，系统会自动把状态转回 `pending_review` 并重新发送审核卡片、停用旧卡片。
 - 如需重绘小红书配图，只能写入 `{orca_dir / 'queue-assets' / item_id}` 目录。
-- 严禁发布稿件，严禁修改其他稿件或与本任务无关的代码/文件。
+- 严禁发布稿件，严禁修改其他稿件或与本任务无关的代码/文件。{_comment_prompt_note(item)}
 
 【如何回应审核人】
 - 如果对方只是提问、讨论或确认背景：直接用简洁中文回答，**不要修改** `publish-queue.json`。
@@ -443,7 +455,7 @@ def build_followup_prompt(item: dict[str, Any], reviewer_text: str, config: Dial
 规则与首轮一致：
 - 纯提问/讨论/确认：简洁中文回答，不要改稿。
 - 需要修改/重写/调排期：用 `PATCH {config.dashboard_url}/api/queue/{item_id}`（或更新 `{_queue_path(orca_dir)}`）；若稿件处于 `approved`/`rejected`/`ai_rejected`/`failed`，务必带 `"reopen": true`。
-- 配图仅可写入 `{orca_dir / 'queue-assets' / item_id}`；严禁发布、严禁动其他稿件或无关代码。
+- 配图仅可写入 `{orca_dir / 'queue-assets' / item_id}`；严禁发布、严禁动其他稿件或无关代码。{_comment_prompt_note(item)}
 - 若状态为 `published`/`ai_reviewing`/`awaiting_qr`，不要修改并说明原因。
 修改完成后用简洁中文总结改动点。"""
 
@@ -607,9 +619,12 @@ class DialogueDaemon:
         if not item:
             return "审核对话"
         platform = {"x": "X", "x_en": "X 英文 (@morefreeze)", "jike": "即刻", "wechat": "公众号",
-                    "xiaohongshu": "小红书"}.get(item.get("platform"), item.get("platform") or "")
-        title = str(item.get("title") or "").strip()[:24]
-        return f"审核 · {platform} {title}".strip()
+                    "xiaohongshu": "小红书", "zhihu": "知乎", "juejin": "掘金",
+                    "hellogithub": "HelloGitHub", "reddit": "Reddit", "hackernews": "Hacker News",
+                    "sspai": "少数派", "v2ex": "V2EX"}.get(item.get("platform"), item.get("platform") or "")
+        title = str(item.get("title") or item.get("target_title") or "").strip()[:24]
+        prefix = "评论审批 · " if str(item.get("content_type") or "").lower() == "comment" else "审核 · "
+        return f"{prefix}{platform} {title}".strip()
 
     def _resolve_session(self, root_id: str, item: dict[str, Any],
                          jobs: list[dict[str, Any]]) -> tuple[str, bool]:

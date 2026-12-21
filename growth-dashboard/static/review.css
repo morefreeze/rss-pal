@@ -115,3 +115,16 @@ textarea { resize:vertical }
 @media(max-width:600px) {
   nav:has(#review-back) .home,nav:has(#review-back) span { display:none }
 }
+
+.comment-badge {
+  display:inline-block; vertical-align:middle; margin-right:10px;
+  padding:3px 9px; border-radius:6px; font-size:var(--text-sm); font-weight:600;
+  background:#fff3d6; color:#8a5b00; border:1px solid #f0d49a;
+}
+.comment-target { background:#f7f9fc; border-radius:10px; padding:16px 18px; margin:0 0 6px }
+.comment-target h2 { font-size:var(--text-sm); color:var(--muted); text-transform:none; margin-bottom:10px }
+.comment-target dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 14px; margin:0 }
+.comment-target dt { color:var(--muted); font-size:var(--text-sm) }
+.comment-target dd { margin:0; overflow-wrap:anywhere }
+.comment-target p { margin:12px 0 0; color:#3c4a5f; line-height:1.7; max-height:14em; overflow:auto; white-space:pre-wrap }
+.comment-draft-title { font-size:var(--text-sm); color:var(--muted); margin:26px 0 12px }

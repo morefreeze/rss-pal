@@ -7,7 +7,45 @@
     x_en: "X 英文 (@morefreeze)",
     jike: "即刻",
     wechat: "微信公众号",
+    zhihu: "知乎",
+    juejin: "掘金",
+    hellogithub: "HelloGitHub",
+    reddit: "Reddit",
+    hackernews: "Hacker News",
+    sspai: "少数派",
+    v2ex: "V2EX",
   };
+
+  const COMMENT_TARGET_FIELDS = [
+    ["target_url", "目标原帖链接"],
+    ["target_title", "目标原帖标题"],
+    ["target_author", "原帖作者"],
+    ["target_id", "原帖/楼层 ID"],
+    ["target_context", "原帖上下文摘要"],
+  ];
+
+  function isComment(it) {
+    return String((it && it.content_type) || "").toLowerCase() === "comment";
+  }
+
+  function targetBlock(it) {
+    if (!isComment(it)) return "";
+    const url = String(it.target_url || "");
+    const safeUrl = /^https?:\/\//i.test(url) ? url : "";
+    const rows = [
+      ["目标原帖", safeUrl
+        ? `<a href="${esc(safeUrl)}" target="_blank" rel="noreferrer noopener">${esc(it.target_title || safeUrl)}</a>`
+        : esc(it.target_title || "未填写原帖标题")],
+      ["原帖作者", esc(it.target_author || "-")],
+      ["原帖 ID", esc(it.target_id || "-")],
+    ];
+    return `<section class="comment-target" aria-label="目标原帖信息">
+        <h2>目标原帖</h2>
+        <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+        ${it.target_context ? `<p>${esc(it.target_context)}</p>` : ""}
+      </section>
+      <h2 class="comment-draft-title">拟发评论草稿</h2>`;
+  }
 
   let currentItem = null;
 
@@ -144,6 +182,7 @@
       <div class="row"><h2>发布审批</h2><strong class="${st.cls}">${esc(st.label)}</strong></div>
       <dl>
         <dt>发布平台</dt><dd>${esc(PLATFORM_LABELS[it.platform] || it.platform)}</dd>
+        ${isComment(it) ? `<dt>稿件类型</dt><dd>外发评论/回复 · 必须人工通过</dd>` : ""}
         <dt>北京时间</dt><dd>${esc(it.scheduled_at)}</dd>
       </dl>
       ${warnings.length ? `<div class="warning">预检提醒<ul>${warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>` : '<p class="passed">✓ 合规预检通过</p>'}
@@ -176,20 +215,23 @@
   function render(it) {
     currentItem = it;
     editing = false;
-    const title = it.title || "无标题稿件";
+    const comment = isComment(it);
+    const title = it.title || it.target_title || (comment ? "评论草稿" : "无标题稿件");
     document.title = title + " · 稿件审批";
     const limit = {wechat: 64, xiaohongshu: 20}[it.platform];
     const photos = it.image_urls || [];
     root.innerHTML = `
       <article>
-        <h1 tabindex="-1">${esc(title)}</h1>
+        <h1 tabindex="-1">${comment ? `<span class="comment-badge">评论审批</span>` : ""}${esc(title)}</h1>
         <div class="meta">
           ${esc(PLATFORM_LABELS[it.platform] || it.platform)}
+          ${comment ? " · 外发评论/回复 · 必须人工通过" : ""}
           ${it.content_type === "long_form" ? " · 长文" : ""}
           ${it.thread_segment_count ? " · " + esc(it.thread_segment_count) + " 段" : ""}
           · 正文 ${Array.from(it.body).length} 字
           ${limit ? " · 标题 " + Array.from(it.title || "").length + "/" + limit + " 字" : ""}
         </div>
+        ${targetBlock(it)}
         <div class="prose">${esc(it.body)}</div>
         ${it.topics?.length ? `<p class="tags">${it.topics.map(t => "#" + esc(t)).join("　")}</p>` : ""}
         <div class="row tools">
@@ -202,10 +244,8 @@
               <label class="form-field">
                 <span>发布平台</span>
                 <select id="ef-platform">
-                  <option value="xiaohongshu"${it.platform === "xiaohongshu" ? " selected" : ""}>小红书</option>
-                  <option value="x"${it.platform === "x" ? " selected" : ""}>X (Twitter)</option>
-                  <option value="jike"${it.platform === "jike" ? " selected" : ""}>即刻</option>
-                  <option value="wechat"${it.platform === "wechat" ? " selected" : ""}>微信公众号</option>
+                  ${Object.entries(PLATFORM_LABELS).map(([value, label]) =>
+                    `<option value="${esc(value)}"${it.platform === value ? " selected" : ""}>${esc(label)}</option>`).join("\n                  ")}
                 </select>
               </label>
               <label class="form-field">
@@ -221,6 +261,11 @@
               <span>正文</span>
               <textarea id="ef-body" rows="14" required>${esc(it.body || "")}</textarea>
             </label>
+            ${comment ? COMMENT_TARGET_FIELDS.map(([key, label]) => `
+              <label class="form-field">
+                <span>${label}</span>
+                <input type="text" id="ef-${key}" value="${esc(it[key] || "")}" />
+              </label>`).join("") : ""}
             <div class="form-row-2">
               <label class="form-field">
                 <span>话题标签（逗号分隔）</span>
@@ -334,7 +379,7 @@
     byId("ef-cancel")?.addEventListener("click", () => editingMode(false));
     byId("inline-edit-form")?.addEventListener("submit", e => {
       e.preventDefault();
-      submit("PATCH", {
+      const payload = {
         platform: byId("ef-platform").value,
         scheduled_at: byId("ef-scheduled").value.replace("T"," "),
         title: byId("ef-title").value.trim(),
@@ -342,7 +387,14 @@
         topics: byId("ef-topics").value.trim(),
         strategy_note: byId("ef-strategy").value.trim(),
         reopen:true,
-      }, "修改已保存，请核对后审批");
+      };
+      if (isComment(currentItem)) {
+        COMMENT_TARGET_FIELDS.forEach(([key]) => {
+          const input = byId("ef-" + key);
+          if (input) payload[key] = input.value.trim();
+        });
+      }
+      submit("PATCH", payload, "修改已保存，请核对后审批");
     });
     const review = (decision, text) => {
       if (!editing) submit("POST", {decision, note:byId("review-note-input").value.trim()}, text);

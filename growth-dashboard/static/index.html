@@ -246,6 +246,13 @@
                 <option value="x_en">X 英文 (@morefreeze)</option>
                 <option value="jike">即刻</option>
                 <option value="wechat">微信公众号（到点写入草稿箱待扫码）</option>
+                <option value="zhihu">知乎</option>
+                <option value="juejin">掘金</option>
+                <option value="hellogithub">HelloGitHub</option>
+                <option value="reddit">Reddit</option>
+                <option value="hackernews">Hacker News</option>
+                <option value="sspai">少数派</option>
+                <option value="v2ex">V2EX</option>
               </select>
             </label>
             <label class="form-field">
@@ -261,6 +268,43 @@
             <span>正文内容</span>
             <textarea id="qf-body" rows="8" required placeholder="输入完整发布正文..."></textarea>
           </label>
+          <div class="form-row-2">
+            <label class="form-field">
+              <span>稿件类型</span>
+              <select id="qf-content-type">
+                <option value="short">短帖</option>
+                <option value="long_form">长文 / 串推</option>
+                <option value="comment">外发评论 / 回复（必须人工审批）</option>
+              </select>
+            </label>
+            <p class="muted is-hidden" id="qf-comment-hint" style="font-size:12px;align-self:end">
+              评论稿件强制人工审批，未在飞书卡片点「通过」前绝不会外发。
+            </p>
+          </div>
+          <div id="qf-comment-fields" class="is-hidden">
+            <label class="form-field">
+              <span>目标原帖链接（target_url，http/https）</span>
+              <input type="url" id="qf-target_url" placeholder="https://www.zhihu.com/question/.../answer/..." />
+            </label>
+            <div class="form-row-2">
+              <label class="form-field">
+                <span>目标原帖标题（target_title）</span>
+                <input type="text" id="qf-target_title" placeholder="原帖标题，审批卡片会展示" />
+              </label>
+              <label class="form-field">
+                <span>原帖作者（target_author）</span>
+                <input type="text" id="qf-target_author" placeholder="原作者昵称" />
+              </label>
+            </div>
+            <label class="form-field">
+              <span>原帖上下文摘要（target_context）</span>
+              <textarea id="qf-target_context" rows="3" placeholder="原帖在讨论什么，为什么这样回复"></textarea>
+            </label>
+            <label class="form-field">
+              <span>原帖/楼层 ID（target_id，可选）</span>
+              <input type="text" id="qf-target_id" />
+            </label>
+          </div>
           <div class="form-row-2">
             <label class="form-field">
               <span>话题标签（逗号分隔，可选）</span>

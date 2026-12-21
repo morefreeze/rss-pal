@@ -12,13 +12,27 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 CST = timezone(timedelta(hours=8))
 QUEUE_FILENAME = "publish-queue.json"
 ASSETS_DIRNAME = "queue-assets"
 
-VALID_PLATFORMS = {"xiaohongshu", "x", "x_en", "jike", "wechat"}
-VALID_CONTENT_TYPES = {"short", "long_form"}
+# Platforms whose drafts are外发评论/回复 by default. Any of them is still a
+# safe default: comments always require human approval, so over-gating is fine.
+COMMENT_PLATFORMS = {"zhihu", "juejin", "hellogithub", "reddit", "hackernews", "sspai", "v2ex"}
+VALID_PLATFORMS = {"xiaohongshu", "x", "x_en", "jike", "wechat"} | COMMENT_PLATFORMS
+VALID_CONTENT_TYPES = {"short", "long_form", "comment"}
+
+# Optional context fields that describe the target thread/comment being replied to.
+TARGET_FIELDS = ("target_url", "target_id", "target_title", "target_context", "target_author")
+TARGET_TEXT_LIMITS = {
+    "target_id": 200,
+    "target_title": 300,
+    "target_context": 2000,
+    "target_author": 100,
+}
+TARGET_URL_MAX = 2048
 VALID_STATUSES = {
     "pending_review",
     "approved",
@@ -40,6 +54,15 @@ _XHS_FORBIDDEN_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"https?://|www\.", re.IGNORECASE), "包含网址链接（http/www），小红书极易判推广其他平台"),
     (re.compile(r"\b[a-z0-9-]+\.(?:com|cn|top|io|dev|net|org|me|app|st|ai)\b", re.IGNORECASE), "包含疑似域名点号（如 .top/.com/.st），易触发 OCR/文本限流"),
     (re.compile(r"(?:点击|点开|打开)(?:链接|首页|主页|最后一张图)|访问地址|免费注册|邀请码|微信收藏夹|公众号"), "包含高危站外导流或竞品平台词汇"),
+]
+
+# AI-flavored filler that reads as a bot in public comment threads.
+_COMMENT_CLICHE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"作为一个(?:AI|人工智能)|作为 ?AI|语言模型|我无法|希望对你有帮助|希望这(?:篇|个)回答"),
+     "评论含明显 AI 腔套话，建议改成真人口吻"),
+    (re.compile(r"(?:首先|其次|总之|综上|总而言之)[，,]|^\s*\d+[.、)]\s*", re.MULTILINE),
+     "评论像结构化长文，评论区更适合一两句自然表达"),
+    (re.compile(r"(?:点赞|关注|收藏|转发)(?:一下|我)?[，,！!]?\s*$"), "结尾带求赞/求关注话术，容易被判营销"),
 ]
 
 
@@ -83,16 +106,78 @@ def resolve_content_type(item: dict[str, Any]) -> str:
     raw = str(item.get("content_type") or "").strip().lower()
     if raw in VALID_CONTENT_TYPES:
         return raw
-    if str(item.get("platform") or "").strip().lower() == "wechat":
+    platform = str(item.get("platform") or "").strip().lower()
+    if platform == "wechat":
         return "long_form"
+    if platform in COMMENT_PLATFORMS:
+        return "comment"
     return "short"
 
 
 def requires_human_approval(item: dict[str, Any]) -> bool:
+    """Comments are a hard gate: they can never be AI-auto-approved."""
+    if resolve_content_type(item) == "comment":
+        return True
     explicit = item.get("require_human_approval")
     if isinstance(explicit, bool):
         return explicit
     return resolve_content_type(item) == "long_form" or str(item.get("platform") or "").strip().lower() == "wechat"
+
+
+def _validate_target_url(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if len(text) > TARGET_URL_MAX:
+        raise ValueError(f"target_url 过长（上限 {TARGET_URL_MAX} 字符）")
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("target_url 必须为 http/https 绝对地址")
+    return text
+
+
+def _clean_target_text(raw: Any, limit: int) -> str:
+    text = str(raw or "").strip()
+    return text[:limit] if len(text) > limit else text
+
+
+def sanitize_target_fields(source: dict[str, Any], *, strict: bool = False) -> dict[str, str]:
+    """Return the normalized target_* fields (never raises unless ``strict``)."""
+    if not isinstance(source, dict):
+        source = {}
+    try:
+        url = _validate_target_url(source.get("target_url"))
+    except ValueError:
+        if strict:
+            raise
+        url = ""
+    out = {"target_url": url}
+    for key in TARGET_FIELDS[1:]:
+        out[key] = _clean_target_text(source.get(key), TARGET_TEXT_LIMITS[key])
+    return out
+
+
+def _comment_warnings(item: dict[str, Any]) -> list[str]:
+    """Gentle, non-blocking reminders for an outbound comment draft."""
+    warnings: list[str] = []
+    platform = str(item.get("platform") or "").strip().lower()
+    body = str(item.get("body") or "").strip()
+    target_url = str(item.get("target_url") or "").strip()
+    target_title = str(item.get("target_title") or item.get("title") or "").strip()
+    if not target_url:
+        warnings.append("评论稿件建议填写 target_url（目标原帖链接），方便审批人核对上下文")
+    if not target_title:
+        warnings.append("评论稿件建议填写 target_title（原帖标题），审批卡片会展示给审核人")
+    if not str(item.get("target_context") or "").strip():
+        warnings.append("建议补充 target_context（原帖上下文摘要），减少断章取义的风险")
+    if len(body) > 1000:
+        warnings.append(f"评论草稿较长（{len(body)} 字），建议精简到更像真人说话的篇幅")
+    if platform in ("x", "x_en") and _x_weighted_len(body) > 280:
+        warnings.append("X 评论加权长度超过 280 字符上限，建议精简")
+    for pat, msg in _COMMENT_CLICHE_PATTERNS:
+        if pat.search(body):
+            warnings.append(msg)
+    return warnings
 
 
 def lint_queue_item(item: dict[str, Any]) -> list[str]:
@@ -103,7 +188,9 @@ def lint_queue_item(item: dict[str, Any]) -> list[str]:
     title = str(item.get("title") or "").strip()
     body = str(item.get("body") or "").strip()
 
-    if platform == "xiaohongshu":
+    if content_type == "comment":
+        warnings.extend(_comment_warnings(item))
+    elif platform == "xiaohongshu":
         if not title:
             warnings.append("小红书笔记必须填写标题")
         elif len(title) > 20:
@@ -229,6 +316,7 @@ def _check_revision(item, expected):
 def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
     out = dict(item)
     out["revision"] = _revision(item)
+    out.update(sanitize_target_fields(out))
     content_type = resolve_content_type(out)
     req_human = requires_human_approval(out)
     sched_dt = parse_cst_time(out.get("scheduled_at"))
@@ -356,7 +444,8 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
     body = str(payload.get("body") or "").strip()
     if not body:
         raise ValueError("正文内容不能为空")
-    if platform in ("xiaohongshu", "wechat") and not title:
+    content_type_hint = str(payload.get("content_type") or "").strip().lower()
+    if (content_type_hint != "comment" and platform in ("xiaohongshu", "wechat") and not title):
         raise ValueError("小红书和公众号稿件必须填写标题")
 
     scheduled_at = normalize_scheduled_at(str(payload.get("scheduled_at") or ""))
@@ -378,6 +467,13 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
             "require_human_approval": payload.get("require_human_approval"),
         }
     )
+    # Hard gate: a comment can never be auto-approved, whatever the caller sent.
+    if content_type == "comment":
+        req_human = True
+        # Comments must be approved through the review path (Feishu card / web
+        # review), never pre-approved with the create payload.
+        status = "pending_review"
+    targets = sanitize_target_fields(payload, strict=True)
 
     item: dict[str, Any] = {
         "id": item_id,
@@ -388,6 +484,7 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
         "body": body,
         "topics": _sanitize_topics(payload.get("topics")),
         "images": _sanitize_images(payload.get("images")),
+        **targets,
         "scheduled_at": scheduled_at,
         "status": status,
         "created_at": now_str,
@@ -428,6 +525,7 @@ def update_queue_item(
         _check_revision(target, payload.get("expected_revision"))
         if target.get("status") not in EDITABLE_STATUSES:
             raise ValueError(f"当前状态 {target.get('status')} 不允许编辑")
+        was_comment = resolve_content_type(target) == "comment"
 
         if payload.get("next_cycle") is True:
             if not payload.get("expected_revision"):
@@ -471,8 +569,21 @@ def update_queue_item(
             target["content_type"] = ct
         if "require_human_approval" in payload and isinstance(payload["require_human_approval"], bool):
             target["require_human_approval"] = payload["require_human_approval"]
+        if any(field in payload for field in TARGET_FIELDS):
+            target.update(sanitize_target_fields(
+                {**{k: target.get(k) for k in TARGET_FIELDS},
+                 **{k: payload[k] for k in TARGET_FIELDS if k in payload}},
+                strict=True,
+            ))
+        # Hard gate: comment drafts always require human approval, including
+        # legacy records edited through this path or the dialogue agent.
+        if was_comment and resolve_content_type(target) != "comment":
+            raise ValueError("评论稿件不能改为普通帖（否则会绕过人工审批），如需改类型请删除后重建")
+        if resolve_content_type(target) == "comment":
+            target["require_human_approval"] = True
 
-        if target["platform"] in ("xiaohongshu", "wechat") and not target.get("title"):
+        if (resolve_content_type(target) != "comment"
+                and target["platform"] in ("xiaohongshu", "wechat") and not target.get("title")):
             raise ValueError("小红书和公众号稿件必须填写标题")
 
         # If user edited a previously approved/rejected/failed post and asked to
@@ -503,6 +614,10 @@ def review_assets(orca_dir, item):
 def review_digest(orca_dir, item):
     fields = ("id", "created_at", "updated_at", "platform", "content_type", "require_human_approval",
               "title", "body", "topics", "images", "scheduled_at", "status")
+    # Only comment drafts fold the target thread into the digest so existing
+    # non-comment topics keep their stored digests across this upgrade.
+    if str(item.get("content_type") or "").strip().lower() == "comment":
+        fields = fields + TARGET_FIELDS
     digest = hashlib.sha256(json.dumps([item.get(k) for k in fields]).encode())
     for path in review_assets(orca_dir, item):
         digest.update(hashlib.sha256(path.read_bytes()).digest())

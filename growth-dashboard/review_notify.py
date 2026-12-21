@@ -49,7 +49,11 @@ def safe_filename_component(value) -> bool:
 class _OutboxTopicMissing(Exception):
     """Internal signal: an outbox job references an unknown topic."""
 
-PLATFORM_LABELS = {"x": "X", "x_en": "X 英文 (@morefreeze)", "jike": "即刻", "wechat": "公众号", "xiaohongshu": "小红书"}
+PLATFORM_LABELS = {"x": "X", "x_en": "X 英文 (@morefreeze)", "jike": "即刻", "wechat": "公众号",
+                   "xiaohongshu": "小红书", "zhihu": "知乎", "juejin": "掘金",
+                   "hellogithub": "HelloGitHub", "reddit": "Reddit", "hackernews": "Hacker News",
+                   "sspai": "少数派", "v2ex": "V2EX"}
+CONTENT_TYPE_LABELS = {"short": "短帖", "long_form": "长文", "comment": "评论"}
 STATUS_LABELS = {"approved": "已通过", "rejected": "已驳回", "pending_review": "待审核",
                  "published": "已发布", "deleted": "已删除"}
 STATUS_COLORS = {"approved": "green", "rejected": "red", "pending_review": "blue"}
@@ -78,6 +82,48 @@ def bridge(auth, known=None):
 
 def platform_name(item):
     return PLATFORM_LABELS.get(item.get("platform"), item.get("platform") or "")
+
+
+def is_comment(item):
+    return str(item.get("content_type") or "").strip().lower() == "comment"
+
+
+def card_title_prefix(item):
+    """Distinct banner so reviewers never mistake a comment for a post."""
+    return "[评论审批] " if is_comment(item) else ""
+
+
+def _md_text(text):
+    """Neutralize markdown link syntax so user text cannot break the card."""
+    return str(text or "").replace("[", "［").replace("]", "］")
+
+
+def _safe_md_url(url):
+    text = str(url or "").strip()
+    if not text or any(ch in text for ch in " ()<>\n\t"):
+        return None
+    return text
+
+
+def comment_target_elements(item):
+    """Target-post context block rendered above the draft comment body."""
+    elements = []
+    title = str(item.get("target_title") or item.get("title") or "").strip() or "（未填写原帖标题）"
+    author = str(item.get("target_author") or "").strip()
+    heading = title + (f" · @{author}" if author else "")
+    url = _safe_md_url(item.get("target_url"))
+    if url:
+        elements.append({"tag": "div", "text": {"tag": "lark_md",
+                          "content": f"**目标原帖** [{_md_text(heading)}]({url})"}})
+    else:
+        elements.append({"tag": "div", "text": {"tag": "lark_md",
+                          "content": f"**目标原帖** {_md_text(heading)}"}})
+    context = str(item.get("target_context") or "").strip()
+    if context:
+        for index in range(0, len(context), 1800):
+            prefix = "原帖上下文：" if index == 0 else ""
+            elements.append({"tag": "div", "text": plain_text(prefix + context[index:index+1800])})
+    return elements
 
 
 def plain_text(text):
@@ -171,6 +217,7 @@ class Feishu:
         """Build the interactive card payload (without transport metadata)."""
         status = item["status"]
         platform = platform_name(item)
+        prefix = card_title_prefix(item)
         title = item.get("title") or ""
         version = str(state.get("version") or "")
         elements = []
@@ -179,7 +226,7 @@ class Feishu:
             card = {
                 "config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
                 "header": {"template": "grey",
-                           "title": plain_text(f"{platform} · 已更新（旧版已停用）  {title}".strip())},
+                           "title": plain_text(f"{prefix}{platform} · 已更新（旧版已停用）  {title}".strip())},
                 "elements": [{"tag": "div",
                               "text": plain_text("稿件已根据最新讨论修改，请查看话题下方最新审核卡片。")}],
             }
@@ -196,7 +243,7 @@ class Feishu:
             return {
                 "config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
                 "header": {"template": color,
-                           "title": plain_text(f"{platform} · {label}  {title}".strip())},
+                           "title": plain_text(f"{prefix}{platform} · {label}  {title}".strip())},
                 "elements": elements,
             }
 
@@ -205,6 +252,10 @@ class Feishu:
         if pending:
             elements.append({"tag": "markdown", "content": f"<at id={self.reviewer}></at> 请审核这篇稿件"})
         elements.append({"tag": "div", "text": plain_text("计划发布 · " + item["scheduled_at"] + " 北京时间")})
+        if is_comment(item):
+            elements.extend(comment_target_elements(item))
+            elements.append({"tag": "div",
+                              "text": plain_text("拟发评论草稿 · 通过后才会对外发送")})
         body = item["body"]
         if item.get("topics"):
             body += "\n\n" + " ".join("#" + t.lstrip("#") for t in item["topics"])
@@ -225,7 +276,7 @@ class Feishu:
             elements.append({"tag": "div", "text": plain_text("审核编号 · " + version[:20])})
         card = {"config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
                 "header": {"template": STATUS_COLORS.get(status, "grey"),
-                           "title": plain_text(f"{platform} · {label}  {title}".strip())},
+                           "title": plain_text(f"{prefix}{platform} · {label}  {title}".strip())},
                 "elements": elements}
         return card
 

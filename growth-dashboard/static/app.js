@@ -569,7 +569,22 @@
     x_en: "X 英文 (@morefreeze)",
     jike: "即刻",
     wechat: "微信公众号",
+    zhihu: "知乎",
+    juejin: "掘金",
+    hellogithub: "HelloGitHub",
+    reddit: "Reddit",
+    hackernews: "Hacker News",
+    sspai: "少数派",
+    v2ex: "V2EX",
   };
+
+  const COMMENT_TARGET_FIELDS = [
+    ["target_url", "目标原帖链接"],
+    ["target_title", "目标原帖标题"],
+    ["target_author", "原帖作者"],
+    ["target_id", "原帖/楼层 ID"],
+    ["target_context", "原帖上下文摘要"],
+  ];
 
   function queueStatusMeta(item) {
     const st = item.status || "pending_review";
@@ -635,9 +650,11 @@
         const meta = queueStatusMeta(it);
         const basePfLabel = PLATFORM_LABELS[it.platform] || it.platform;
         const pfLabel =
-          it.content_type === "long_form"
-            ? `${basePfLabel} · 长文${it.thread_segment_count ? ` (${it.thread_segment_count}段)` : ""}`
-            : basePfLabel;
+          it.content_type === "comment"
+            ? `${basePfLabel} · 评论`
+            : it.content_type === "long_form"
+              ? `${basePfLabel} · 长文${it.thread_segment_count ? ` (${it.thread_segment_count}段)` : ""}`
+              : basePfLabel;
         const remSec = it.remaining_seconds !== null && it.remaining_seconds !== undefined
           ? Math.max(0, it.remaining_seconds - elapsed)
           : null;
@@ -756,10 +773,19 @@
               <div class="q-time">${esc(it.scheduled_at)} CST<span class="q-countdown">${esc(countdownText)}</span></div>
             </div>
             ${
-              it.title
+              it.title || it.target_title
                 ? `<div class="q-title"><a class="q-title-link" href="${reviewHref}" target="_blank" rel="noopener">${esc(
-                    it.title
+                    it.title || it.target_title
                   )} <span class="q-ext-arrow" aria-hidden="true">↗</span></a></div>`
+                : ""
+            }
+            ${
+              it.content_type === "comment" && it.target_url
+                ? `<div class="muted" style="font-size:12px">目标原帖：<a class="text-link" href="${esc(
+                    it.target_url
+                  )}" target="_blank" rel="noreferrer">${esc(
+                    it.target_title || it.target_url
+                  )}</a></div>`
                 : ""
             }
             <div class="q-body">${esc(it.body)}</div>
@@ -798,7 +824,24 @@
     document.getElementById("qf-body").value = isEdit ? item.body || "" : "";
     document.getElementById("qf-topics").value = isEdit ? (item.topics || []).join(", ") : "";
     document.getElementById("qf-strategy").value = isEdit ? item.strategy_note || "" : "";
+    const qfType = document.getElementById("qf-content-type");
+    if (qfType) qfType.value = isEdit ? item.content_type || "short" : "short";
+    COMMENT_TARGET_FIELDS.forEach(([key]) => {
+      const input = document.getElementById("qf-" + key);
+      if (input) input.value = isEdit ? item[key] || "" : "";
+    });
+    syncQueueCommentFields();
     modal.classList.remove("is-hidden");
+  }
+
+  function syncQueueCommentFields() {
+    const qfType = document.getElementById("qf-content-type");
+    const wrap = document.getElementById("qf-comment-fields");
+    if (!qfType || !wrap) return;
+    const isComment = qfType.value === "comment";
+    wrap.classList.toggle("is-hidden", !isComment);
+    const hint = document.getElementById("qf-comment-hint");
+    if (hint) hint.classList.toggle("is-hidden", !isComment);
   }
 
   function closeQueueModal() {
@@ -908,6 +951,8 @@
     openQueueModal(null);
   });
 
+  document.getElementById("qf-content-type")?.addEventListener("change", syncQueueCommentFields);
+
   document.getElementById("queue-modal-close").addEventListener("click", closeQueueModal);
   document.getElementById("queue-modal-cancel").addEventListener("click", closeQueueModal);
   document.getElementById("queue-modal").addEventListener("click", (e) => {
@@ -929,6 +974,16 @@
       strategy_note: document.getElementById("qf-strategy").value.trim(),
       reopen: true,
     };
+    const qfType = document.getElementById("qf-content-type");
+    if (qfType) {
+      body.content_type = qfType.value;
+      if (qfType.value === "comment") {
+        COMMENT_TARGET_FIELDS.forEach(([key]) => {
+          const input = document.getElementById("qf-" + key);
+          if (input) body[key] = input.value.trim();
+        });
+      }
+    }
     submitBtn.disabled = true;
     try {
       const url = itemId ? `/api/queue/${encodeURIComponent(itemId)}` : "/api/queue";
