@@ -68,6 +68,13 @@ export const test = base.extend<{ app: AppFixture }>({
     const progress = new Map<number, unknown>()
     page.on('pageerror', error => pageErrors.push(error.message))
 
+    // Playwright always reports `navigator.webdriver === true`, which the app treats as an
+    // automation session and excludes from first-party traffic collection. Page CI emulates a
+    // real visitor so the analytics assertions below exercise the human path.
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { configurable: true, get: () => false })
+    })
+
     await context.route('**/*', async route => {
       const request = route.request()
       const url = new URL(request.url())
