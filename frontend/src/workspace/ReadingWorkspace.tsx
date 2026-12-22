@@ -143,7 +143,7 @@ export default function ReadingWorkspace({ children, navigation, account, footer
   }
   const shared: ReadingWorkspaceValue | null = route ? {
     activeModule: route.module, isActive: true, isListVisible: !(isPhone && isReader) && !focusMode, isReaderOpen: isReader,
-    showBriefingOverview,
+    showBriefingOverview, focusMode,
     selectedArticleId: route.articleId, isPhone, isCompact: !isPhone,
     listPath: route.listPath, returnPath: route.returnPath, getListScrollElement: () => listElements.current[route.cacheKey],
     closeReader, openScopes, sidebarTarget, overviewTarget,

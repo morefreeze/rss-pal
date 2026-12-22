@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReaderFontFamily } from '../hooks/useReaderSettings'
 import { useBreakpoint } from '../hooks/useBreakpoint'
+import UiIcon from './UiIcon'
+import { prefersReducedMotion } from '../util/articleAnchorJump'
+import './ReaderSettingsPanel.css'
 
 export type TOCAutoOpenSetting = { enabled: boolean; onChange: (enabled: boolean) => void }
 
 type Props = {
+  focusTools?: boolean
   fontSize: number
   fontFamily: ReaderFontFamily
   codeWrap: boolean
@@ -15,25 +19,33 @@ type Props = {
 }
 
 export default function ReaderSettingsPanel({
-  fontSize, fontFamily, codeWrap, onFontSize, onFontFamily, onCodeWrap, tocAutoOpen,
+  fontSize, fontFamily, codeWrap, onFontSize, onFontFamily, onCodeWrap, tocAutoOpen, focusTools = false,
 }: Props) {
   const [open, setOpen] = useState(false)
+  const [touchExpanded, setTouchExpanded] = useState(false)
   const bp = useBreakpoint()
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open && !touchExpanded) return
     const onClick = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+      if (ref.current && !ref.current.contains(e.target as Node)) { setOpen(false); setTouchExpanded(false) }
     }
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation() // dismiss settings, not the enclosing article
+      setOpen(false)
+      setTouchExpanded(false)
+      if (focusTools) ref.current?.querySelector<HTMLButtonElement>('.reader-tools-top')?.focus()
+    }
     document.addEventListener('mousedown', onClick)
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('mousedown', onClick)
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey, true)
     }
-  }, [open])
+  }, [open, touchExpanded, focusTools])
 
   const body = (
     <>
@@ -95,6 +107,8 @@ export default function ReaderSettingsPanel({
 
   const fab = (
     <button
+      className="reader-settings-trigger"
+      aria-expanded={open}
       onClick={() => setOpen(o => !o)}
       aria-label="阅读设置"
       title="阅读设置"
@@ -102,14 +116,26 @@ export default function ReaderSettingsPanel({
     >Aa</button>
   )
 
+  const top = focusTools && (
+    <button type="button" className="reader-tools-top" aria-label="回到顶部" title="回到顶部 · 阅读设置"
+      onClick={() => {
+        if (window.matchMedia('(hover: none)').matches) setTouchExpanded(v => !v)
+        const options = { top: 0, behavior: prefersReducedMotion() ? 'instant' : 'smooth' } as const
+        ref.current?.closest('.workspace-reader')?.scrollTo(options)
+        window.scrollTo(options)
+      }}><UiIcon name="up" /></button>
+  )
+  const cluster = focusTools ? 'reader-focus-tools' : undefined
+
   if (bp === 'phone') {
     return (
-      <div ref={ref} style={{
+      <div ref={ref} className={cluster} data-expanded={open || touchExpanded} style={{
         position: 'fixed',
         right: 16,
         bottom: 'var(--article-floating-bottom, calc(56px + env(safe-area-inset-bottom) + 16px))',
         zIndex: 1100,
       }}>
+        {top}
         {fab}
         {open && (
           <>
@@ -149,12 +175,14 @@ export default function ReaderSettingsPanel({
   }
 
   return (
-    <div ref={ref} style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 1100 }}>
+    <div ref={ref} className={cluster} data-expanded={open || touchExpanded} style={{ position: 'fixed', right: 24, bottom: focusTools ? 'var(--article-floating-bottom, 88px)' : 24, zIndex: 1100 }}>
+      {top}
+      {fab}
       {open && (
-        <div style={{
+        <div role="dialog" aria-label="阅读设置" style={{
           position: 'absolute',
           right: 0,
-          bottom: 64,
+          bottom: focusTools ? 108 : 64,
           width: 240,
           background: 'var(--surface)',
           color: 'var(--fg)',
@@ -166,7 +194,6 @@ export default function ReaderSettingsPanel({
           {body}
         </div>
       )}
-      {fab}
     </div>
   )
 }

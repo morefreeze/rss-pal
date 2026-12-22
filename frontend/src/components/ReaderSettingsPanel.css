@@ -1,0 +1,43 @@
+.reader-focus-tools { width: 48px; height: 48px; }
+.reader-focus-tools .reader-tools-top {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+}
+.reader-focus-tools .reader-settings-trigger {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px);
+  transition: opacity 140ms, transform 140ms, visibility 0s 140ms;
+}
+.reader-focus-tools:is([data-expanded='true'], :has(:focus-visible)) .reader-settings-trigger {
+  visibility: visible; opacity: 1; transform: none; transition-delay: 0s;
+}
+@media (hover: hover) {
+  .reader-focus-tools:hover .reader-settings-trigger {
+    visibility: visible; opacity: 1; transform: none; transition-delay: 0s;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-focus-tools .reader-settings-trigger { transition: none; }
+}
+/* The optional fetch queue occupies the right edge immediately above the top button. */
+.reader-with-toc:has([title^='抓取列表'], [aria-label^='展开 抓取列表']) .reader-focus-tools { margin-right: 64px; }
+.workspace-focus .article-reader .markdown-body,
+.reading-article .markdown-body { font-size: inherit; }
+@media (max-width: 767px) {
+  .workspace-has-reader .workspace-focus-toggle { display: inline-flex; }
+  .reader-with-toc:has(.reader-focus-tools) .toc-rail-panel {
+    --toc-clearance: max(calc(var(--article-floating-bottom, 88px) + 110px), calc(var(--article-fetch-fab-bottom, 152px) + 64px));
+  }
+}

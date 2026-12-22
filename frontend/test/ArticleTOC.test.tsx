@@ -20,6 +20,8 @@ function ready(entries: ArticleTOCEntry[] = ENTRIES) {
 
 function mountContent(ids: string[]) {
   const wrapper = document.createElement('div')
+  wrapper.className = 'markdown-body'
+  wrapper.getBoundingClientRect = () => new DOMRect(0, -document.documentElement.scrollTop, 600, 4000)
   ids.forEach((id, index) => {
     const heading = document.createElement('h2')
     heading.id = id
@@ -44,6 +46,13 @@ function flushScroll() {
     // The component samples scroll position in a rAF callback.
     vi.advanceTimersByTime(20)
   })
+}
+
+function sustainedScroll(start = 0) {
+  for (let i = 0; i <= 18; i++) {
+    act(() => { vi.advanceTimersByTime(180); document.documentElement.scrollTop = start + 1 + i * 90 })
+    flushScroll()
+  }
 }
 
 describe('ArticleTOC', () => {
@@ -99,8 +108,7 @@ describe('ArticleTOC', () => {
     })
     expect(panel.dataset.open).toBe('false')
 
-    act(() => { document.documentElement.scrollTop = 480 })
-    flushScroll()
+    sustainedScroll()
     expect(panel.dataset.open).toBe('true')
 
     act(() => { vi.advanceTimersByTime(3300) })
@@ -118,8 +126,7 @@ describe('ArticleTOC', () => {
       return node as HTMLElement
     })
 
-    act(() => { document.documentElement.scrollTop = 640 })
-    flushScroll()
+    sustainedScroll()
     expect(panel.dataset.open).toBe('false')
 
     // Still reachable on demand.
@@ -142,6 +149,8 @@ describe('ArticleTOC', () => {
     expect(panel.dataset.open).toBe('false')
     fireEvent.pointerDown(strip, touch)
     fireEvent.pointerUp(strip, touch)
+    expect(panel.dataset.open).toBe('false') // leave the native click target in place
+    act(() => { vi.advanceTimersByTime(460) })
     expect(panel.dataset.open).toBe('true')
     fireEvent.click(strip)
     expect(panel.dataset.open).toBe('true')
@@ -176,8 +185,7 @@ describe('ArticleTOC', () => {
     render(<ArticleTOC articleId={7} autoOpenOnScroll={false} />)
     await screen.findByRole('button', { name: '展开文章目录' })
     const panel = document.querySelector<HTMLElement>('.toc-rail-panel')!
-    act(() => { document.documentElement.scrollTop = 640 })
-    flushScroll()
+    sustainedScroll()
     expect(panel.dataset.open).toBe('false')
     act(() => { document.documentElement.scrollTop = 120 })
     flushScroll()
@@ -218,8 +226,7 @@ describe('ArticleTOC', () => {
       expect(node).toBeTruthy()
       return node as HTMLElement
     })
-    act(() => { document.documentElement.scrollTop = 400 })
-    flushScroll()
+    sustainedScroll()
     expect(panel.dataset.open).toBe('true')
 
     act(() => { fireEvent.click(screen.getByRole('button', { name: '第二节' })) })
@@ -232,8 +239,7 @@ describe('ArticleTOC', () => {
 
     // Once the jump has settled, a real reader scroll brings it back.
     act(() => { vi.advanceTimersByTime(400) })
-    act(() => { document.documentElement.scrollTop = 1300 })
-    flushScroll()
+    sustainedScroll(900)
     expect(panel.dataset.open).toBe('true')
   })
 
@@ -298,7 +304,8 @@ describe('ArticleTOC', () => {
   it('marks the section above the reading line as current', async () => {
     ready()
     mountContent(['article-section-001', 'article-section-003', 'article-section-006'])
-    stubTops({ 'article-section-001': -900, 'article-section-003': -120, 'article-section-006': 700 })
+    mountContent(['article-section-005']) // not every body anchor is a TOC entry
+    stubTops({ 'article-section-001': -900, 'article-section-003': -120, 'article-section-005': 10, 'article-section-006': 700 })
     render(<ArticleTOC articleId={7} />)
     const item = await waitFor(() => {
       const node = document.querySelector('[aria-current="location"]')

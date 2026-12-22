@@ -29,6 +29,35 @@
   background: var(--surface-hover, var(--surface));
 }
 
+/* Dock only when the measured workspace can keep the full 720px line width.
+   The narrower padding comes from the large desktop canvas gutters. */
+.workspace-page:has(.toc-rail-panel[data-docked='true'][data-open='true']) {
+  max-width: none;
+  padding-inline: 16px;
+}
+.reader-with-toc:has(> .toc-rail-panel[data-docked='true'][data-open='true']) {
+  display: grid;
+  grid-template-columns: minmax(0, 720px) 192px;
+  justify-content: center;
+  align-items: start;
+  gap: 16px;
+}
+.reader-with-toc:has(> .toc-rail-panel[data-docked='true']) > .article-reader { width: 100%; }
+.reader-with-toc > .toc-rail-panel[data-docked='true'][data-open='true'] {
+  position: sticky;
+  top: 80px;
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 1;
+  width: auto;
+  max-height: calc(100dvh - 240px - var(--bottom-chrome, 24px));
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 /* While the panel is out the strip is redundant; visibility also keeps it out
    of the tab order so nobody can focus an invisible control. */
 .toc-rail-strip[aria-expanded='true'] {

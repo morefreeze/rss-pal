@@ -38,6 +38,7 @@ import SummaryMarkdown from '../components/SummaryMarkdown'
 import { latestSummaryHistory, summarySelectionOptions, summaryTemplateKey, type PendingSummaryVersion } from '../utils/summaryHistory'
 import TweetCard from '../components/TweetCard'
 import ReadingLayout from '../components/ReadingLayout'
+import ReaderSettingsPanel from '../components/ReaderSettingsPanel'
 import BackToTopButton from '../components/BackToTopButton'
 import BackFab from '../components/BackFab'
 import { ArticleDetailSkeleton } from '../components/ArticleDetailSkeleton'
@@ -1397,8 +1398,9 @@ function ArticlePageContent() {
 
   if (reader.mode === 'reading') {
     return (
-      <>
+      <div className="reader-with-toc">
         <ReadingLayout
+          focusTools={workspace?.focusMode}
           subscriptionBanner={fromBookmarklet ? <ClipFeedBanner articleId={article.id} /> : undefined}
           article={{
             title: article.title,
@@ -1429,11 +1431,11 @@ function ArticlePageContent() {
         />
         {articleTOC}
         {fetchListControls}
-      </>
+      </div>
     )
   }
 
-  return (
+  const articleBody = (
     <div ref={contentRef} aria-busy={loading} className={workspace ? 'article-reader workspace-article-reader' : 'article-reader'}>
       {fromBookmarklet && <ClipFeedBanner articleId={article.id} />}
       <ArticleProgressBar
@@ -1767,7 +1769,8 @@ function ArticlePageContent() {
               ) : (
                 <div
                   className={isPDFClipArticle(article) ? 'pdf-clip-columns' : undefined}
-                  style={{ lineHeight: 1.8, fontSize: 15 }}
+                  style={{ lineHeight: 1.8, fontSize: workspace?.focusMode ? reader.fontSize : 15,
+                    fontFamily: workspace?.focusMode ? `var(--font-${reader.fontFamily})` : undefined }}
                 >
                   <CodeWrapContext.Provider value={reader.codeWrap}>
                     <ReaderActionContext.Provider value={readerActionContext}>
@@ -1828,9 +1831,13 @@ function ArticlePageContent() {
           {loadingNext ? '加载中…' : <>下一篇 <UiIcon name="chevronRight" /></>}
         </button>
       </div>
-      {articleTOC}
       {!workspace && <BackFab onClick={handleBack} />}
-      <BackToTopButton />
+      {workspace?.focusMode ? <ReaderSettingsPanel focusTools
+        fontSize={reader.fontSize} fontFamily={reader.fontFamily} codeWrap={reader.codeWrap}
+        onFontSize={reader.setFontSize} onFontFamily={reader.setFontFamily} onCodeWrap={reader.setCodeWrap}
+        tocAutoOpen={{ enabled: reader.tocAutoOpenOnScroll, onChange: reader.setTOCAutoOpenOnScroll }}
+      /> : <BackToTopButton />}
     </div>
   )
+  return <div className="reader-with-toc">{articleBody}{articleTOC}</div>
 }

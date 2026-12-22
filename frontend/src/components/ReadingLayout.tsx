@@ -21,6 +21,7 @@ type ArticleLite = {
 }
 
 type Props = {
+  focusTools?: boolean
   subscriptionBanner?: React.ReactNode
   article: ArticleLite
   fontSize: number
@@ -150,6 +151,7 @@ export default function ReadingLayout(props: Props) {
       </article>
 
       <ReaderSettingsPanel
+        focusTools={props.focusTools}
         fontSize={fontSize}
         fontFamily={fontFamily}
         codeWrap={codeWrap}

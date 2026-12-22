@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getArticleTOC } from '../api/client'
 import type { ArticleTOCEntry } from '../api/client'
 import UiIcon from './UiIcon'
+import { createTOCScrollGesture } from '../util/tocScrollGesture'
 import { ARTICLE_ANCHOR_RE } from '../util/articleAnchors'
 import { jumpToArticleAnchor } from '../util/articleAnchorJump'
 import { loadTOCCollapsed, saveTOCCollapsed } from '../util/tocCollapse'
@@ -32,7 +33,8 @@ const ACTIVE_OFFSET_RATIO = 0.38
 // been quiet for this long.
 const JUMP_SETTLE_MS = 180
 
-const ANCHOR_SELECTOR = '[id^="article-section-"]'
+// 720px of prose, a 192px index, a 16px gap and 32px outer padding.
+const MIN_DOCK_WIDTH = 960
 
 export type AnchorPosition = { id: string, top: number }
 
@@ -79,23 +81,17 @@ function readerScrollTop(): number {
   return top + (shell instanceof HTMLElement ? shell.scrollTop : 0)
 }
 
-function anchorPositions(): AnchorPosition[] {
-  const positions: AnchorPosition[] = []
-  document.querySelectorAll<HTMLElement>(ANCHOR_SELECTOR).forEach((node) => {
-    if (!node.id || !node.isConnected || !ARTICLE_ANCHOR_RE.test(`#${node.id}`)) return
-    positions.push({ id: node.id, top: node.getBoundingClientRect().top })
-  })
-  return positions
-}
-
 export default function ArticleTOC({ articleId, autoOpenOnScroll = true, contentRevision = 0 }: Props) {
   const [entries, setEntries] = useState<ArticleTOCEntry[]>([])
   const [collapsed, setCollapsed] = useState(() => loadTOCCollapsed(articleId))
-  const [open, setOpen] = useState(false)
+  const [floatingOpen, setOpen] = useState(false)
+  const [docked, setDocked] = useState(false)
+  const open = docked ? !collapsed : floatingOpen
   const [activeAnchor, setActiveAnchor] = useState<string | null>(null)
 
   const panelRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLButtonElement>(null)
+  const tapFallback = useRef<number | undefined>(undefined)
   const stripTouchStart = useRef<{ id: number; x: number; y: number } | null>(null)
   const openRef = useRef(false)
   const hoveringRef = useRef(false)
@@ -105,7 +101,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
   const settleTimerRef = useRef<number | undefined>(undefined)
 
   const available = entries.length >= MIN_ENTRIES
-  const canAutoOpen = autoOpenOnScroll && !collapsed
+  const canAutoOpen = !docked && autoOpenOnScroll && !collapsed
   openRef.current = open
 
   // Derive-or-read, silently: a reader who never scrolls never sees a spinner,
@@ -144,6 +140,27 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
     }
   }, [articleId, contentRevision])
 
+  useEffect(() => {
+    const reader = panelRef.current?.closest('.workspace-reader')
+    if (!reader || typeof ResizeObserver === 'undefined') return
+    const resize = () => setDocked(reader.clientWidth >= MIN_DOCK_WIDTH)
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(reader)
+    return () => observer.disconnect()
+  }, [available])
+
+  useEffect(() => {
+    if (!open) return
+    const list = panelRef.current?.querySelector('.toc-rail-list')
+    const item = list?.querySelector('[aria-current="location"]')
+    if (!list || !item) return
+    const bounds = list.getBoundingClientRect(), current = item.getBoundingClientRect()
+    // Scroll only the list, never its enclosing document.
+    if (current.top < bounds.top) list.scrollTop += current.top - bounds.top
+    else if (current.bottom > bounds.bottom) list.scrollTop += current.bottom - bounds.bottom
+  }, [activeAnchor, open])
+
   const retractLater = useCallback(() => {
     window.clearTimeout(idleTimerRef.current)
     if (!canAutoOpen) return
@@ -159,7 +176,16 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
     if (!available) return
     let frame = 0
     let lastTop = readerScrollTop()
-    setActiveAnchor(pickActiveAnchor(anchorPositions(), window.innerHeight))
+    const gesture = createTOCScrollGesture()
+    const nodes = () => entries.flatMap(({ anchor }) => {
+      const element = document.getElementById(anchor)
+      return element ? [element] : []
+    })
+    const spy = (targets: HTMLElement[]) => setActiveAnchor(pickActiveAnchor(
+      targets.map(node => ({ id: node.id, top: node.getBoundingClientRect().top })), window.innerHeight,
+    ))
+    spy(nodes())
+    let lastPosition: number | undefined
 
     const onScroll = () => {
       if (frame) return
@@ -168,7 +194,6 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
         const top = readerScrollTop()
         if (top === lastTop) return
         lastTop = top
-        setActiveAnchor(pickActiveAnchor(anchorPositions(), window.innerHeight))
         if (jumpQuietRef.current) {
           // Our jump's smooth scroll is still moving. Re-arm the settle timer on
           // every event so the panel can only come back once the page is still.
@@ -176,9 +201,18 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
           settleTimerRef.current = window.setTimeout(() => { jumpQuietRef.current = false }, JUMP_SETTLE_MS)
           return
         }
+        const targets = nodes()
+        spy(targets)
         if (!canAutoOpen) return
-        if (!openRef.current) setOpen(true)
-        retractLater()
+        const body = targets[0]?.closest('.markdown-body')?.getBoundingClientRect()
+        if (!body) return
+        const range = body.height - window.innerHeight
+        const position = Math.max(0, Math.min(range, -body.top))
+        if (position !== lastPosition) {
+          lastPosition = position
+          if (gesture(performance.now(), position, range)) setOpen(true)
+        }
+        if (openRef.current || position > 0) retractLater()
       })
     }
 
@@ -188,12 +222,15 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
       if (frame) window.cancelAnimationFrame(frame)
       window.clearTimeout(idleTimerRef.current)
     }
-  }, [available, canAutoOpen, retractLater])
+  }, [available, entries, canAutoOpen, retractLater])
 
-  useEffect(() => () => window.clearTimeout(settleTimerRef.current), [])
+  useEffect(() => () => {
+    window.clearTimeout(settleTimerRef.current)
+    window.clearTimeout(tapFallback.current)
+  }, [])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || docked) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false)
     }
@@ -209,7 +246,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
       window.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('click', onOutsideClick, true)
     }
-  }, [open])
+  }, [open, docked])
 
   const toggleCollapsed = () => {
     const next = !collapsed
@@ -234,6 +271,12 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
   }
 
   const openFromStrip = () => {
+    window.clearTimeout(tapFallback.current)
+    if (docked) {
+      saveTOCCollapsed(articleId, false)
+      setCollapsed(false)
+      return
+    }
     window.clearTimeout(idleTimerRef.current)
     setOpen(true)
   }
@@ -249,7 +292,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
     retractLater()
   }
 
-  const items = useMemo(() => entries.map(entry => (
+  const items = entries.map(entry => (
     <li key={entry.anchor}>
       <button
         type="button"
@@ -262,10 +305,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
         {entry.title}
       </button>
     </li>
-  // jump is an event handler over stable refs; re-creating the list when the
-  // active section changes is the only reason to re-render it.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  )), [entries, activeAnchor])
+  ))
 
   if (!available) return null
 
@@ -291,7 +331,9 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
           // WebKit sometimes omits click on the fixed right-edge control.
           // Recognize a tap here too, but leave vertical pans to the reader.
           if (start?.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 8) {
-            openFromStrip()
+            // Keep the strip underneath a synthesized click. Opening on
+            // pointerup lets WebKit retarget that click to the close button.
+            tapFallback.current = window.setTimeout(openFromStrip, 450)
           }
         }}
       >
@@ -304,6 +346,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
         id={`article-toc-${articleId}`}
         className="toc-rail-panel"
         data-open={open}
+        data-docked={docked}
         role="navigation"
         aria-label="文章目录"
         onMouseEnter={keepOpen}
@@ -317,7 +360,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
       >
         <div className="toc-rail-header">
           <span className="toc-rail-title">目录</span>
-          {autoOpenOnScroll ? (
+          {autoOpenOnScroll || docked ? (
             <button
               type="button"
               className="toc-rail-pin"
@@ -330,14 +373,14 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
           ) : (
             <span className="toc-rail-status">滚动自动展开已关闭</span>
           )}
-          <button
+          {!docked && <button
             type="button"
             className="toc-rail-pin"
             aria-label="关闭目录"
             onClick={() => setOpen(false)}
           >
             <UiIcon name="close" size={13} />
-          </button>
+          </button>}
         </div>
         <ul className="toc-rail-list">{items}</ul>
       </div>
