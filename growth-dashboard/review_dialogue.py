@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from publish_queue import CST, get_queue_item, review_digest, update_queue_item
+from publish_queue import CST, get_queue_item, review_digest, update_queue_item, format_cst_with_weekday
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ORCA_DIR = REPO_ROOT / ".orca-workflow"
@@ -423,6 +423,8 @@ def build_first_prompt(item: dict[str, Any], reviewer_text: str, config: Dialogu
 {snapshot}
 ```
 
+【计划发布时间】{format_cst_with_weekday(item.get("scheduled_at"))}（北京时间）
+
 【如何修改稿件】
 - 优先调用看板接口：`PATCH {config.dashboard_url}/api/queue/{item_id}`，`Content-Type: application/json`，请求体只包含需要修改的字段。
 - 也可以直接更新队列文件：`{_queue_path(orca_dir)}`。
@@ -451,6 +453,8 @@ def build_followup_prompt(item: dict[str, Any], reviewer_text: str, config: Dial
 ```json
 {snapshot}
 ```
+
+【计划发布时间】{format_cst_with_weekday(item.get("scheduled_at"))}（北京时间）
 
 规则与首轮一致：
 - 纯提问/讨论/确认：简洁中文回答，不要改稿。

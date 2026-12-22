@@ -25,7 +25,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from db_client import SSHConfig, _prepare_private_key, build_ssh_command
-from publish_queue import CST, get_queue_item, review_assets, parse_cst_time, review_queue_item, review_digest, QUEUE_FILENAME
+from publish_queue import (CST, get_queue_item, review_assets, parse_cst_time, review_queue_item,
+                           review_digest, QUEUE_FILENAME, format_cst_with_weekday)
 
 
 JOBS_DIRNAME = "feishu-dialogue-jobs"
@@ -251,7 +252,8 @@ class Feishu:
         label = STATUS_LABELS.get(status, status)
         if pending:
             elements.append({"tag": "markdown", "content": f"<at id={self.reviewer}></at> 请审核这篇稿件"})
-        elements.append({"tag": "div", "text": plain_text("计划发布 · " + item["scheduled_at"] + " 北京时间")})
+        elements.append({"tag": "div", "text": plain_text(
+            "计划发布 · " + format_cst_with_weekday(item.get("scheduled_at"), with_suffix=True))})
         if is_comment(item):
             elements.extend(comment_target_elements(item))
             elements.append({"tag": "div",
@@ -323,7 +325,8 @@ class Feishu:
         return data.get("message_id")
 
     def remind(self, state, hours, scheduled):
-        text = f'<at user_id="{self.reviewer}">刘晨星</at> 这篇稿件还未审核，距计划发布（{scheduled}）剩余有效时间不超过 {hours} 小时。'
+        when = format_cst_with_weekday(scheduled)
+        text = f'<at user_id="{self.reviewer}">刘晨星</at> 这篇稿件还未审核，距计划发布（{when}）剩余有效时间不超过 {hours} 小时。'
         data = self.request("messages/" + state["message"] + "/reply",
                             {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False),
                              "reply_in_thread": True, "uuid": state["version"][:30] + str(hours)})

@@ -72,6 +72,27 @@
       .replace(/'/g, "&#39;");
   }
 
+  const WEEKDAY_CN = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  // Render a Beijing-time queue timestamp (YYYY-MM-DD HH:MM) with its Chinese
+  // weekday. Queue times are pure Beijing wall-clock strings, so the weekday is
+  // derived from the date parts via Date.UTC; the viewer's browser time zone can
+  // never shift the result onto a neighbouring day. Invalid/empty input degrades
+  // safely to the original text.
+  function formatCstWithWeekday(value) {
+    const text = String(value ?? "").trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(text);
+    if (!match) return text;
+    const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+      return text;
+    }
+    const weekday = WEEKDAY_CN[date.getUTCDay()];
+    const base = `${match[1]}-${match[2]}-${match[3]}（${weekday}）`;
+    return match[4] === undefined ? base : `${base}${match[4]}:${match[5]}`;
+  }
+
   function getItemId() {
     const m = window.location.pathname.match(/^\/review\/([^/]+)\/?$/);
     if (m && m[1]) return decodeURIComponent(m[1]);
@@ -162,7 +183,7 @@
         <ul>${(a.checklist || []).map(v => `<li>${esc(v)}</li>`).join("")}</ul>` : ""}
       ${p.published_at ? `<p>发布于 ${esc(p.published_at)} ${esc(p.audit_status)}</p>` : ""}
       ${published ? `<a href="${esc(p.url)}" target="_blank" rel="noreferrer">查看已发布文章 ↗</a>` : ""}
-      ${(it.review_history || []).slice().reverse().map(entry => `<p>原排期 ${esc(entry.scheduled_at)} · ${esc(statusMeta(entry).label)}
+      ${(it.review_history || []).slice().reverse().map(entry => `<p>原排期 ${esc(formatCstWithWeekday(entry.scheduled_at))} · ${esc(statusMeta(entry).label)}
         ${entry.human_review?.note ? "<br>" + esc(entry.human_review.note) : ""}
         ${entry.ai_review?.decision ? "<br>AI 审核 · " + esc(entry.ai_review.decision) : ""}
         ${entry.publish_result?.error ? "<br>" + esc(entry.publish_result.error) : ""}</p>`).join("")}
@@ -183,14 +204,14 @@
       <dl>
         <dt>发布平台</dt><dd>${esc(PLATFORM_LABELS[it.platform] || it.platform)}</dd>
         ${isComment(it) ? `<dt>稿件类型</dt><dd>外发评论/回复 · 必须人工通过</dd>` : ""}
-        <dt>北京时间</dt><dd>${esc(it.scheduled_at)}</dd>
+        <dt>北京时间</dt><dd>${esc(formatCstWithWeekday(it.scheduled_at))}</dd>
       </dl>
       ${warnings.length ? `<div class="warning">预检提醒<ul>${warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>` : '<p class="passed">✓ 合规预检通过</p>'}
       ${it.publish_result?.error ? `<p class="warning">${esc(it.publish_result.error)}</p>` : ""}
       ${pending ? `<p class="hint">${overdue ? "已过排期，批准后可能随即发布。" : ""}${tip}</p>` : ""}
       ${actionable ? `<div id="controls">
         ${it.next_cycle_at ? `<div class="cycle">
-          <p>已过排期 · 下轮 ${esc(it.next_cycle_at)}</p>
+          <p>已过排期 · 下轮 ${esc(formatCstWithWeekday(it.next_cycle_at))}</p>
           <button id="act-cycle" aria-expanded="false" aria-controls="cycle-confirm">进入下个轮回</button>
           <div id="cycle-confirm" hidden>
             <p>确认将原稿顺延至上述北京时间并重新待审？上轮审批结果将归档。</p>
@@ -373,7 +394,7 @@
     byId("cycle-cancel")?.addEventListener("click", () => toggleCycle(false));
     byId("cycle-save")?.addEventListener("click", () => {
       const scheduled = currentItem.next_cycle_at;
-      submit("PATCH", {next_cycle:true, scheduled_at:scheduled}, "已顺延至 " + scheduled + "，待重新审批");
+      submit("PATCH", {next_cycle:true, scheduled_at:scheduled}, "已顺延至 " + formatCstWithWeekday(scheduled) + "，待重新审批");
     });
     byId("act-edit")?.addEventListener("click", () => editingMode(true));
     byId("ef-cancel")?.addEventListener("click", () => editingMode(false));

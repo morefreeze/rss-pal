@@ -63,6 +63,8 @@ curl -s http://127.0.0.1:9988/api/heartbeat
 
 ## 飞书话题审核
 
+排期时间只在展示层附带北京时间中文星期（如 `2026-12-22（周二）19:26`），覆盖飞书待审/改稿/终态卡片、催审提醒、`review_dialogue.py` 的对话上下文，以及 `/review` 详情、历史排期、下轮提示和看板队列卡片；`publish-queue.json`、API 与编辑表单仍使用 `YYYY-MM-DD HH:MM`。星期由 `Asia/Shanghai` 时间或纯日期（东八区）计算，不受容器 UTC 与浏览器时区影响，非法或空时间安全降级为原文。
+
 待审卡片的「网页审批」在运行看板的 Mac 上打开对应稿件（`http://127.0.0.1:9987/review/<id>`），打开页面不会提交决定。手机及其他设备可直接使用「通过」「驳回」。
 
 腾讯云在项目 .env 设置 REVIEW_CHAT_ID（话题群）和 REVIEW_OPEN_ID（该应用下的审核人），复用告警机器人及 card.action.trigger 长连接。部署前由 SSH 用户在项目根目录执行 `mkdir -m 700 review-inbox`。API 只接受指定人在指定群的首次版本决定，回执在该目录持久化。无需开放公网端口。

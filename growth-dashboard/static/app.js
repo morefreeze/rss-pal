@@ -61,6 +61,27 @@
       .replace(/'/g, "&#39;");
   }
 
+  const WEEKDAY_CN = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+  // Render a Beijing-time queue timestamp (YYYY-MM-DD HH:MM) with its Chinese
+  // weekday. Queue times are pure Beijing wall-clock strings, so the weekday is
+  // derived from the date parts via Date.UTC; the viewer's browser time zone can
+  // never shift the result onto a neighbouring day. Invalid/empty input degrades
+  // safely to the original text.
+  function formatCstWithWeekday(value) {
+    const text = String(value ?? "").trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/.exec(text);
+    if (!match) return text;
+    const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+      return text;
+    }
+    const weekday = WEEKDAY_CN[date.getUTCDay()];
+    const base = `${match[1]}-${match[2]}-${match[3]}（${weekday}）`;
+    return match[4] === undefined ? base : `${base}${match[4]}:${match[5]}`;
+  }
+
   function formatDuration(seconds) {
     const s = Math.max(0, Math.floor(seconds));
     if (s <= 0) return "已就绪";
@@ -770,7 +791,7 @@
                 <span class="q-platform pf-${esc(it.platform)}">${esc(pfLabel)}</span>
                 <span class="state-tag ${meta.cls}">${esc(meta.label)}</span>
               </div>
-              <div class="q-time">${esc(it.scheduled_at)} CST<span class="q-countdown">${esc(countdownText)}</span></div>
+              <div class="q-time">${esc(formatCstWithWeekday(it.scheduled_at))} CST<span class="q-countdown">${esc(countdownText)}</span></div>
             </div>
             ${
               it.title || it.target_title

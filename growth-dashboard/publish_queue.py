@@ -93,6 +93,30 @@ def normalize_scheduled_at(raw: str) -> str:
     return dt.strftime("%Y-%m-%d %H:%M")
 
 
+# Weekday names indexed by ``datetime.weekday()`` (Monday == 0).
+WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def format_cst_with_weekday(raw: str | None, *, with_suffix: bool = False) -> str:
+    """Render a Beijing-time timestamp with its Chinese weekday for display.
+
+    Storage/API/edit formats stay ``YYYY-MM-DD HH:MM``; this helper only ever
+    shapes text for humans. The weekday is derived from the CST-aware parsed
+    datetime, so the container's UTC local timezone cannot shift it across a
+    day boundary. Invalid or empty input degrades safely to the original text.
+    """
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text:
+        return ""
+    dt = parse_cst_time(text)
+    if dt is None:
+        return text
+    rendered = f"{dt.strftime('%Y-%m-%d')}（{WEEKDAY_CN[dt.weekday()]}）{dt.strftime('%H:%M')}"
+    return rendered + " 北京时间" if with_suffix else rendered
+
+
 def _x_weighted_len(text: str) -> int:
     return sum(2 if "\u4e00" <= ch <= "\u9fff" else 1 for ch in text)
 
