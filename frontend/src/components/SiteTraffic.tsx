@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { isLoggedIn } from '../api/client'
 
+import { isTrafficCollectionExcluded } from '../utils/telemetry'
 import { recordFunnelVisit } from '../utils/funnel'
 
 const visitorKey = 'rsspal.traffic.visitor'
@@ -36,6 +37,9 @@ export default function SiteTraffic() {
   useEffect(() => {
     if (lastPath.current === pathname) return
     lastPath.current = pathname
+    // Admins, explicit no-track devices and automation browsers must not pollute
+    // the first-party traffic / funnel tables (Umami is gated by the same predicate).
+    if (isTrafficCollectionExcluded()) return
     recordFunnelVisit(pathname, search, isLoggedIn())
     if (!window.crypto?.randomUUID) return
 

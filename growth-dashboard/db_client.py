@@ -28,6 +28,16 @@ DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS: tuple[str, ...] = (
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
+# Machine-pulse detection thresholds (read-only heuristics). Automation / headless acceptance
+# runs open brand-new "direct" single-page sessions in dense batches and never convert.
+# They are excluded from every funnel aggregate so only human traffic remains.
+PULSE_LOOKBACK_DAYS = 30                 # only brand-new arrivals are pulse candidates
+PULSE_MAX_PAGE_VIEWS = 4                 # a pulse session is a single page (maybe one reload)
+PULSE_MAX_FOOTPRINT_SECONDS = 300        # ... loaded and abandoned within five minutes
+PULSE_BURST_WINDOW_SECONDS = 300         # +/- window used to count neighbouring new arrivals
+PULSE_BURST_MIN_VISITORS = 6             # ... a dense burst is >= 6 new direct visitors
+PULSE_PAIR_WINDOW_SECONDS = 30           # ... or two identical sessions opened within 30 seconds
+
 
 def parse_excluded_visitor_ids(raw: str | None) -> tuple[str, ...]:
     if raw is None:
@@ -40,19 +50,72 @@ def build_read_only_funnel_sql(excluded_visitor_ids: tuple[str, ...] = DEFAULT_E
     valid_ids = [vid.lower() for vid in excluded_visitor_ids if _UUID_RE.match(vid)]
     if valid_ids:
         id_list = ", ".join(f"'{vid}'::uuid" for vid in valid_ids)
-        fe_filter = f"AND visitor_id NOT IN ({id_list})"
-        spv_filter = f"AND visitor_id NOT IN ({id_list})"
-        spv_join_filter = f"AND spv.visitor_id NOT IN ({id_list})"
-        fe_sub_filter = f"AND fe.visitor_id NOT IN ({id_list})"
+        # Admin fingerprints must never count as pulse candidates either.
+        admin_candidate_filter = f"\n    AND visitor_id NOT IN ({id_list})"
+        admin_branch = (
+            "\nUNION\nSELECT visitor_id FROM (VALUES "
+            + ", ".join(f"('{vid}'::uuid)" for vid in valid_ids)
+            + ") AS admins(visitor_id)"
+        )
     else:
-        fe_filter = ""
-        spv_filter = ""
-        spv_join_filter = ""
-        fe_sub_filter = ""
+        admin_candidate_filter = ""
+        admin_branch = ""
+
+    fe_filter = "AND visitor_id NOT IN (SELECT visitor_id FROM excluded_traffic_visitors)"
+    spv_filter = fe_filter
+    spv_join_filter = "AND spv.visitor_id NOT IN (SELECT visitor_id FROM excluded_traffic_visitors)"
+    fe_sub_filter = "AND fe.visitor_id NOT IN (SELECT visitor_id FROM excluded_traffic_visitors)"
 
     return f"""
 SET default_transaction_read_only = on;
 WITH
+visitor_events AS (
+  SELECT visitor_id, at, 'page_view'::text AS kind, source AS source, NULL::text AS step FROM site_page_views
+  UNION ALL
+  SELECT visitor_id, at, 'funnel'::text AS kind, entry AS source, step AS step FROM funnel_events
+),
+visitor_profile AS (
+  SELECT
+    visitor_id,
+    min(at) AS first_seen,
+    count(*) FILTER (WHERE kind = 'page_view')::int AS page_views,
+    COALESCE(bool_and(source = 'direct') FILTER (WHERE kind = 'page_view'), false) AS direct_only,
+    COALESCE(bool_or(step = 'public_view') FILTER (WHERE kind = 'funnel'), false) AS saw_public_page,
+    COALESCE(bool_or(step NOT IN ('public_view', 'first_read')) FILTER (WHERE kind = 'funnel'), false) AS saw_engaged_step,
+    COALESCE(extract(epoch FROM (max(at) - min(at))), 0) AS footprint_seconds
+  FROM visitor_events
+  GROUP BY visitor_id
+),
+pulse_candidates AS (
+  SELECT visitor_id, first_seen, saw_public_page
+  FROM visitor_profile
+  WHERE first_seen >= NOW() - INTERVAL '{PULSE_LOOKBACK_DAYS} days'
+    AND page_views BETWEEN 1 AND {PULSE_MAX_PAGE_VIEWS}
+    AND direct_only
+    AND NOT saw_engaged_step
+    AND footprint_seconds <= {PULSE_MAX_FOOTPRINT_SECONDS}{admin_candidate_filter}
+),
+burst_pulse AS (
+  SELECT c.visitor_id FROM pulse_candidates c
+  WHERE (SELECT count(*) FROM pulse_candidates o
+         WHERE o.first_seen BETWEEN c.first_seen - INTERVAL '{PULSE_BURST_WINDOW_SECONDS} seconds'
+                                AND c.first_seen + INTERVAL '{PULSE_BURST_WINDOW_SECONDS} seconds') >= {PULSE_BURST_MIN_VISITORS}
+),
+paired_pulse AS (
+  SELECT c.visitor_id FROM pulse_candidates c
+  WHERE NOT c.saw_public_page
+    AND EXISTS (SELECT 1 FROM pulse_candidates o
+                WHERE o.visitor_id <> c.visitor_id
+                  AND abs(extract(epoch FROM (o.first_seen - c.first_seen))) <= {PULSE_PAIR_WINDOW_SECONDS})
+),
+pulse_visitors AS (
+  SELECT visitor_id FROM burst_pulse
+  UNION
+  SELECT visitor_id FROM paired_pulse
+),
+excluded_traffic_visitors AS (
+  SELECT visitor_id FROM pulse_visitors{admin_branch}
+),
 user_stats AS (
   SELECT
     count(*)::int AS total_users,

@@ -173,6 +173,30 @@ export function syncAdminUmamiExclusion(user: { is_admin?: unknown } | null | un
 }
 
 export function isUmamiExcluded(): boolean {
+  return isTrafficCollectionExcluded()
+}
+
+/**
+ * Headless / automation browsers (Playwright, Puppeteer, Selenium, `--headless`) report
+ * `navigator.webdriver === true`. Acceptance probes and monitoring scripts must never
+ * inflate either Umami or the self-hosted page-view / funnel tables.
+ */
+export function isAutomatedBrowser(): boolean {
+  try {
+    return typeof navigator !== 'undefined' && navigator.webdriver === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Single gate shared by every analytics channel: Umami, Aegis and the first-party
+ * `site_page_views` / `funnel_events` reporting paths. It covers administrator sessions,
+ * explicit `umami.disabled` / `rsspal_no_track=1` opt-outs, and automation browsers.
+ * Normal and incognito readers are never excluded.
+ */
+export function isTrafficCollectionExcluded(): boolean {
+  if (isAutomatedBrowser()) return true
   if (isStoredAdminUser()) {
     persistAdminNoTrackMarkers()
     return true

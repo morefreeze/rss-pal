@@ -8,6 +8,11 @@ from db_client import (
     DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS,
     JSON_END_MARKER,
     JSON_START_MARKER,
+    PULSE_BURST_MIN_VISITORS,
+    PULSE_BURST_WINDOW_SECONDS,
+    PULSE_MAX_FOOTPRINT_SECONDS,
+    PULSE_MAX_PAGE_VIEWS,
+    PULSE_PAIR_WINDOW_SECONDS,
     ProdDBClient,
     SSHConfig,
     build_read_only_funnel_sql,
@@ -21,8 +26,9 @@ class DBClientTest(unittest.TestCase):
         sql = build_read_only_funnel_sql(DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS)
         for vid in DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS:
             self.assertIn(f"'{vid}'::uuid", sql)
-        self.assertIn("spv.visitor_id NOT IN", sql)
-        self.assertIn("fe.visitor_id NOT IN", sql)
+        self.assertIn("spv.visitor_id NOT IN (SELECT visitor_id FROM excluded_traffic_visitors)", sql)
+        self.assertIn("fe.visitor_id NOT IN (SELECT visitor_id FROM excluded_traffic_visitors)", sql)
+        self.assertIn("AND visitor_id NOT IN (SELECT visitor_id FROM excluded_traffic_visitors)", sql)
 
         # Malformed entries are ignored safely
         parsed = parse_excluded_visitor_ids(
@@ -30,7 +36,37 @@ class DBClientTest(unittest.TestCase):
         )
         self.assertEqual(parsed, DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS)
         self.assertEqual(parse_excluded_visitor_ids(""), ())
-        self.assertNotIn("NOT IN", build_read_only_funnel_sql(()))
+
+        empty_sql = build_read_only_funnel_sql(())
+        self.assertNotIn("admins(visitor_id)", empty_sql)
+        self.assertNotIn("not-a-uuid", empty_sql)
+        self.assertNotIn("DROP TABLE", empty_sql)
+
+    def test_pulse_filter_is_read_only_and_conservative(self) -> None:
+        sql = build_read_only_funnel_sql(DEFAULT_EXCLUDED_ADMIN_VISITOR_IDS)
+
+        # Only read-only statements may ever reach production.
+        self.assertTrue(sql.startswith("SET default_transaction_read_only = on;"))
+        for forbidden in ("DELETE", "UPDATE", "INSERT", "TRUNCATE", "DROP", "ALTER"):
+            self.assertNotIn(forbidden, sql.upper())
+
+        # Machine-pulse heuristic: brand-new, direct-only, ultra short, never engaged.
+        self.assertIn("pulse_candidates AS (", sql)
+        self.assertIn("burst_pulse AS (", sql)
+        self.assertIn("paired_pulse AS (", sql)
+        self.assertIn("excluded_traffic_visitors AS (", sql)
+        self.assertIn(f"AND page_views BETWEEN 1 AND {PULSE_MAX_PAGE_VIEWS}", sql)
+        self.assertIn("AND direct_only", sql)
+        self.assertIn("AND NOT saw_engaged_step", sql)
+        self.assertIn(f"AND footprint_seconds <= {PULSE_MAX_FOOTPRINT_SECONDS}", sql)
+        self.assertIn(f"INTERVAL '{PULSE_BURST_WINDOW_SECONDS} seconds'", sql)
+        self.assertIn(f") >= {PULSE_BURST_MIN_VISITORS}", sql)
+        self.assertIn(f"<= {PULSE_PAIR_WINDOW_SECONDS})", sql)
+        # The paired rule must never touch visitors who saw a real landing/share page.
+        self.assertIn("WHERE NOT c.saw_public_page", sql)
+        # Detected pulses are unioned with the admin fingerprints before filtering.
+        self.assertLess(sql.index("pulse_visitors AS ("), sql.index("excluded_traffic_visitors AS ("))
+        self.assertLess(sql.index("excluded_traffic_visitors AS ("), sql.index("user_stats AS ("))
 
     def test_extract_json_payload_ignores_motd_banner(self) -> None:
         raw = (

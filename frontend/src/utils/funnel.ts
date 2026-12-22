@@ -1,4 +1,4 @@
-import { trackUmamiEvent } from './telemetry'
+import { isTrafficCollectionExcluded, trackUmamiEvent } from './telemetry'
 
 export type FunnelEntry = 'landing' | 'share' | 'direct' | 'other'
 export type FunnelStep = 'public_view' | 'cta_click' | 'register_success' | 'first_subscribe' | 'first_read' | 'd1_return'
@@ -24,7 +24,7 @@ export function rememberFunnelEntry(pathname = window.location.pathname, search 
 }
 
 export function emitFunnel(step: FunnelStep, entry?: FunnelEntry): boolean {
-  if (!enabled()) return false
+  if (!enabled() || isTrafficCollectionExcluded()) return false
   try {
     let visitor = localStorage.getItem(visitorKey)
     if (!visitor || !uuid.test(visitor)) {
@@ -51,7 +51,7 @@ export function emitFunnelOnce(step: 'first_subscribe') {
 }
 
 export function recordFunnelVisit(pathname: string, search: string, authenticated: boolean, now = Date.now()) {
-  if (!enabled()) return
+  if (!enabled() || isTrafficCollectionExcluded()) return
   try {
     rememberFunnelEntry(pathname, search)
     if (!authenticated && (isLandingPage(pathname) || /^\/share\/[^/]+\/?$/.test(pathname))) emitFunnel('public_view')
