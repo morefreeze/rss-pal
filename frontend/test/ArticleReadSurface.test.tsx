@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import ArticleReadSurface from '../src/components/ArticleReadSurface'
 import ArticleReaderLink from '../src/components/ArticleReaderLink'
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  fireEvent.pointerDown(document, { pointerType: 'mouse' })
+  vi.useRealTimers()
+})
 function setup() {
   const mark = vi.fn(),
     open = vi.fn()
@@ -17,7 +20,7 @@ function setup() {
   return { card: screen.getByTestId('card'), mark, open }
 }
 function start(el: Element, x = 150, y = 80) {
-  fireEvent.touchStart(el, { touches: [{ clientX: x, clientY: y }] })
+  fireEvent.touchStart(el, { touches: [{ identifier: 1, clientX: x, clientY: y }] })
 }
 function move(el: Element, x: number, y = 80) {
   fireEvent.touchMove(el, { touches: [{ clientX: x, clientY: y }] })
@@ -25,7 +28,7 @@ function move(el: Element, x: number, y = 80) {
 function end(el: Element, x: number, y = 80) {
   fireEvent.touchEnd(el, {
     touches: [],
-    changedTouches: [{ clientX: x, clientY: y }],
+    changedTouches: [{ identifier: 1, clientX: x, clientY: y }],
   })
 }
 describe('article read gestures', () => {
@@ -34,7 +37,7 @@ describe('article read gestures', () => {
     start(card)
     move(card, 40)
     end(card, 40)
-    fireEvent.click(card)
+    fireEvent.click(card, { detail: 1, clientX: 40, clientY: 80 })
     expect(mark).toHaveBeenCalledWith('single')
     expect(open).not.toHaveBeenCalled()
   })
@@ -48,7 +51,7 @@ describe('article read gestures', () => {
     start(title)
     move(title, 40)
     end(title, 40)
-    expect(fireEvent.click(title)).toBe(false)
+    expect(fireEvent.click(title, { detail: 1, clientX: 40, clientY: 80 })).toBe(false)
     expect(mark).toHaveBeenCalledExactlyOnceWith('single')
     expect(open).not.toHaveBeenCalled()
   })
@@ -69,7 +72,7 @@ describe('article read gestures', () => {
     start(card)
     act(() => vi.advanceTimersByTime(550))
     end(card, 150)
-    fireEvent.click(card)
+    fireEvent.click(card, { detail: 1, clientX: 150, clientY: 80 })
     expect(mark.mock.calls).toEqual([['single']])
     expect(open).not.toHaveBeenCalled()
   })
@@ -79,7 +82,7 @@ describe('article read gestures', () => {
     start(card)
     act(() => vi.advanceTimersByTime(2400))
     end(card, 150)
-    fireEvent.click(card)
+    fireEvent.click(card, { detail: 1, clientX: 150, clientY: 80 })
     expect(mark.mock.calls).toEqual([['single']])
     expect(open).not.toHaveBeenCalled()
   })

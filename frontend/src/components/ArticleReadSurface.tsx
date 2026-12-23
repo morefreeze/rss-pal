@@ -15,6 +15,69 @@ function isNativeInteraction(target: EventTarget | null) {
   return Boolean(element?.closest(nativeInteractionSelector))
 }
 
+const trailingClickWindow = 900
+const trailingClickSlop = 32
+const activeClickGuards = new WeakMap<Document, () => void>()
+
+// The read mutation can unmount the original row while the finger is still down.
+// Keep the consumed touch outside React, and intercept its compatibility click
+// before a shifted row's handler or a link's default navigation can run.
+function guardTouchClick(target: EventTarget, doc: Document, touch: Pick<Touch, 'identifier' | 'clientX' | 'clientY'>, released = false) {
+  activeClickGuards.get(doc)?.()
+  const listeners = new AbortController()
+  const capture = { capture: true, signal: listeners.signal }
+  let point = touch
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    clearTimeout(expiry)
+    listeners.abort()
+    activeClickGuards.delete(doc)
+  }
+  const expireAfterRelease = () => {
+    expiry ??= setTimeout(stop, trailingClickWindow)
+  }
+  const onRelease = (e: Event) => {
+    const releasedTouch = Array.from((e as globalThis.TouchEvent).changedTouches)
+      .find(changed => changed.identifier === touch.identifier)
+    if (!releasedTouch) return
+    point = releasedTouch
+    expireAfterRelease()
+  }
+  const nearTouch = (e: MouseEvent) =>
+    Math.hypot(e.clientX - point.clientX, e.clientY - point.clientY) <= trailingClickSlop
+
+  activeClickGuards.set(doc, stop)
+  if (released) {
+    expireAfterRelease()
+  } else {
+    // A touch remains targeted at its starting node even if it detaches, in
+    // which case the release will not bubble through the document.
+    for (const source of [target, doc]) {
+      source.addEventListener('touchend', onRelease, capture)
+      source.addEventListener('touchcancel', onRelease, capture)
+    }
+  }
+  doc.addEventListener('touchstart', e => {
+    // A new single-finger gesture must be able to tap immediately; a second
+    // finger joining the consumed gesture must not disarm its guard.
+    if (e.touches.length === 1) stop()
+  }, capture)
+  doc.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' || e.pointerType === 'pen') stop()
+  }, capture)
+  doc.addEventListener('contextmenu', e => {
+    if (nearTouch(e)) e.preventDefault()
+  }, capture)
+  doc.addEventListener('click', e => {
+    // Keyboard and assistive-technology activations have no pointer click count.
+    if (e.detail === 0 || !nearTouch(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    // Fall back to the first compatibility click if no release was delivered.
+    expireAfterRelease()
+  }, capture)
+}
+
 interface Props {
   children: ReactNode
   onMarkRead: (direction: ReadDirection) => void
@@ -40,8 +103,6 @@ export default function ArticleReadSurface({
     dx: number
   } | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const suppressUntil = useRef(0)
-  const consumed = useRef(false)
   // Browsers can cancel touch delivery before firing their native menu.
   // Keep the touch origin until a new mouse/keyboard interaction, independent
   // of the read timer and gesture cancellation.
@@ -85,7 +146,6 @@ export default function ArticleReadSurface({
   }
   const onStart = (e: TouchEvent) => {
     cancel()
-    consumed.current = false
     suppressNativeMenu.current = false
     if (
       disabled ||
@@ -96,11 +156,12 @@ export default function ArticleReadSurface({
       return
     suppressNativeMenu.current = true
     const t = e.touches[0]
+    const { target, currentTarget } = e
     gesture.current = { x: t.clientX, y: t.clientY, axis: 'pending', dx: 0 }
     timer.current = setTimeout(() => {
+      timer.current = null
       gesture.current = null
-      consumed.current = true
-      suppressUntil.current = Date.now() + 900
+      guardTouchClick(target, currentTarget.ownerDocument, t)
       mark('single')
     }, 550)
   }
@@ -127,16 +188,12 @@ export default function ArticleReadSurface({
   }
   const onEnd = (e: TouchEvent) => {
     const g = gesture.current
-    if (consumed.current) {
-      suppressUntil.current = Date.now() + 900
-      consumed.current = false
-    }
     clearTimer()
     if (g && e.changedTouches.length === 1) {
-      const dx = e.changedTouches[0].clientX - g.x,
-        dy = e.changedTouches[0].clientY - g.y
+      const t = e.changedTouches[0]
+      const dx = t.clientX - g.x, dy = t.clientY - g.y
       if (g.axis === 'horizontal') {
-        suppressUntil.current = Date.now() + 900
+        guardTouchClick(e.target, e.currentTarget.ownerDocument, t, true)
         if (Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy) * 1.4) {
           if (dx < 0) mark('single')
           else setMenu(true)
@@ -154,6 +211,7 @@ export default function ArticleReadSurface({
       onTouchMove={onMove}
       onTouchEnd={onEnd}
       onTouchCancel={cancel}
+      onPointerCancel={(e) => { if (e.pointerType === 'touch') cancel() }}
       onPointerDownCapture={(e) => {
         if (e.pointerType === 'mouse') suppressNativeMenu.current = false
       }}
@@ -161,15 +219,6 @@ export default function ArticleReadSurface({
       onContextMenuCapture={(e) => {
         if (!isNativeInteraction(e.target) && suppressNativeMenu.current) {
           e.preventDefault()
-        }
-      }}
-      onClickCapture={(e) => {
-        if (
-          Date.now() < suppressUntil.current &&
-          !(e.target as Element).closest('button,[role="menu"]')
-        ) {
-          e.preventDefault()
-          e.stopPropagation()
         }
       }}
     >
