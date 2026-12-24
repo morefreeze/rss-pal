@@ -441,9 +441,7 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 	} else {
 		defer failUnsettled()
 	}
-	afterRollback(c, func() {
-		h.recordManualSummaryFailure(clientCtx, id, token, errors.New("保存总结失败，请重试"))
-	})
+	afterRollback(c, func() { h.recordManualSummaryFailure(clientCtx, id, token, errors.New("保存总结失败，请重试")) })
 	// User keys never reach the server. This legacy path uses site-operated AI only.
 	summarizerToUse := h.summarizer
 
