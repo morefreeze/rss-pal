@@ -18,7 +18,7 @@ jobs:
   test:
     name: Go tests on PostgreSQL 15
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: backend
@@ -51,6 +51,12 @@ jobs:
         run: |
           docker exec "${{ job.services.postgres.id }}" pg_isready -U postgres -d rsspal_test
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -d rsspal_test -tc 'select version();'
+      - name: Install PDF tooling
+        # pdfextract and the bookmarklet PDF capture tests shell out to
+        # poppler-utils and tesseract, which hosted runners do not preinstall.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr
       - name: Download modules
         run: go mod download
       - name: Vet
