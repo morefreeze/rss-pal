@@ -34,6 +34,15 @@ type tocResponse struct {
 	Reason  string                  `json:"reason,omitempty"`
 }
 
+// WithTOCBudget configures the same interactive admission used by other
+// expensive routes. TOC defers it until a leased derivation needs a model.
+func (h *ArticleHandler) WithTOCBudget(store *taskbudget.Store, policy taskbudget.Policy) *ArticleHandler {
+	h.tocAdmission = func(ctx context.Context) (func(), error) {
+		return store.Acquire(ctx, taskbudget.Owner(ctx), "interactive", 1, policy)
+	}
+	return h
+}
+
 // GetArticleTOC returns the cached reader table of contents or derives it once.
 //
 // Generation is single-flight per article through the toc lease columns, so
@@ -44,10 +53,6 @@ func (h *ArticleHandler) GetArticleTOC(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
-		return
-	}
-	if h.summarizer == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AI 未配置"})
 		return
 	}
 	userID := getUserID(c)
@@ -75,12 +80,29 @@ func (h *ArticleHandler) GetArticleTOC(c *gin.Context) {
 		return
 	}
 
-	// A derivation that already succeeded is worth keeping even if the reader
-	// navigates away mid-call, so the writes deliberately outlive cancellation.
-	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(requestCtx), tocWriteTimeout)
-	defer writeCancel()
+	if h.summarizer == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "AI 未配置"})
+		return
+	}
+	// The request has done only its RLS-authorized read. Return the
+	// connection before opening the autonomous lease transaction or waiting
+	// for AI; unmetered pending reads must not pin the whole app pool.
+	if raw, exists := c.Get(CtxKeyTx); exists {
+		tx, ok := raw.(*sql.Tx)
+		if !ok || tx.Commit() != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "目录授权验证失败，请重试"})
+			return
+		}
+		c.Set(readAuthorizationCommittedKey, true)
+	}
+	admit := h.tocAdmission
+	if admit == nil {
+		admit = func(context.Context) (func(), error) { return nil, taskbudget.ErrUnavailable }
+	}
 
-	claimed, claimErr := h.articleRepo.ClaimArticleTOC(writeCtx, writer, id)
+	claimCtx, claimCancel := context.WithTimeout(requestCtx, tocWriteTimeout)
+	claimed, claimErr := h.articleRepo.ClaimArticleTOC(claimCtx, writer, id)
+	claimCancel()
 	if claimErr != nil {
 		log.Printf("toc: claim article %d: %v", id, claimErr)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "无法锁定目录生成任务"})
@@ -98,12 +120,19 @@ func (h *ArticleHandler) GetArticleTOC(c *gin.Context) {
 	genCtx, genCancel := context.WithTimeout(genCtx, tocGenerationTimeout)
 	defer genCancel()
 
-	generation, genErr := h.summarizer.GenerateTOC(genCtx, source.Title, source.Content, source.MediaType)
+	generation, genErr := h.summarizer.GenerateTOC(genCtx, source.Title, source.Content, source.MediaType, admit)
+	// Use a fresh write deadline after provider work. Persist a successful
+	// verdict or clear the lease even when the reader has navigated away.
+	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(requestCtx), tocWriteTimeout)
+	defer writeCancel()
 	if genErr != nil {
 		// Never cache a transient failure as "no TOC": release the lease so a
 		// later open retries after the backoff.
 		if releaseErr := h.articleRepo.ReleaseArticleTOCLease(writeCtx, writer, id); releaseErr != nil {
 			log.Printf("toc: release lease for article %d: %v", id, releaseErr)
+		}
+		if writeTaskBudgetError(c, genErr) {
+			return
 		}
 		log.Printf("toc: generate article %d: %v", id, genErr)
 		if errors.Is(genErr, context.DeadlineExceeded) || errors.Is(genErr, context.Canceled) {

@@ -195,7 +195,7 @@ func TestGenerateArticleTOCSkipsModelForShortArticle(t *testing.T) {
 	defer server.Close()
 	s := NewSummarizerWithModel("secret", server.URL, "glm-5.3")
 
-	generation, err := s.GenerateArticleTOC(context.Background(), "短文章", "只有一句话的文章。", "")
+	generation, err := s.GenerateArticleTOC(context.Background(), "短文章", "只有一句话的文章。", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestGenerateArticleTOCSkipsUnchaptedMedia(t *testing.T) {
 	s := NewSummarizerWithModel("secret", server.URL, "glm-5.3")
 
 	content := strings.Repeat("这是一段没有小标题的口播转写文本，用来模拟视频字幕段落，并且要让整体非空白字符数超过硬性阈值。\n\n", 20)
-	generation, err := s.GenerateArticleTOC(context.Background(), "视频", content, "video/mp4")
+	generation, err := s.GenerateArticleTOC(context.Background(), "视频", content, "video/mp4", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestGenerateArticleTOCPersistsModelEntries(t *testing.T) {
 	defer server.Close()
 	s := NewSummarizerWithModel("secret", server.URL, "glm-5.3")
 
-	generation, err := s.GenerateArticleTOC(context.Background(), "长文章", tocLongArticle(), "")
+	generation, err := s.GenerateArticleTOC(context.Background(), "长文章", tocLongArticle(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestGenerateArticleTOCUnusableOutputIsRetryable(t *testing.T) {
 	defer server.Close()
 	s := NewSummarizerWithModel("secret", server.URL, "glm-5.3")
 
-	generation, err := s.GenerateArticleTOC(context.Background(), "长文章", tocLongArticle(), "")
+	generation, err := s.GenerateArticleTOC(context.Background(), "长文章", tocLongArticle(), "", nil)
 	if err == nil {
 		t.Fatalf("unparseable reply must surface as an error, got %+v", generation)
 	}
@@ -276,7 +276,7 @@ func TestGenerateArticleTOCShortValidListBecomesNone(t *testing.T) {
 	defer server.Close()
 	s := NewSummarizerWithModel("secret", server.URL, "glm-5.3")
 
-	generation, err := s.GenerateArticleTOC(context.Background(), "长文章", tocLongArticle(), "")
+	generation, err := s.GenerateArticleTOC(context.Background(), "长文章", tocLongArticle(), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -113,7 +113,9 @@ api.interceptors.response.use(
       // does NOT mean the user's session is invalid, so don't blow
       // away localStorage or redirect to /login.
       const url = err.config?.url || ''
-      if (url.startsWith('/bookmarklet/')) {
+      // Optional TOC lookups are terminal on any 4xx; do not refresh/replay
+      // them or let them control the main reader's authentication state.
+      if (url.startsWith('/bookmarklet/') || /^\/articles\/\d+\/toc$/.test(url)) {
         return Promise.reject(err)
       }
       // A failed password login is handled by the form. It does not
@@ -832,8 +834,8 @@ export type ArticleTOCResponse = {
 
 // POST, not GET: the first open derives the TOC and caches it. The server
 // bounds the call well above our other interactive requests.
-export const getArticleTOC = (articleId: number) =>
-  api.post<ArticleTOCResponse>(`/articles/${articleId}/toc`, undefined, { timeout: 55000 }).then(res => res.data)
+export const getArticleTOC = (articleId: number, signal?: AbortSignal) =>
+  api.post<ArticleTOCResponse>(`/articles/${articleId}/toc`, undefined, { timeout: 55000, signal }).then(res => res.data)
 
 export const getRecommended = (limit?: number) =>
   api.get<Article[]>('/articles/recommended', { params: { limit } }).then(res => res.data)

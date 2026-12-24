@@ -22,9 +22,9 @@ const MAX_ENTRIES = 30
 const MAX_TITLE_LENGTH = 60
 // How long the panel stays out after the reader stops scrolling.
 const IDLE_RETRACT_MS = 3200
-// A pending derivation is usually another reader's in-flight call; one delayed
-// retry turns it into a TOC without a reload.
-const PENDING_RETRY_MS = 6000
+// A pending derivation usually means another reader holds the lease. Give it
+// up to 42 seconds between attempts in total, without polling indefinitely.
+const PENDING_RETRY_DELAYS_MS = [6000, 12000, 24000] as const
 // Where "the section you are reading" sits: a bit above the vertical middle.
 const ACTIVE_OFFSET_RATIO = 0.38
 // Our own jump scrolls too; a panel that reopens the instant it retracts would
@@ -107,36 +107,33 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
   // Derive-or-read, silently: a reader who never scrolls never sees a spinner,
   // and any failure simply means no TOC. Nothing user-visible depends on it.
   useEffect(() => {
-    let cancelled = false
-    let settled = false
-    let retry: number | undefined
+    const controller = new AbortController()
+    let retries = 0
+    let retryTimer: number | undefined
     setEntries([])
     setOpen(false)
     setActiveAnchor(null)
 
-    const load = () => {
-      getArticleTOC(articleId)
-        .then((response) => {
-          if (cancelled || response.state !== 'ready') return
-          settled = true
+    const load = async () => {
+      if (controller.signal.aborted) return
+      try {
+        const response = await getArticleTOC(articleId, controller.signal)
+        if (controller.signal.aborted) return
+        if (response.state === 'ready') {
           setEntries(sanitizeTOCEntries(response.entries))
-        })
-        .catch(() => {
-          // Pending leases, budget refusals and provider outages stay silent;
-          // the server owns the retry backoff.
-        })
-        .finally(() => {
-          if (cancelled || settled || retry) return
-          retry = window.setTimeout(() => {
-            retry = undefined
-            if (!cancelled && !settled) load()
-          }, PENDING_RETRY_MS)
-        })
+        } else if (response.state === 'pending' && retries < PENDING_RETRY_DELAYS_MS.length) {
+          retryTimer = window.setTimeout(load, PENDING_RETRY_DELAYS_MS[retries++])
+        }
+      } catch {
+        // Request failures are terminal for this reader view. This optional
+        // rail stays hidden and must not retry a denied or failed request.
+        if (!controller.signal.aborted) setEntries([])
+      }
     }
-    load()
+    void load()
     return () => {
-      cancelled = true
-      if (retry) window.clearTimeout(retry)
+      window.clearTimeout(retryTimer)
+      controller.abort()
     }
   }, [articleId, contentRevision])
 
@@ -227,7 +224,9 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
   useEffect(() => () => {
     window.clearTimeout(settleTimerRef.current)
     window.clearTimeout(tapFallback.current)
-  }, [])
+    jumpQuietRef.current = false
+    stripTouchStart.current = null
+  }, [articleId])
 
   useEffect(() => {
     if (!open || docked) return

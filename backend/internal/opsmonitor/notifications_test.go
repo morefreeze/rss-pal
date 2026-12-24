@@ -133,6 +133,24 @@ func TestDispatcherCooldownRecoveryAndChannelIsolation(t *testing.T) {
 	}
 }
 
+func TestRecoveryNoticeLabelsPreviousAlertValue(t *testing.T) {
+	channel := &recordingChannel{}
+	d := Dispatcher{Channels: map[string]AlertChannel{"test": channel}}
+	now := time.Now()
+	d.Dispatch(context.Background(), "api", []Alert{{Code: "quota_interactive", Message: "今日额度已接近上限", Value: .9849, Threshold: .9}}, now)
+	d.Dispatch(context.Background(), "api", nil, now.Add(time.Minute))
+	if len(channel.notices) != 2 {
+		t.Fatalf("notices=%+v", channel.notices)
+	}
+	active, recovery := channel.notices[0].text(), channel.notices[1].text()
+	if !strings.Contains(active, "\nvalue=0.9849 threshold=0.9\n") {
+		t.Fatalf("active notice: %q", active)
+	}
+	if !strings.Contains(recovery, "\ncurrent_value=unavailable previous_alert_value=0.9849 previous_threshold=0.9\n") || !strings.Contains(recovery, "上次告警：今日额度已接近上限") {
+		t.Fatalf("recovery notice misrepresents previous value: %q", recovery)
+	}
+}
+
 func TestSlowSMTPDoesNotExhaustFeishuOrLaterNoticeBudgets(t *testing.T) {
 	// Real TCP SMTP accepts but never sends its greeting; each attempt must
 	// time out independently. Feishu is a healthy local HTTP endpoint.

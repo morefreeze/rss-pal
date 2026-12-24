@@ -27,6 +27,13 @@ describe('remembered sessions under temporary authentication failure', () => {
   await expect(mocked.rejected!({response:{status:401},config:{url:'/feeds/oneoff_link_set',method:'post',headers:{}}})).rejects.toMatchObject({response:{status:401}})
   expect(location.href).toBe('/login')
  })
+ it('does not refresh and replay a rejected optional TOC request', async () => {
+  const denied={response:{status:401},config:{url:'/articles/42/toc',method:'post'}}
+  mocked.post.mockRejectedValue({response:{status:503}})
+  await expect(mocked.rejected!(denied)).rejects.toBe(denied)
+  expect(mocked.post).not.toHaveBeenCalled()
+  expect(localStorage.getItem('token')).toBe('expired-access')
+ })
  it.each([429,503,undefined])('preserves credentials for refresh status %s', async status => {
   const transient={response:status ? {status}:undefined}
   mocked.post.mockRejectedValue(transient)

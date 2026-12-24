@@ -76,7 +76,7 @@ describe('ArticleTOC', () => {
   it('keeps the rail off screen until a derivation actually yields a TOC', async () => {
     apiMocks.getArticleTOC.mockResolvedValue({ state: 'pending' })
     const { container } = render(<ArticleTOC articleId={7} />)
-    await waitFor(() => expect(apiMocks.getArticleTOC).toHaveBeenCalledWith(7))
+    await waitFor(() => expect(apiMocks.getArticleTOC).toHaveBeenCalledWith(7, expect.any(AbortSignal)))
     expect(container.innerHTML).toBe('')
   })
 
@@ -277,7 +277,7 @@ describe('ArticleTOC', () => {
 
     apiMocks.getArticleTOC.mockResolvedValueOnce({ state: 'none' })
     rerender(<ArticleTOC articleId={9} />)
-    await waitFor(() => expect(apiMocks.getArticleTOC).toHaveBeenLastCalledWith(9))
+    await waitFor(() => expect(apiMocks.getArticleTOC).toHaveBeenLastCalledWith(9, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByRole('button', { name: '开头' })).toBeNull())
   })
 
@@ -299,6 +299,58 @@ describe('ArticleTOC', () => {
     await screen.findByRole('button', { name: '开头' })
     await act(async () => { await vi.advanceTimersByTimeAsync(7000) })
     expect(apiMocks.getArticleTOC).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['none', 'unrecognized'])('does not poll again after %s', async (state) => {
+    apiMocks.getArticleTOC.mockResolvedValueOnce({ state: 'pending' }).mockResolvedValue({ state })
+    render(<ArticleTOC articleId={7} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000) })
+    expect(apiMocks.getArticleTOC).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['429', { response: { status: 429 } }],
+    ['404', { response: { status: 404 } }],
+    ['network error', new Error('Network Error')],
+  ])('stops immediately on %s', async (_label, error) => {
+    apiMocks.getArticleTOC.mockResolvedValueOnce({ state: 'pending' }).mockRejectedValue(error)
+    render(<ArticleTOC articleId={7} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000) })
+    expect(apiMocks.getArticleTOC).toHaveBeenCalledTimes(2)
+  })
+
+  it('backs off and exhausts the retry budget on repeated pending', async () => {
+    apiMocks.getArticleTOC.mockResolvedValue({ state: 'pending' })
+    render(<ArticleTOC articleId={7} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100) })
+    expect(apiMocks.getArticleTOC).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_100) })
+    expect(apiMocks.getArticleTOC).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(apiMocks.getArticleTOC).toHaveBeenCalledTimes(4)
+  })
+
+  it('aborts the previous request on article switch and the active request on unmount', () => {
+    apiMocks.getArticleTOC.mockImplementation(() => new Promise(() => {}))
+    const { rerender, unmount } = render(<ArticleTOC articleId={7} />)
+    const previous = apiMocks.getArticleTOC.mock.calls[0][1] as AbortSignal
+    rerender(<ArticleTOC articleId={9} />)
+    const active = apiMocks.getArticleTOC.mock.calls[1][1] as AbortSignal
+    expect(previous.aborted).toBe(true)
+    expect(active.aborted).toBe(false)
+    unmount()
+    expect(active.aborted).toBe(true)
+  })
+
+  it('clears a queued retry when switching articles and when unmounting', async () => {
+    apiMocks.getArticleTOC.mockResolvedValue({ state: 'pending' })
+    const { rerender, unmount } = render(<ArticleTOC articleId={7} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    rerender(<ArticleTOC articleId={9} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    unmount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000) })
+    expect(apiMocks.getArticleTOC.mock.calls.map(([id]) => id)).toEqual([7, 9])
   })
 
   it('marks the section above the reading line as current', async () => {

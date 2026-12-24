@@ -161,7 +161,7 @@ func main() {
 	feedHandler := api.NewFeedHandler(feedRepo, articleRepo, cfg.RSSHub.BaseURL).WithBackupRunner(backupRunner)
 	adminHandler := api.NewAdminHandler(adminDB, backupRunner, cfg)
 	captureNoteRepo := repository.NewCaptureNoteRepository(db)
-	articleHandler := api.NewArticleHandler(articleRepo, articleUserTagRepo, progressRepo, prefRepo, hiddenRepo, summarizerService, contentFetcher).WithCaptureNotes(captureNoteRepo)
+	articleHandler := api.NewArticleHandler(articleRepo, articleUserTagRepo, progressRepo, prefRepo, hiddenRepo, summarizerService, contentFetcher).WithCaptureNotes(captureNoteRepo).WithTOCBudget(taskBudgets, policies["interactive"])
 	articleHandler.SetTemplateRepo(templateRepo, cfg)
 	articleHandler.SetTranscriptFetcher(transcriptFetcher)
 	clipFeedHandler := api.NewClipFeedHandler(articleRepo, feedRepo, cfg.RSSHub.BaseURL)

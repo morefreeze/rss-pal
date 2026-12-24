@@ -83,7 +83,7 @@ func EvaluateTOCHardRules(stats ArticleBlockStats, sourceChars int) TOCDecision 
 // model verdicts both return a fully-populated generation; only transient
 // failures (upstream/network) return an error so the caller does not cache a
 // bogus "no TOC" verdict.
-func (s *Summarizer) GenerateArticleTOC(ctx context.Context, title, content, mediaType string) (model.ArticleTOCGeneration, error) {
+func (s *Summarizer) GenerateArticleTOC(ctx context.Context, title, content, mediaType string, admit Admission) (model.ArticleTOCGeneration, error) {
 	annotated, anchors, stats := scanArticleBlocks(content)
 	sourceChars := summarySourceCharacters(content)
 	// State stays empty until a verdict is settled, so callers can tell an
@@ -119,6 +119,15 @@ func (s *Summarizer) GenerateArticleTOC(ctx context.Context, title, content, med
 	generation.Model = s.model
 
 	prompt := buildTOCPrompt(title, compressTOCContent(splitTOCInputBlocks(annotated), maxTOCContentRunes))
+	// Charge the interactive request once, only if a model is needed. The
+	// provider's own per-call AI budget still applies separately.
+	if admit != nil {
+		release, err := admit(ctx)
+		if err != nil {
+			return generation, err
+		}
+		defer release()
+	}
 	raw, err := s.callJSONWithSystem(ctx, tocSystemGuardrail, prompt, tocMaxOutputTokens)
 	if err != nil {
 		return generation, err

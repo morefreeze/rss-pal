@@ -96,6 +96,6 @@ func (s *SummarizerService) Summarizer() *ai.Summarizer { return s.summarizer }
 // GenerateTOC derives the reader table of contents for one article. Hard-rule
 // rejections never reach the model; transient upstream failures return an
 // error so nothing bogus is cached.
-func (s *SummarizerService) GenerateTOC(ctx context.Context, title, content, mediaType string) (model.ArticleTOCGeneration, error) {
-	return s.summarizer.GenerateArticleTOC(ctx, title, content, mediaType)
+func (s *SummarizerService) GenerateTOC(ctx context.Context, title, content, mediaType string, admit ai.Admission) (model.ArticleTOCGeneration, error) {
+	return s.summarizer.GenerateArticleTOC(ctx, title, content, mediaType, admit)
 }

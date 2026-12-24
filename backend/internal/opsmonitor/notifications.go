@@ -33,11 +33,13 @@ type Notice struct {
 }
 
 func (n Notice) text() string {
-	state := "ALERT"
+	at := n.At.UTC().Format(time.RFC3339)
 	if n.Recovered {
-		state = "RECOVERED"
+		// Dispatch receives active incidents, not the sample that cleared one.
+		// Its retained reading is historical and is not necessarily the peak.
+		return fmt.Sprintf("RSS Pal [%s] RECOVERED %s\n上次告警：%s\ncurrent_value=unavailable previous_alert_value=%.4g previous_threshold=%.4g\n%s", n.Process, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, at)
 	}
-	return fmt.Sprintf("RSS Pal [%s] %s %s\n%s\nvalue=%.4g threshold=%.4g\n%s", n.Process, state, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, n.At.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("RSS Pal [%s] ALERT %s\n%s\nvalue=%.4g threshold=%.4g\n%s", n.Process, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, at)
 }
 
 type AlertChannel interface {
@@ -348,13 +350,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 					continue
 				}
 				if st.recoveryLast.IsZero() || now.Sub(st.recoveryLast) >= cooldown {
-					a := st.alert
-					a.Message = "已恢复：" + a.Message
 					if ctx.Err() != nil {
 						errs = append(errs, ctx.Err())
 						return
 					}
-					if err := d.send(ctx, ch, Notice{process, a, true, now}); err != nil {
+					if err := d.send(ctx, ch, Notice{process, st.alert, true, now}); err != nil {
 						errs = append(errs, fmt.Errorf("%s: %w", name, err))
 						states[code] = st
 					} else {
