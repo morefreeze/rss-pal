@@ -63,6 +63,45 @@ func (r *ArticleRepository) GetArticleTOCSource(id int) (*ArticleTOCSource, erro
 	return &source, nil
 }
 
+// GetCachedArticleTOC serves an already-settled derivation to a caller that has
+// no request-scoped RLS identity of its own — the public share reader. It is
+// strictly read-only: no lease is taken, no attempt is recorded, and an
+// unsettled (or missing) derivation returns no entries, so anonymous traffic
+// can never trigger paid work or reset the retry backoff of a real reader.
+//
+// Identity comes from the share row's creator, who submitted the article for
+// sharing while owning its feed; when that ownership has since moved, the
+// articles policy refuses the row and the share simply renders without a TOC.
+func (r *ArticleRepository) GetCachedArticleTOC(ctx context.Context, w ArticleTOCWriter, id int) ([]model.ArticleTOCEntry, error) {
+	tx, err := r.tocWriteTx(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var state sql.NullString
+	var generation []byte
+	err = tx.QueryRowContext(ctx, `SELECT toc_state, toc_generation FROM articles WHERE id = $1`, id).
+		Scan(&state, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrArticleTOCNotWritable
+	}
+	if err != nil {
+		return nil, err
+	}
+	if state.String != model.ArticleTOCStateReady || len(generation) == 0 {
+		return nil, nil
+	}
+	var cached model.ArticleTOCGeneration
+	if err := json.Unmarshal(generation, &cached); err != nil {
+		return nil, err
+	}
+	if cached.State != model.ArticleTOCStateReady {
+		return nil, nil
+	}
+	return cached.Entries, nil
+}
+
 // tocWriteTx opens a short autonomous transaction on the app pool that carries
 // the reader's RLS identity. Lease/cache writes must be visible to other
 // requests immediately: keeping them inside the request transaction would hold

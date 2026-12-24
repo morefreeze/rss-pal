@@ -555,6 +555,46 @@ a.card:hover, div.card[style*="cursor: pointer"]:hover {
 }
 .public-reader-state button { margin-top: 12px; }
 
+/* The reading column plus the outline rail. Docking is opt-in: the share page
+   keeps its single 760px column until the rail measures a viewport wide enough
+   for 720px of prose + a 192px index + the gap, and the panel is a direct child
+   so these rules can never match a nested one. On phones the panel stays the
+   floating drawer instead of joining the grid. */
+.public-reader:has(.public-reader-doc > .toc-rail-panel[data-docked='true'][data-open='true']) {
+  width: min(100%, 960px);
+}
+.public-reader-doc:has(> .toc-rail-panel[data-docked='true'][data-open='true']) {
+  display: grid;
+  grid-template-columns: minmax(0, 720px) 192px;
+  justify-content: center;
+  align-items: start;
+  gap: 16px;
+}
+.public-reader-doc > .toc-rail-panel[data-docked='true'][data-open='true'] {
+  position: sticky;
+  top: 16px;
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 1;
+  width: auto;
+  max-height: calc(100dvh - 48px);
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* The share page has no reader or fetch floating buttons, so the in-app
+   clearance would push the mobile drawer far up the screen and cover the prose.
+   Only the drawer's own 16px inset is needed here. */
+@media (max-width: 767px) {
+  .public-reader .toc-rail-strip,
+  .public-reader .toc-rail-panel {
+    --toc-clearance: 16px;
+  }
+}
+
 /* === Layout utilities === */
 .flex { display: flex; }
 .flex-between { display: flex; justify-content: space-between; align-items: center; }

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import ArticleTOC, { sanitizeTOCEntries } from './ArticleTOC'
 import FeedbackModal from './FeedbackModal'
 import { emitFunnel } from '../utils/funnel'
 import MarkdownArticle from './MarkdownArticle'
@@ -10,6 +11,9 @@ import { parseStoredEmbedURL } from './parseVideoPlaceholder'
 import { authPath, parseAuthIntent, safePublicSourceURL } from '../utils/authIntent'
 import ShareActions from './ShareActions'
 import { isLennyPodcastEnclosure, playableMediaURL } from '../player/mediaURL'
+import { articleHeadingOutline, type ArticleHeadingOutlineEntry } from '../util/articleAnchors'
+import type { ArticleTOCEntry } from '../api/client'
+import { prepareArticleMarkdown } from './MarkdownArticle'
 
 export { safePublicSourceURL } from '../utils/authIntent'
 
@@ -30,6 +34,10 @@ export interface SharedArticleSnapshot {
   media_duration_seconds?: number
   image_dimensions?: Record<string, [number, number]>
   snapshotted_at: string
+  // Optional, server-side cached outline. Present only for articles whose
+  // derivation was already paid for in the reader; never a promise that one
+  // exists, and never a reason to call the derive endpoint from here.
+  toc?: { entries?: ArticleTOCEntry[] } | null
 }
 
 type ArticleProps = {
@@ -42,6 +50,22 @@ type Props = ArticleProps & {
 }
 
 const MAIN_SITE_ORIGIN = 'https://rss.morefreeze.top'
+
+// Below this the outline is not navigation, it is two stray links. Same floor
+// the reader rail applies, kept local so the share page can fall back without
+// depending on the component's internals.
+const MIN_SHARE_TOC_ENTRIES = 3
+
+// A frozen snapshot cannot be re-derived server-side, and many share links predate
+// any cached outline, so the body's own headings are the dependable source. The
+// server's cached entries win when they survive sanitizing and the floor, because
+// they are the same curated chapter titles the in-app reader shows.
+function shareOutline(article: SharedArticleSnapshot): ArticleTOCEntry[] {
+  const cached = sanitizeTOCEntries(article.toc?.entries)
+  if (cached.length >= MIN_SHARE_TOC_ENTRIES) return cached
+  const derived: ArticleHeadingOutlineEntry[] = articleHeadingOutline(prepareArticleMarkdown(article.content ?? ''))
+  return derived
+}
 
 function isSubscribableShareSource(article: SharedArticleSnapshot, sourceURL: string | null): boolean {
   if (!sourceURL) return false
@@ -201,6 +225,7 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
   const sourceURL = safePublicSourceURL(article.url)
   const subscribableSourceURL = isSubscribableShareSource(article, sourceURL) ? sourceURL : null
   const sharerName = displaySharerName(article.sharer_name)
+  const tocEntries = useMemo(() => shareOutline(article), [article])
   const primaryIntent = {
     ...parseAuthIntent(subscribableSourceURL ? `?intent=subscribe&source=${encodeURIComponent(subscribableSourceURL)}` : '?intent=use'),
     shareRef,
@@ -266,11 +291,23 @@ export default function PublicArticleReader({ article, shareURL, shareRef }: Pro
           </div>
         </aside>
 
-        {article.content && (
-          <section className="card public-reader-content">
-            <MarkdownArticle source={article.content} originalUrl={article.url} imageDimensions={article.image_dimensions} readOnly />
-          </section>
-        )}
+        <div className="public-reader-doc">
+          {article.content && (
+            <section className="card public-reader-content">
+              <MarkdownArticle source={article.content} originalUrl={article.url} imageDimensions={article.image_dimensions} readOnly />
+            </section>
+          )}
+          {/* Direct child of the grid wrapper: the dock rules only match the
+              panel itself, never a nested one. */}
+          <ArticleTOC
+            articleId={0}
+            entries={tocEntries}
+            dockMeasure="viewport"
+            storageKey={`share:${shareURL}`}
+            domIdSuffix="share"
+            autoOpenOnScroll
+          />
+        </div>
 
         <PublicMedia article={article} sourceURL={sourceURL} />
 

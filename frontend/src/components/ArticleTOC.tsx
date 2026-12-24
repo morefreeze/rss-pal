@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getArticleTOC } from '../api/client'
 import type { ArticleTOCEntry } from '../api/client'
 import UiIcon from './UiIcon'
@@ -15,6 +15,19 @@ type Props = {
   // the body changes, so a refetched body must re-derive instead of leaving
   // entries pointing at shifted anchors.
   contentRevision?: number
+  // Controlled data. When provided the component renders exactly these entries
+  // and never calls the derive endpoint: a public share page has no
+  // authenticated request context, so a fetch there would be a 401 and would
+  // spend the shared page limiter's budget for nothing.
+  entries?: ArticleTOCEntry[]
+  // Which box decides docking. The reader measures its own shell; a public
+  // share page has no shell, so it measures the viewport instead.
+  dockMeasure?: 'container' | 'viewport'
+  // Where the "keep it collapsed" habit is stored. A share page has no article
+  // id and lives on its own origin, so the caller supplies a share-scoped key.
+  storageKey?: string
+  // Panel id suffix, so a share-scoped panel never reuses the reader's id.
+  domIdSuffix?: string
 }
 
 const MIN_ENTRIES = 3
@@ -81,9 +94,24 @@ function readerScrollTop(): number {
   return top + (shell instanceof HTMLElement ? shell.scrollTop : 0)
 }
 
-export default function ArticleTOC({ articleId, autoOpenOnScroll = true, contentRevision = 0 }: Props) {
-  const [entries, setEntries] = useState<ArticleTOCEntry[]>([])
-  const [collapsed, setCollapsed] = useState(() => loadTOCCollapsed(articleId))
+export default function ArticleTOC({
+  articleId,
+  autoOpenOnScroll = true,
+  contentRevision = 0,
+  entries: controlledEntries,
+  dockMeasure = 'container',
+  storageKey,
+  domIdSuffix,
+}: Props) {
+  const controlled = controlledEntries !== undefined
+  const collapseScope = storageKey ?? articleId
+  const panelID = `article-toc-${domIdSuffix ?? articleId}`
+  const [fetchedEntries, setEntries] = useState<ArticleTOCEntry[]>([])
+  // Sanitized once per incoming array: recomputing during render would hand the
+  // scroll effect a fresh identity on every state change and re-bind listeners.
+  const givenEntries = useMemo(() => sanitizeTOCEntries(controlledEntries), [controlledEntries])
+  const entries = controlled ? givenEntries : fetchedEntries
+  const [collapsed, setCollapsed] = useState(() => loadTOCCollapsed(collapseScope))
   const [floatingOpen, setOpen] = useState(false)
   const [docked, setDocked] = useState(false)
   const open = docked ? !collapsed : floatingOpen
@@ -106,7 +134,9 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
 
   // Derive-or-read, silently: a reader who never scrolls never sees a spinner,
   // and any failure simply means no TOC. Nothing user-visible depends on it.
+  // Controlled callers skip this entirely — their entries come from elsewhere.
   useEffect(() => {
+    if (controlled) return
     const controller = new AbortController()
     let retries = 0
     let retryTimer: number | undefined
@@ -135,9 +165,15 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
       window.clearTimeout(retryTimer)
       controller.abort()
     }
-  }, [articleId, contentRevision])
+  }, [articleId, contentRevision, controlled])
 
   useEffect(() => {
+    if (dockMeasure === 'viewport') {
+      const resize = () => setDocked(window.innerWidth >= MIN_DOCK_WIDTH)
+      resize()
+      window.addEventListener('resize', resize)
+      return () => window.removeEventListener('resize', resize)
+    }
     const reader = panelRef.current?.closest('.workspace-reader')
     if (!reader || typeof ResizeObserver === 'undefined') return
     const resize = () => setDocked(reader.clientWidth >= MIN_DOCK_WIDTH)
@@ -145,7 +181,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
     const observer = new ResizeObserver(resize)
     observer.observe(reader)
     return () => observer.disconnect()
-  }, [available])
+  }, [available, dockMeasure])
 
   useEffect(() => {
     if (!open) return
@@ -250,7 +286,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
   const toggleCollapsed = () => {
     const next = !collapsed
     setCollapsed(next)
-    saveTOCCollapsed(articleId, next)
+    saveTOCCollapsed(collapseScope, next)
     if (next) {
       setOpen(false)
       window.clearTimeout(idleTimerRef.current)
@@ -272,7 +308,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
   const openFromStrip = () => {
     window.clearTimeout(tapFallback.current)
     if (docked) {
-      saveTOCCollapsed(articleId, false)
+      saveTOCCollapsed(collapseScope, false)
       setCollapsed(false)
       return
     }
@@ -316,7 +352,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
         className="toc-rail-strip"
         aria-label={open ? '收起文章目录' : '展开文章目录'}
         aria-expanded={open}
-        aria-controls={`article-toc-${articleId}`}
+        aria-controls={panelID}
         onClick={openFromStrip}
         onPointerDown={(event) => {
           if (event.pointerType === 'touch' && event.isPrimary) {
@@ -342,7 +378,7 @@ export default function ArticleTOC({ articleId, autoOpenOnScroll = true, content
 
       <div
         ref={panelRef}
-        id={`article-toc-${articleId}`}
+        id={panelID}
         className="toc-rail-panel"
         data-open={open}
         data-docked={docked}
