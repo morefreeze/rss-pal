@@ -6,24 +6,28 @@
 // clearAllTOCCollapsed() so one account's choices never leak to the next.
 const KEY_PREFIX = 'rsspal:toc-collapsed:'
 
-export function tocCollapseKey(articleId: number): string {
-  return `${KEY_PREFIX}${articleId}`
+// A scope is an article id in the reader, or a caller-supplied string where no
+// article id exists (the public share page keys its preference by share URL).
+export type TOCCollapseScope = number | string
+
+export function tocCollapseKey(scope: TOCCollapseScope): string {
+  return `${KEY_PREFIX}${scope}`
 }
 
-export function loadTOCCollapsed(articleId: number): boolean {
-  if (!articleId) return false
+export function loadTOCCollapsed(scope: TOCCollapseScope): boolean {
+  if (!scope) return false
   try {
-    return localStorage.getItem(tocCollapseKey(articleId)) === '1'
+    return localStorage.getItem(tocCollapseKey(scope)) === '1'
   } catch {
     return false
   }
 }
 
-export function saveTOCCollapsed(articleId: number, collapsed: boolean): void {
-  if (!articleId) return
+export function saveTOCCollapsed(scope: TOCCollapseScope, collapsed: boolean): void {
+  if (!scope) return
   try {
-    if (collapsed) localStorage.setItem(tocCollapseKey(articleId), '1')
-    else localStorage.removeItem(tocCollapseKey(articleId))
+    if (collapsed) localStorage.setItem(tocCollapseKey(scope), '1')
+    else localStorage.removeItem(tocCollapseKey(scope))
   } catch {
     // Private mode / quota: the preference is a nicety, never a blocker.
   }

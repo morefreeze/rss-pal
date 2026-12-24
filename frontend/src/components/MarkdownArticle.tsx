@@ -135,7 +135,9 @@ export function normalizeVideoPlaceholders(source: string): string {
     .join('\n')
 }
 
-function prepareArticleMarkdown(source: string): string {
+// Exported so surface-specific derivations (the public share outline) read the
+// exact same sanitized source the renderer sees, including the anchor scan.
+export function prepareArticleMarkdown(source: string): string {
   return annotateArticleMarkdown(normalizeVideoPlaceholders(
     normalizeArticleAnchorSource(escapeAmbiguousMathDollars(stripMathShadow(source))),
   ))

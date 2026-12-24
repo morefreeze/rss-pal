@@ -294,3 +294,105 @@ func TestArticleTOCStoreRejectsUnsettledVerdict(t *testing.T) {
 		t.Fatalf("state=%q", state.String)
 	}
 }
+
+// TestGetCachedArticleTOCIsReadOnly pins the public-share contract: serving a
+// settled derivation must not consume the lease, record an attempt, or depend on
+// a request-scoped identity. Anonymous traffic is unlimited, so any write here
+// would let a stranger spend another reader's budget or reset their backoff.
+func TestGetCachedArticleTOCIsReadOnly(t *testing.T) {
+	f, cleanup := newTOCFixture(t)
+	defer cleanup()
+	repo := f.repo()
+	writer := repository.ArticleTOCWriter{UserID: f.ownerA}
+	ctx := context.Background()
+
+	// Nothing derived yet: no entries, and no work claimed on the reader's behalf.
+	if entries, err := repo.GetCachedArticleTOC(ctx, writer, f.article); err != nil || len(entries) != 0 {
+		t.Fatalf("uncached read: entries=%v err=%v", entries, err)
+	}
+	if claimed, err := repo.ClaimArticleTOC(ctx, writer, f.article); err != nil || !claimed {
+		t.Fatalf("the read must not have taken the lease: claimed=%v err=%v", claimed, err)
+	}
+	if err := repo.ReleaseArticleTOCLease(ctx, writer, f.article); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, err := f.privDB.Exec(`UPDATE articles SET toc_attempted_at = NULL, toc_attempts = 0 WHERE id = $1`, f.article); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []model.ArticleTOCEntry{
+		{Anchor: "article-section-001", Title: "第一节", Level: 1},
+		{Anchor: "article-section-003", Title: "第二节", Level: 2},
+	}
+	generation := model.ArticleTOCGeneration{
+		Schema:      1,
+		State:       model.ArticleTOCStateReady,
+		Source:      model.ArticleTOCSourceModel,
+		Model:       "glm-5.3-flash",
+		BlockCount:  8,
+		SourceChars: 400,
+		Entries:     entries,
+	}
+	if err := repo.StoreArticleTOC(ctx, writer, f.article, generation); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	attemptsBefore := f.attempts(t)
+
+	got, err := repo.GetCachedArticleTOC(ctx, writer, f.article)
+	if err != nil {
+		t.Fatalf("cached read: %v", err)
+	}
+	if len(got) != 2 || got[0] != entries[0] || got[1] != entries[1] {
+		t.Fatalf("entries=%+v want=%+v", got, entries)
+	}
+	// Repeat reads are equally free — a hot article is read far more often than
+	// it is derived.
+	for i := 0; i < 3; i++ {
+		if _, err := repo.GetCachedArticleTOC(ctx, writer, f.article); err != nil {
+			t.Fatalf("repeat read %d: %v", i, err)
+		}
+	}
+	if attempts := f.attempts(t); attempts != attemptsBefore {
+		t.Fatalf("reads advanced attempts: %d -> %d", attemptsBefore, attempts)
+	}
+
+	// A "none" verdict is a settled answer, not a cache miss: it stays 0 entries
+	// and is never treated as derivable work.
+	if err := repo.StoreArticleTOC(ctx, writer, f.article, model.ArticleTOCGeneration{
+		Schema: 1, State: model.ArticleTOCStateNone, Source: model.ArticleTOCSourceHardRule, Reason: "正文过短",
+	}); err != nil {
+		t.Fatalf("store none: %v", err)
+	}
+	if entries, err := repo.GetCachedArticleTOC(ctx, writer, f.article); err != nil || len(entries) != 0 {
+		t.Fatalf("none read: entries=%v err=%v", entries, err)
+	}
+
+	// Outside the creator's scope the row is invisible, so the share degrades to
+	// no outline rather than bypassing the policy.
+	foreign := repository.ArticleTOCWriter{UserID: f.ownerB}
+	if _, err := f.privDB.Exec(`UPDATE articles SET toc_state = $1, toc_generation = $2 WHERE id = $3`,
+		model.ArticleTOCStateReady, mustJSON(t, generation), f.article); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetCachedArticleTOC(ctx, foreign, f.article); !errors.Is(err, repository.ErrArticleTOCNotWritable) {
+		t.Fatalf("cross-owner read err=%v", err)
+	}
+}
+
+func (f *tocFixture) attempts(t *testing.T) int {
+	t.Helper()
+	var attempts int
+	if err := f.privDB.QueryRow(`SELECT toc_attempts FROM articles WHERE id = $1`, f.article).Scan(&attempts); err != nil {
+		t.Fatalf("read attempts: %v", err)
+	}
+	return attempts
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	payload, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return payload
+}

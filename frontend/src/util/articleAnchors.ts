@@ -12,6 +12,14 @@ const LINK_RE = /\[([^\]]*)\]\([^)]+\)/g
 export type ArticleAnchorKind = 'paragraph' | 'heading' | 'blockquote' | 'list'
 export type ArticleAnchor = { id: string, kind: ArticleAnchorKind, line: number }
 
+export type ArticleHeadingOutlineEntry = { anchor: string, title: string, level: 1 | 2 }
+
+const MIN_OUTLINE_ENTRIES = 3
+const MAX_OUTLINE_ENTRIES = 30
+const MAX_OUTLINE_TITLE_LENGTH = 60
+const ATX_HEADING_PARTS_RE = /^ {0,3}(#{1,6})(?:[ \t]+([\s\S]*))?$/
+const HEADING_CLOSING_SEQUENCE_RE = /[ \t]+#+[ \t]*$/
+
 type ArticleAnchorLine = { text: string, ending: string }
 type ArticleBlockKind = ArticleAnchorKind | 'none'
 
@@ -161,6 +169,82 @@ export function findArticleAnchors(source: string): ArticleAnchor[] {
 // author content; IDs are assigned out-of-band by createArticleAnchorRemarkPlugin.
 export function annotateArticleMarkdown(source: string): string {
   return source
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body: string) => {
+    if (body.startsWith('#x') || body.startsWith('#X')) {
+      const code = Number.parseInt(body.slice(2), 16)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match
+    }
+    if (body.startsWith('#')) {
+      const code = Number.parseInt(body.slice(1), 10)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : match
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? match
+  })
+}
+
+// Reduce a heading line to the plain label a navigation list can show. This is
+// deliberately shallow: it unwraps links (including the empty-label form used by
+// source tables of contents, `## [](https://...#anchor "标题")中文标题`), images,
+// code and emphasis, and never touches the stored Markdown.
+function plainHeadingTitle(raw: string): string {
+  let text = raw.replace(HEADING_CLOSING_SEQUENCE_RE, '')
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+  text = text.replace(/!\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+  text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+  text = text.replace(/\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+  text = text.replace(/`+([^`]*)`+/g, '$1')
+  text = text.replace(/(\*\*|__)([^\s*_](?:[^*_]*?[^\s*_])?)\1/g, '$2')
+  text = text.replace(/(\*|_)([^\s*_](?:[^*_]*?[^\s*_])?)\1/g, '$2')
+  text = text.replace(/<[^>]+>/g, '')
+  text = text.replace(/\\([\\`*_{}[\]()#+\-.!<>|~])/g, '$1')
+  return decodeEntities(text).replace(/\s+/g, ' ').trim()
+}
+
+// Derive a reader outline from the body's own headings, using the exact same
+// block scan that assigns `article-section-NNN` ids, so every entry is a live
+// jump target. Headings are the only source: paragraphs and list items are not
+// chapter boundaries a reader can navigate by.
+//
+// Levels collapse to two rows (`#`/`##` → 1, deeper → 2) because the rail only
+// has room for two indents, and the result is empty below the reader's floor of
+// three entries — a two-item "table of contents" is noise, not navigation.
+export function articleHeadingOutline(source: string): ArticleHeadingOutlineEntry[] {
+  if (!source) return []
+  const lines = splitLines(normalizeArticleAnchorSource(source))
+  const candidates: Array<{ anchor: string, title: string, depth: number }> = []
+  const seen = new Set<string>()
+  for (const anchor of findArticleAnchors(source)) {
+    if (anchor.kind !== 'heading' || seen.has(anchor.id)) continue
+    const match = ATX_HEADING_PARTS_RE.exec(lines[anchor.line - 1]?.text ?? '')
+    const title = match ? plainHeadingTitle(match[2] ?? '') : ''
+    if (!title) continue
+    seen.add(anchor.id)
+    candidates.push({
+      anchor: anchor.id,
+      title: title.length > MAX_OUTLINE_TITLE_LENGTH
+        ? `${title.slice(0, MAX_OUTLINE_TITLE_LENGTH - 1)}…`
+        : title,
+      depth: match?.[1].length ?? 1,
+    })
+    if (candidates.length >= MAX_OUTLINE_ENTRIES) break
+  }
+  if (candidates.length < MIN_OUTLINE_ENTRIES) return []
+  // Depth is relative, not absolute: many articles start their sections at `##`
+  // with no `#` at all, and mapping those to level 2 would indent every row
+  // under nothing. The shallowest heading present is the outline's top row.
+  const shallowest = Math.min(...candidates.map(candidate => candidate.depth))
+  return candidates.map(candidate => ({
+    anchor: candidate.anchor,
+    title: candidate.title,
+    level: candidate.depth === shallowest ? 1 : 2,
+  }))
 }
 
 type MarkdownNode = {

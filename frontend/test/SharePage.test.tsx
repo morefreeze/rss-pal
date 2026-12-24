@@ -1,6 +1,6 @@
 // @vitest-environment-options { "url": "https://r.morefreeze.top/" }
 import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { X_MAX_WEIGHT, xWeightedLength } from '../src/utils/xShare'
 
 const axiosMock = vi.hoisted(() => ({ get: vi.fn() }))
 const privateAPIMocks = vi.hoisted(() => ({
+  getArticleTOC: vi.fn(),
   updateProgress: vi.fn(),
   recordReadDuration: vi.fn(),
   getArticleTags: vi.fn(),
@@ -750,10 +751,140 @@ it('places the use CTA directly after the heading when summary and safe source a
   const primary = await screen.findByRole('link', { name: '免费使用 RSS Pal' })
   const card = screen.getByRole('complementary', { name: '用 RSS Pal 阅读' })
   expect(card.previousElementSibling?.classList.contains('public-reader-heading')).toBe(true)
-  expect(card.nextElementSibling?.classList.contains('public-reader-content')).toBe(true)
+  // The body now sits in the outline/dock wrapper, whose first child is the
+  // article content card itself.
+  const doc = card.nextElementSibling
+  expect(doc?.classList.contains('public-reader-doc')).toBe(true)
+  expect(doc?.firstElementChild?.classList.contains('public-reader-content')).toBe(true)
   const expected = 'https://rss.morefreeze.top/register?intent=use&share=s%3AAa0000000000'
   expect(primary.getAttribute('href')).toBe(expected)
   expect(screen.getByRole('link', { name: '已有账号？登录' }).getAttribute('href')).toBe(expected.replace('/register?', '/login?'))
   expect(screen.queryByRole('link', { name: '免费订阅此来源' })).toBeNull()
   expect(screen.queryByRole('link', { name: '订阅原始来源' })).toBeNull()
+})
+
+const SHARE_TOC_BODY = [
+  '## 第一节',
+  '',
+  '第一段正文。',
+  '',
+  '## 第二节',
+  '',
+  '第二段正文。',
+  '',
+  '## 第三节',
+  '',
+  '第三段正文。',
+].join('\n')
+
+describe('SharePage table of contents', () => {
+  const setViewport = (width: number) => {
+    Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    // jsdom has no layout: jumping must not throw, and the call is the assertion.
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
+  })
+
+  it('prefers the server-cached outline and never asks for a derivation', async () => {
+    axiosMock.get.mockResolvedValue({
+      data: sharedSnapshot({
+        content: SHARE_TOC_BODY,
+        toc: {
+          entries: [
+            { anchor: 'article-section-003', title: '服务端·第二节', level: 1 },
+            { anchor: 'article-section-005', title: '服务端·第三节', level: 1 },
+            { anchor: 'article-section-001', title: '服务端·第一节', level: 1 },
+          ],
+        },
+      }),
+    })
+    renderSharePage('/Ab1111111111', false, false, 'short')
+    const nav = await screen.findByRole('navigation', { name: '文章目录' })
+    const items = nav.querySelectorAll('.toc-rail-item')
+    expect([...items].map(item => item.textContent)).toEqual(['服务端·第二节', '服务端·第三节', '服务端·第一节'])
+    // The share host is anonymous: the derive endpoint would be a 401 and would
+    // spend the shared page limiter's budget.
+    expect(privateAPIMocks.getArticleTOC).not.toHaveBeenCalled()
+  })
+
+  it('derives the outline from the frozen body when no cache is delivered', async () => {
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ content: SHARE_TOC_BODY }) })
+    renderSharePage('/Ac2222222222', false, false, 'short')
+    const nav = await screen.findByRole('navigation', { name: '文章目录' })
+    const items = [...nav.querySelectorAll('.toc-rail-item')]
+    expect(items.map(item => item.textContent)).toEqual(['第一节', '第二节', '第三节'])
+    // Derived anchors must line up with the ids the renderer assigned, or every
+    // entry would be a dead link.
+    expect([...items].map(item => item.getAttribute('title'))).toEqual(['第一节', '第二节', '第三节'])
+    expect(document.getElementById('article-section-001')?.textContent).toBe('第一节')
+    expect(document.getElementById('article-section-003')?.textContent).toBe('第二节')
+    expect(privateAPIMocks.getArticleTOC).not.toHaveBeenCalled()
+  })
+
+  it('jumps and pulses the matching body block when an entry is clicked', async () => {
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ content: SHARE_TOC_BODY }) })
+    renderSharePage('/Ad3333333333', false, false, 'short')
+    const nav = await screen.findByRole('navigation', { name: '文章目录' })
+    const target = document.getElementById('article-section-003')!
+    fireEvent.click(within(nav).getByRole('button', { name: '第二节' }))
+    expect(target.classList.contains('article-anchor-highlight')).toBe(true)
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled()
+    expect(within(nav).getByRole('button', { name: '第二节' }).getAttribute('aria-current')).toBe('location')
+  })
+
+  it('docks on a wide viewport and wires the strip to the panel by id', async () => {
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ content: SHARE_TOC_BODY }) })
+    renderSharePage('/Ae4444444444', false, false, 'short')
+    const nav = await screen.findByRole('navigation', { name: '文章目录' })
+    expect(nav.id).toBe('article-toc-share')
+    expect(nav.getAttribute('data-docked')).toBe('true')
+    expect(nav.getAttribute('data-open')).toBe('true')
+    expect(screen.getByRole('button', { name: '收起文章目录' }).getAttribute('aria-controls')).toBe('article-toc-share')
+  })
+
+  it('hides the outline entirely below the entry floor', async () => {
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ content: '## 唯一\n\n只有一段正文。' }) })
+    renderSharePage('/Af5555555555', false, false, 'short')
+    await screen.findByRole('heading', { name: 'Shared title' })
+    expect(screen.queryByRole('navigation', { name: '文章目录' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '展开文章目录' })).toBeNull()
+    expect(privateAPIMocks.getArticleTOC).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the body when the cached outline is too short or unusable', async () => {
+    axiosMock.get.mockResolvedValue({
+      data: sharedSnapshot({
+        content: SHARE_TOC_BODY,
+        toc: { entries: [{ anchor: 'not-an-anchor', title: '坏数据', level: 1 }] },
+      }),
+    })
+    renderSharePage('/Ag6666666666', false, false, 'short')
+    const items = [...(await screen.findByRole('navigation', { name: '文章目录' })).querySelectorAll('.toc-rail-item')]
+    expect(items.map(item => item.textContent)).toEqual(['第一节', '第二节', '第三节'])
+  })
+
+  it('keeps the phone drawer behind the right-edge strip', async () => {
+    axiosMock.get.mockResolvedValue({ data: sharedSnapshot({ content: SHARE_TOC_BODY }) })
+    setViewport(390)
+    renderSharePage('/Ah7777777777', false, false, 'short')
+    const strip = await screen.findByRole('button', { name: '展开文章目录' })
+    const nav = screen.getByRole('navigation', { name: '文章目录' })
+    expect(nav.getAttribute('data-docked')).toBe('false')
+    expect(nav.getAttribute('data-open')).toBe('false')
+    fireEvent.click(strip)
+    expect(screen.getByRole('button', { name: '收起文章目录' }).getAttribute('aria-expanded')).toBe('true')
+    expect(nav.getAttribute('data-open')).toBe('true')
+    fireEvent.click(within(nav).getByRole('button', { name: '第二节' }))
+    expect(nav.getAttribute('data-open')).toBe('false')
+    expect(privateAPIMocks.getArticleTOC).not.toHaveBeenCalled()
+  })
 })

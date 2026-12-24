@@ -82,7 +82,9 @@ for (const hasSummary of [true, false]) {
     expect(await card.evaluate(element => element.previousElementSibling?.className)).toContain(
       hasSummary ? 'public-reader-summary' : 'public-reader-heading',
     )
-    expect(await card.evaluate(element => element.nextElementSibling?.className)).toContain('public-reader-content')
+    // The body and its outline share one dock-aware wrapper directly after the card.
+    expect(await card.evaluate(element => element.nextElementSibling?.className)).toContain('public-reader-doc')
+    await expect(page.locator('.public-reader-doc > .public-reader-content')).toBeVisible()
     const primary = card.getByRole('link', { name: hasSummary ? '免费订阅此来源' : '免费使用 RSS Pal', exact: true })
     const login = card.getByRole('link', { name: '已有账号？登录' })
     const registerURL = new URL((await primary.getAttribute('href'))!)

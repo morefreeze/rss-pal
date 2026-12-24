@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bytedance/rss-pal/internal/ai"
 	"github.com/bytedance/rss-pal/internal/model"
 	"github.com/bytedance/rss-pal/internal/registrationpolicy"
 	"github.com/bytedance/rss-pal/internal/repository"
@@ -99,6 +101,70 @@ func (h *ShareHandler) GetPublic(c *gin.Context) {
 	h.writePublicShare(c, row, snapshot)
 }
 
+type publicShareResponse struct {
+	model.ArticleShareSnapshot
+	SharerName          string                       `json:"sharer_name"`
+	RegistrationAllowed bool                         `json:"registration_allowed"`
+	TOC                 *model.PublicArticleShareTOC `json:"toc,omitempty"`
+}
+
+// minPublicShareTOCEntries mirrors the reader's floor: fewer jump targets than
+// this is not a navigation aid, it is clutter. The field is omitted entirely
+// rather than sent as null, so a share that happens to miss its cache does not
+// leak whether a derivation does or does not exist.
+const minPublicShareTOCEntries = ai.TOCMinEntries
+
+// publicShareTOC exposes the article's cached outline to an anonymous reader.
+//
+// Only a settled, already-paid derivation is served — never a new model call and
+// never a lease claim — so public traffic cannot spend budget. Because the
+// snapshot is frozen while the cache follows the live article, every entry is
+// checked against the anchor set of the frozen body; anchors that only exist in
+// a newer version are dropped instead of rendered as dead links. Any failure
+// (no cache, policy denial, malformed payload) hides the TOC and leaves the page
+// at its usual 200.
+func (h *ShareHandler) publicShareTOC(row *model.ArticleShare, snapshot model.ArticleShareSnapshot) *model.PublicArticleShareTOC {
+	if h.articles == nil {
+		return nil
+	}
+	available, _ := ai.AnalyzeArticleStructure(snapshot.Content)
+	if len(available) < minPublicShareTOCEntries {
+		return nil
+	}
+	// No request context: the share routes deliberately carry no RLS identity,
+	// and the repository opens its own identity-scoped transaction.
+	cached, err := h.articles.GetCachedArticleTOC(context.Background(),
+		repository.ArticleTOCWriter{UserID: row.CreatedBy}, row.ArticleID)
+	if err != nil {
+		if !errors.Is(err, repository.ErrArticleTOCNotWritable) {
+			log.Printf("public share toc read failed: %v", err)
+		}
+		return nil
+	}
+
+	valid := make(map[string]struct{}, len(available))
+	for _, anchor := range available {
+		valid[anchor] = struct{}{}
+	}
+	kept := make([]model.ArticleTOCEntry, 0, len(cached))
+	for _, entry := range cached {
+		if _, ok := valid[entry.Anchor]; !ok {
+			continue
+		}
+		if strings.TrimSpace(entry.Title) == "" {
+			continue
+		}
+		kept = append(kept, entry)
+		if len(kept) == ai.TOCMaxEntries {
+			break
+		}
+	}
+	if len(kept) < minPublicShareTOCEntries {
+		return nil
+	}
+	return &model.PublicArticleShareTOC{Entries: kept}
+}
+
 // Article content remains an immutable snapshot; attribution follows its owner.
 func (h *ShareHandler) writePublicShare(c *gin.Context, row *model.ArticleShare, snapshot model.ArticleShareSnapshot) {
 	name, err := h.shares.SharerName(row.CreatedBy)
@@ -106,11 +172,12 @@ func (h *ShareHandler) writePublicShare(c *gin.Context, row *model.ArticleShare,
 		shareInternalError(c, "read sharer name", err)
 		return
 	}
-	c.JSON(http.StatusOK, struct {
-		model.ArticleShareSnapshot
-		SharerName          string `json:"sharer_name"`
-		RegistrationAllowed bool   `json:"registration_allowed"`
-	}{snapshot, name, h.registrationPolicy.Allows(row.CreatedBy)})
+	c.JSON(http.StatusOK, publicShareResponse{
+		ArticleShareSnapshot: snapshot,
+		SharerName:           name,
+		RegistrationAllowed:  h.registrationPolicy.Allows(row.CreatedBy),
+		TOC:                  h.publicShareTOC(row, snapshot),
+	})
 }
 
 func (h *ShareHandler) GetAsset(c *gin.Context) {

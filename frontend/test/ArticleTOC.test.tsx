@@ -382,6 +382,49 @@ describe('pickActiveAnchor', () => {
   })
 })
 
+describe('ArticleTOC controlled mode', () => {
+  beforeEach(() => {
+    apiMocks.getArticleTOC.mockReset()
+    document.body.innerHTML = ''
+    localStorage.clear()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+    vi.restoreAllMocks()
+  })
+
+  it('renders the given entries without ever calling the derive endpoint', () => {
+    mountContent(['article-section-001', 'article-section-003', 'article-section-006'])
+    render(<ArticleTOC articleId={0} entries={ENTRIES} storageKey="share:https://r.example/abc" domIdSuffix="share" />)
+    const panel = document.querySelector('.toc-rail-panel')!
+    expect(panel.id).toBe('article-toc-share')
+    expect([...panel.querySelectorAll('.toc-rail-item')].map(node => node.textContent)).toEqual(['开头', '第二节', '结尾'])
+    // The whole point of controlled mode: no authenticated round trip.
+    expect(apiMocks.getArticleTOC).not.toHaveBeenCalled()
+  })
+
+  it('measures the viewport instead of a reader shell when asked', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    mountContent(['article-section-001', 'article-section-003', 'article-section-006'])
+    render(<ArticleTOC articleId={0} entries={ENTRIES} dockMeasure="viewport" />)
+    expect(document.querySelector('.toc-rail-panel')!.getAttribute('data-docked')).toBe('true')
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(document.querySelector('.toc-rail-panel')!.getAttribute('data-docked')).toBe('false')
+  })
+
+  it('stores the collapse habit under the caller-supplied key', () => {
+    const entries = ENTRIES
+    render(<ArticleTOC articleId={0} entries={entries} storageKey="share:https://r.example/abc" dockMeasure="viewport" />)
+    fireEvent.click(screen.getByRole('button', { name: '本篇一直收起' }))
+    expect(loadTOCCollapsed('share:https://r.example/abc')).toBe(true)
+    expect(loadTOCCollapsed(0)).toBe(false)
+  })
+})
+
 describe('sanitizeTOCEntries', () => {
   it('drops non-anchor hrefs, duplicates and blank titles', () => {
     const cleaned = sanitizeTOCEntries([

@@ -33,3 +33,11 @@ type ArticleShare struct {
 	LegacyTokenDigest *string
 	CreatedAt         time.Time
 }
+
+// PublicArticleShareTOC is the only table-of-contents shape a public share
+// response may expose. It carries the settled, already-cached jump list — never
+// the derivation provenance (source, model, reason, block counts) or the lease
+// bookkeeping, which stay server-side.
+type PublicArticleShareTOC struct {
+	Entries []ArticleTOCEntry `json:"entries"`
+}

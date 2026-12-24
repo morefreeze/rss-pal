@@ -18,6 +18,7 @@ import (
 
 	"github.com/bytedance/rss-pal/internal/api"
 	"github.com/bytedance/rss-pal/internal/config"
+	"github.com/bytedance/rss-pal/internal/model"
 	"github.com/bytedance/rss-pal/internal/repository"
 	"github.com/bytedance/rss-pal/internal/repository/testdb"
 	"github.com/bytedance/rss-pal/internal/sharetoken"
@@ -224,6 +225,8 @@ func assertNoPrivateJSONKeys(t *testing.T, raw []byte) {
 	forbidden := map[string]struct{}{}
 	for _, key := range []string{
 		"created_by", "user_id", "feed_id", "editor_note", "processing_error", "is_read", "manual_tags",
+		"toc_state", "toc_generation", "toc_attempts", "toc_attempted_at", "toc_lease_until",
+		"source_chars", "block_count", "generated_at", "schema",
 	} {
 		forbidden[key] = struct{}{}
 	}
@@ -586,7 +589,7 @@ func TestPublicShareReturnsImmutableSnapshotAndRewritesOnlyExactAssets(t *testin
 		switch key {
 		case "title", "url", "feed_title", "published_at", "word_count", "reading_minutes",
 			"summary_brief", "summary_detailed", "content", "media_url", "media_type",
-			"media_duration_seconds", "image_dimensions", "snapshotted_at", "registration_allowed", "sharer_name":
+			"media_duration_seconds", "image_dimensions", "snapshotted_at", "registration_allowed", "sharer_name", "toc":
 		default:
 			t.Fatalf("public response exposed forbidden key %q: %s", key, w.Body.String())
 		}
@@ -969,5 +972,233 @@ func TestPublicShareAttribution(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "爱读书的人") {
 			t.Fatalf("anonymous attribution missing: %s", w.Body.String())
 		}
+	}
+}
+
+// shareTOCContent deliberately interleaves headings with paragraphs so the
+// anchor ids are not simply 1..N: heading 001, paragraph 002, heading 003,
+// paragraph 004, heading 005. A TOC that assumes heading order equals anchor
+// order would drift here, which is exactly the defect this guards.
+const shareTOCContent = "## 第一节\n\n第一段正文。\n\n## 第二节\n\n第二段正文。\n\n## 第三节\n\n第三段正文。\n"
+
+// setCachedTOC writes an already-settled derivation, mimicking a reader who
+// opened the article in the app after the share snapshot was frozen.
+func (f *shareAPIFixture) setCachedTOC(t *testing.T, entries []model.ArticleTOCEntry) {
+	t.Helper()
+	payload, err := json.Marshal(model.ArticleTOCGeneration{
+		Schema:      1,
+		GeneratedAt: f.now,
+		State:       model.ArticleTOCStateReady,
+		Source:      model.ArticleTOCSourceModel,
+		Model:       "glm-5.3-flash",
+		Reason:      "模型判定值得生成目录",
+		BlockCount:  6,
+		SourceChars: 96,
+		Entries:     entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.privDB.Exec(`
+		UPDATE articles SET toc_state = $1, toc_generation = $2,
+			toc_attempts = 0, toc_attempted_at = NULL, toc_lease_until = NULL
+		WHERE id = $3`, model.ArticleTOCStateReady, payload, f.article); err != nil {
+		t.Fatalf("seed cached toc: %v", err)
+	}
+}
+
+func (f *shareAPIFixture) tocBookkeeping(t *testing.T) (attempts int, attempted sql.NullTime, lease sql.NullTime) {
+	t.Helper()
+	if err := f.privDB.QueryRow(`SELECT toc_attempts, toc_attempted_at, toc_lease_until FROM articles WHERE id = $1`, f.article).
+		Scan(&attempts, &attempted, &lease); err != nil {
+		t.Fatalf("read toc bookkeeping: %v", err)
+	}
+	return attempts, attempted, lease
+}
+
+func (f *shareAPIFixture) shareWithTOCBody(t *testing.T) shareAPIResponse {
+	t.Helper()
+	f.setArticleState(t, "ready", shareTOCContent)
+	return f.createShare(t, f.userA, `{"expires_at":null}`)
+}
+
+func decodePublicTOC(t *testing.T, body []byte) ([]model.ArticleTOCEntry, bool) {
+	t.Helper()
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode public response: %v", err)
+	}
+	raw, ok := got["toc"]
+	if !ok {
+		return nil, false
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("decode toc: %v", err)
+	}
+	if len(payload) != 1 {
+		t.Fatalf("toc payload exposes %v, want only entries", payload)
+	}
+	entriesRaw, ok := payload["entries"]
+	if !ok {
+		t.Fatalf("toc payload missing entries: %s", raw)
+	}
+	var entries []model.ArticleTOCEntry
+	if err := json.Unmarshal(entriesRaw, &entries); err != nil {
+		t.Fatalf("decode toc entries: %v", err)
+	}
+	// The wire shape is exactly anchor/title/level — no derivation provenance.
+	var shaped []map[string]json.RawMessage
+	if err := json.Unmarshal(entriesRaw, &shaped); err != nil {
+		t.Fatalf("decode toc entry shape: %v", err)
+	}
+	for _, entry := range shaped {
+		if len(entry) != 3 {
+			t.Fatalf("toc entry exposes %v, want exactly anchor,title,level", entry)
+		}
+		for _, key := range []string{"anchor", "title", "level"} {
+			if _, ok := entry[key]; !ok {
+				t.Fatalf("toc entry missing %q: %v", key, entry)
+			}
+		}
+	}
+	return entries, true
+}
+
+func TestPublicShareServesCachedTOCWithoutSpendingWork(t *testing.T) {
+	f := newShareAPIFixture(t)
+	share := f.shareWithTOCBody(t)
+	entries := []model.ArticleTOCEntry{
+		{Anchor: "article-section-001", Title: "第一节", Level: 1},
+		{Anchor: "article-section-003", Title: "第二节", Level: 1},
+		{Anchor: "article-section-005", Title: "第三节", Level: 1},
+	}
+	f.setCachedTOC(t, entries)
+
+	w := f.publicRequest(http.MethodGet, "/api/share/"+f.longToken(share))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	assertPublicSecurityHeaders(t, w)
+	assertNoPrivateJSONKeys(t, w.Body.Bytes())
+	got, ok := decodePublicTOC(t, w.Body.Bytes())
+	if !ok {
+		t.Fatalf("public share omitted the cached toc: %s", w.Body.String())
+	}
+	if len(got) != len(entries) || got[0] != entries[0] || got[2] != entries[2] {
+		t.Fatalf("toc=%+v want=%+v", got, entries)
+	}
+	// Reading it is free: no lease, no attempt, no bookkeeping drift. Anonymous
+	// views must never advance a real reader's retry backoff.
+	if attempts, attempted, lease := f.tocBookkeeping(t); attempts != 0 || attempted.Valid || lease.Valid {
+		t.Fatalf("public read mutated toc bookkeeping: attempts=%d attempted=%v lease=%v", attempts, attempted, lease)
+	}
+
+	// The short host must serve the same outline.
+	short := f.publicRequest(http.MethodGet, "/api/s/"+f.shortCode(t, share))
+	if short.Code != http.StatusOK {
+		t.Fatalf("short status=%d body=%s", short.Code, short.Body.String())
+	}
+	if shortTOC, ok := decodePublicTOC(t, short.Body.Bytes()); !ok || len(shortTOC) != len(entries) {
+		t.Fatalf("short share toc=%v ok=%v", shortTOC, ok)
+	}
+}
+
+func TestPublicShareDropsTOCAnchorsMissingFromTheSnapshot(t *testing.T) {
+	f := newShareAPIFixture(t)
+	share := f.shareWithTOCBody(t)
+	// The cache followed the live article after it was edited: every anchor
+	// beyond the frozen body must be dropped, not rendered as a dead link.
+	f.setCachedTOC(t, []model.ArticleTOCEntry{
+		{Anchor: "article-section-001", Title: "第一节", Level: 1},
+		{Anchor: "article-section-003", Title: "第二节", Level: 1},
+		{Anchor: "article-section-005", Title: "第三节", Level: 1},
+		{Anchor: "article-section-009", Title: "后来的新章节", Level: 1},
+		{Anchor: "article-section-011", Title: "空标题", Level: 1},
+	})
+
+	w := f.publicRequest(http.MethodGet, "/api/share/"+f.longToken(share))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	got, ok := decodePublicTOC(t, w.Body.Bytes())
+	if !ok {
+		t.Fatalf("matching anchors must still be served: %s", w.Body.String())
+	}
+	if len(got) != 3 {
+		t.Fatalf("entries=%+v want the three frozen anchors", got)
+	}
+	for _, entry := range got {
+		if entry.Anchor == "article-section-009" || entry.Anchor == "article-section-011" {
+			t.Fatalf("stale anchor survived filtering: %+v", got)
+		}
+	}
+
+	// Once fewer than the reader's floor survives, the field disappears entirely
+	// instead of shipping a two-entry "navigation".
+	f.setCachedTOC(t, []model.ArticleTOCEntry{
+		{Anchor: "article-section-001", Title: "第一节", Level: 1},
+		{Anchor: "article-section-007", Title: "已不存在的章节", Level: 1},
+	})
+	w = f.publicRequest(http.MethodGet, "/api/share/"+f.longToken(share))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if _, ok := decodePublicTOC(t, w.Body.Bytes()); ok {
+		t.Fatalf("a filtered-out toc must be omitted, not null: %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "toc") {
+		t.Fatalf("response still mentions toc: %s", w.Body.String())
+	}
+}
+
+func TestPublicShareWithoutCachedTOCStaysPrivateAndFree(t *testing.T) {
+	f := newShareAPIFixture(t)
+	share := f.shareWithTOCBody(t)
+
+	// No derivation yet: the public reader must not trigger one.
+	w := f.publicRequest(http.MethodGet, "/api/share/"+f.longToken(share))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if _, ok := decodePublicTOC(t, w.Body.Bytes()); ok {
+		t.Fatalf("uncached article served a toc: %s", w.Body.String())
+	}
+	attempts, attempted, lease := f.tocBookkeeping(t)
+	if attempts != 0 || attempted.Valid || lease.Valid {
+		t.Fatalf("public read claimed work: attempts=%d attempted=%v lease=%v", attempts, attempted, lease)
+	}
+
+	// A settled "no TOC" verdict is not a TOC either.
+	if _, err := f.privDB.Exec(`UPDATE articles SET toc_state = $1 WHERE id = $2`, model.ArticleTOCStateNone, f.article); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.publicRequest(http.MethodGet, "/api/share/"+f.longToken(share)); w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	} else if _, ok := decodePublicTOC(t, w.Body.Bytes()); ok {
+		t.Fatalf("a none verdict served a toc: %s", w.Body.String())
+	}
+
+	// Feed ownership moved after the share was created: the cached derivation
+	// is now outside the creator's RLS scope. The page must degrade to no TOC
+	// and still be a 200 — never a 404/500, never a bypass read.
+	f.setCachedTOC(t, []model.ArticleTOCEntry{
+		{Anchor: "article-section-001", Title: "第一节", Level: 1},
+		{Anchor: "article-section-003", Title: "第二节", Level: 1},
+		{Anchor: "article-section-005", Title: "第三节", Level: 1},
+	})
+	if _, err := f.privDB.Exec(`UPDATE feeds SET owner_id = $1 WHERE id = (SELECT feed_id FROM articles WHERE id = $2)`, f.userB, f.article); err != nil {
+		t.Fatal(err)
+	}
+	w = f.publicRequest(http.MethodGet, "/api/share/"+f.longToken(share))
+	if w.Code != http.StatusOK {
+		t.Fatalf("outsider status=%d body=%s", w.Code, w.Body.String())
+	}
+	assertPublicSecurityHeaders(t, w)
+	if _, ok := decodePublicTOC(t, w.Body.Bytes()); ok {
+		t.Fatalf("cross-owner read leaked a toc: %s", w.Body.String())
+	}
+	if attempts, _, _ := f.tocBookkeeping(t); attempts != 0 {
+		t.Fatalf("cross-owner read recorded an attempt: %d", attempts)
 	}
 }
