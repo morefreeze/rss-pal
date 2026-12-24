@@ -1,0 +1,59 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/deploy-tencent.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go tests on PostgreSQL 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rsspal_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rsspal_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DB_URL: postgres://postgres:postgres@127.0.0.1:5432/rsspal_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: true
+          cache-dependency-path: backend/go.sum
+      - name: Verify PostgreSQL 15 is reachable
+        run: |
+          docker exec "${{ job.services.postgres.id }}" pg_isready -U postgres -d rsspal_test
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -d rsspal_test -tc 'select version();'
+      - name: Download modules
+        run: go mod download
+      - name: Vet
+        run: go vet ./...
+      - name: Run tests
+        run: go test -p 1 -count=1 ./...

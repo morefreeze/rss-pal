@@ -122,7 +122,11 @@ func TestLinkSetBackgroundBudgetOwnsEveryArticle(t *testing.T) {
 				t.Fatalf("leaked %d leases", leases)
 			}
 			if mode == "children" {
-				if err := db.QueryRow(`SELECT content FROM articles WHERE id=$1`, b).Scan(&content); err != nil || content != "article body" {
+				// resolveLinkChildTitleAndContent (b8366761) keeps the curated parent
+				// title and prepends the fetched page title as a leading heading;
+				// this test only owns budget/ownership semantics.
+				if err := db.QueryRow(`SELECT content FROM articles WHERE id=$1`, b).Scan(&content); err != nil ||
+					!strings.HasPrefix(content, "# fetched title") || !strings.HasSuffix(content, "article body") {
 					t.Fatalf("allowed child content=%q err=%v", content, err)
 				}
 			}

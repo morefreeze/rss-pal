@@ -31,7 +31,7 @@ func TestConfigurePoolEnforcesCapacityAndLifetimes(t *testing.T) {
 	if db.Stats().MaxOpenConnections != 1 || db.Stats().Idle != 0 {
 		t.Fatalf("pool stats: %+v", db.Stats())
 	}
-	configurePool(db, config.PoolConfig{1, 1, time.Millisecond, time.Minute})
+	configurePool(db, config.PoolConfig{MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Millisecond, ConnMaxIdleTime: time.Minute})
 	if err := db.Ping(); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestConfigurePoolEnforcesCapacityAndLifetimes(t *testing.T) {
 	if db.Stats().MaxLifetimeClosed == 0 {
 		t.Fatal("lifetime not enforced")
 	}
-	configurePool(db, config.PoolConfig{1, 1, time.Minute, time.Millisecond})
+	configurePool(db, config.PoolConfig{MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute, ConnMaxIdleTime: time.Millisecond})
 	if err := db.Ping(); err != nil {
 		t.Fatal(err)
 	}

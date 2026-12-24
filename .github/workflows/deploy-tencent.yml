@@ -18,8 +18,14 @@ jobs:
     if: github.repository == 'morefreeze/rss-pal' && github.ref == 'refs/heads/master'
     uses: ./.github/workflows/frontend-page-ci.yml
 
+  backend-tests:
+    if: github.repository == 'morefreeze/rss-pal' && github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/backend-ci.yml
+
   package:
-    needs: validate-pages
+    needs:
+      - validate-pages
+      - backend-tests
     if: github.repository == 'morefreeze/rss-pal' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10

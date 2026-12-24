@@ -127,6 +127,12 @@ func TestManualSubscriptionDrainsConditionalBatch(t *testing.T) {
 	if err := db.QueryRow(`INSERT INTO feeds(url,title,owner_id,feed_type) VALUES($1,'manual',$2,'podcast') RETURNING id`, server.URL, uid).Scan(&fid); err != nil {
 		t.Fatal(err)
 	}
+	// Mark the feed as already initialized so this test exercises multi-batch
+	// draining on an established subscription rather than the initial-fetch cap
+	// (rss.SelectInitialFeedItems keeps at most 10 items on a first fetch).
+	if _, err := db.Exec(`UPDATE feeds SET last_fetched_at=NOW()-interval '2 hours' WHERE id=$1`, fid); err != nil {
+		t.Fatal(err)
+	}
 	h := NewFeedHandler(repository.NewFeedRepository(db), repository.NewArticleRepository(db), "")
 	h.fetcher = rss.NewFetcher("")
 	r := gin.New()

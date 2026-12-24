@@ -24,7 +24,11 @@ func (htmlDateBodyFixture) FetchContent(context.Context, string) (string, error)
 func TestHTMLFeedPublicationDatesAtBothWriteBoundaries(t *testing.T) {
 	db, cleanup := testdb.New(t)
 	defer cleanup()
-	const valid = "2026-09-20T08:30:00Z"
+	// Source dates must stay inside rss.InitialFetchMaxAge so these cases keep
+	// exercising both write boundaries instead of being filtered as stale history.
+	now := time.Now().UTC().Truncate(time.Second)
+	valid := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	newer := now.Add(-1 * time.Hour).Format(time.RFC3339)
 	cases := []struct {
 		name, published, updated, want string
 		exists                         bool
@@ -33,7 +37,7 @@ func TestHTMLFeedPublicationDatesAtBothWriteBoundaries(t *testing.T) {
 		{"existing-zero", "0001-01-01T00:00:00Z", "0001-01-01T00:00:00Z", "", true},
 		{"new-updated", "0001-01-01T00:00:00Z", valid, valid, false},
 		{"existing-updated", "0001-01-01T00:00:00Z", valid, valid, true},
-		{"valid-published", valid, "2026-09-21T08:30:00Z", valid, false},
+		{"valid-published", valid, newer, valid, false},
 	}
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
