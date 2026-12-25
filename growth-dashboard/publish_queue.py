@@ -21,7 +21,11 @@ ASSETS_DIRNAME = "queue-assets"
 # Platforms whose drafts are外发评论/回复 by default. Any of them is still a
 # safe default: comments always require human approval, so over-gating is fine.
 COMMENT_PLATFORMS = {"zhihu", "juejin", "hellogithub", "reddit", "hackernews", "sspai", "v2ex"}
-VALID_PLATFORMS = {"xiaohongshu", "x", "x_en", "jike", "wechat"} | COMMENT_PLATFORMS
+VALID_PLATFORMS = {"xiaohongshu", "x", "x_en", "jike", "wechat", "blog"} | COMMENT_PLATFORMS
+BLOG_FIELDS = ("slug", "category", "description")
+BLOG_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+BLOG_WECHAT_MARKERS = ("mmbiz.qpic.cn", "阅读原文", "点个在看", "点击关注公众号", "长按扫码")
+BLOG_ACTIVE_STATUSES = {"pending_review", "approved", "published"}
 VALID_CONTENT_TYPES = {"short", "long_form", "comment"}
 
 # Optional context fields that describe the target thread/comment being replied to.
@@ -86,6 +90,67 @@ def parse_cst_time(raw: str | None) -> datetime | None:
     return None
 
 
+def parse_blog_time(raw: str | None) -> datetime | None:
+    if not isinstance(raw, str) or not re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", raw.strip()):
+        return None
+    try:
+        return _now_cst(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def _normalize_blog_schedule(raw: str) -> str:
+    dt = parse_blog_time(raw)
+    if dt is None:
+        raise ValueError("scheduled_at 必须为 ISO 时间（默认北京时间）")
+    timespec = "microseconds" if dt.microsecond else "seconds" if dt.second else "minutes"
+    return dt.replace(tzinfo=None).isoformat(sep=" ", timespec=timespec)
+
+
+def blog_is_due(item: dict[str, Any], now: datetime) -> bool:
+    review = item.get("human_review")
+    scheduled = parse_blog_time(item.get("scheduled_at"))
+    return bool(item.get("platform") == "blog" and item.get("status") == "approved"
+                and isinstance(review, dict) and review.get("decision") == "approved"
+                and scheduled is not None and scheduled <= _now_cst(now))
+
+
+def sanitize_blog_fields(source: dict[str, Any], *, strict: bool = False) -> dict[str, str]:
+    result = {}
+    for key, limit in (("slug", 120), ("category", 100), ("description", 500)):
+        value = source.get(key)
+        text = value.strip() if isinstance(value, str) else ""
+        if value is not None and (not isinstance(value, str) or len(text) > limit
+                                  or (value and value.splitlines() != [value])
+                                  or any(ord(c) < 32 or ord(c) == 127 for c in value)
+                                  or (key == "slug" and text and not BLOG_SLUG.fullmatch(text))):
+            if strict:
+                raise ValueError(f"博客 {key} 格式不合法（单行文本，上限 {limit} 字符；slug 仅限小写字母、数字和连字符）")
+            text = ""
+        result[key] = text or ("projects" if key == "category" else "")
+    return result
+
+
+def blog_wechat_markers(text: str) -> list[str]:
+    return [marker for marker in BLOG_WECHAT_MARKERS if marker in text.lower()]
+
+
+def blog_frequency(items, at: datetime, *, statuses=BLOG_ACTIVE_STATUSES) -> tuple[int, int]:
+    day = _now_cst(at).date()
+    monday = day - timedelta(days=day.weekday())
+    week_count = day_count = 0
+    for item in items:
+        if not isinstance(item, dict) or item.get("platform") != "blog" or item.get("status") not in statuses:
+            continue
+        result = item.get("publish_result")
+        actual = result.get("published_at") if item["status"] == "published" and isinstance(result, dict) else None
+        when = parse_blog_time(actual) or parse_blog_time(item.get("scheduled_at"))
+        if when:
+            week_count += monday <= when.date() < monday + timedelta(days=7)
+            day_count += when.date() == day
+    return week_count, day_count
+
+
 def normalize_scheduled_at(raw: str) -> str:
     dt = parse_cst_time(raw)
     if dt is None:
@@ -110,7 +175,7 @@ def format_cst_with_weekday(raw: str | None, *, with_suffix: bool = False) -> st
     text = str(raw).strip()
     if not text:
         return ""
-    dt = parse_cst_time(text)
+    dt = parse_cst_time(text) or parse_blog_time(text)
     if dt is None:
         return text
     rendered = f"{dt.strftime('%Y-%m-%d')}（{WEEKDAY_CN[dt.weekday()]}）{dt.strftime('%H:%M')}"
@@ -131,7 +196,7 @@ def resolve_content_type(item: dict[str, Any]) -> str:
     if raw in VALID_CONTENT_TYPES:
         return raw
     platform = str(item.get("platform") or "").strip().lower()
-    if platform == "wechat":
+    if platform in ("wechat", "blog"):
         return "long_form"
     if platform in COMMENT_PLATFORMS:
         return "comment"
@@ -139,8 +204,8 @@ def resolve_content_type(item: dict[str, Any]) -> str:
 
 
 def requires_human_approval(item: dict[str, Any]) -> bool:
-    """Comments are a hard gate: they can never be AI-auto-approved."""
-    if resolve_content_type(item) == "comment":
+    """Blog posts and comments can never be AI-auto-approved."""
+    if str(item.get("platform") or "").strip().lower() == "blog" or resolve_content_type(item) == "comment":
         return True
     explicit = item.get("require_human_approval")
     if isinstance(explicit, bool):
@@ -204,7 +269,7 @@ def _comment_warnings(item: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def lint_queue_item(item: dict[str, Any]) -> list[str]:
+def lint_queue_item(item: dict[str, Any], items=()) -> list[str]:
     """Return non-fatal compliance warnings for an item (strict for Xiaohongshu)."""
     warnings: list[str] = []
     platform = str(item.get("platform") or "")
@@ -212,7 +277,22 @@ def lint_queue_item(item: dict[str, Any]) -> list[str]:
     title = str(item.get("title") or "").strip()
     body = str(item.get("body") or "").strip()
 
-    if content_type == "comment":
+    if platform == "blog":
+        for key in ("title", "slug", "description"):
+            if not str(item.get(key) or "").strip():
+                warnings.append(f"博客稿件缺少 {key}")
+        for marker in blog_wechat_markers(body):
+            warnings.append(f"博客正文残留公众号专用内容：{marker}")
+        if not re.search(r"(?m)^ {0,3}##[ \t]+\S", body):
+            warnings.append("博客正文缺少 ## 二级标题，建议用小节组织内容")
+        scheduled = parse_blog_time(item.get("scheduled_at"))
+        if scheduled and item.get("status") in BLOG_ACTIVE_STATUSES:
+            week, day = blog_frequency(items, scheduled)
+            if week > 3:
+                warnings.append(f"博客北京时间同一自然周（周一–周日）已有 {week} 篇，上限 3 篇，建议每周 2–3 篇")
+            if day > 1:
+                warnings.append(f"博客北京时间同一天已有 {day} 篇，上限 1 篇，请调整排期")
+    elif content_type == "comment":
         warnings.extend(_comment_warnings(item))
     elif platform == "xiaohongshu":
         if not title:
@@ -337,13 +417,16 @@ def _check_revision(item, expected):
         raise ValueError("稿件已更新，请刷新后核对最新版本")
 
 
-def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
+def _enrich_item(item: dict[str, Any], now: datetime, items=()) -> dict[str, Any]:
     out = dict(item)
     out["revision"] = _revision(item)
     out.update(sanitize_target_fields(out))
+    blog = out.get("platform") == "blog"
+    if blog:
+        out.update(sanitize_blog_fields(out))
     content_type = resolve_content_type(out)
     req_human = requires_human_approval(out)
-    sched_dt = parse_cst_time(out.get("scheduled_at"))
+    sched_dt = (parse_blog_time if blog else parse_cst_time)(out.get("scheduled_at"))
     status = str(out.get("status") or "pending_review")
     remaining_sec: int | None = None
     is_due = False
@@ -358,20 +441,23 @@ def _enrich_item(item: dict[str, Any], now: datetime) -> dict[str, Any]:
         else:
             is_due = delta <= 0 and status in DUE_ELIGIBLE_STATUSES
         within_3d = sched_dt <= (now + timedelta(days=3))
+        if blog:
+            is_due = blog_is_due(out, now)
+            awaiting_human_approval = sched_dt <= now and status == "pending_review"
 
     images = _sanitize_images(out.get("images"))
     out["content_type"] = content_type
     out["require_human_approval"] = req_human
     out["images"] = images
     out["image_urls"] = [f"/api/queue-assets/{rel}" for rel in images]
-    out["topics"] = _sanitize_topics(out.get("topics"))
+    out["topics"] = _sanitize_topics(out.get("topics", out.get("tags") if blog else None))
     out["remaining_seconds"] = remaining_sec
     out["is_due"] = is_due
     out["awaiting_human_approval"] = awaiting_human_approval
     out["within_3d"] = within_3d
     if out.get("platform") in ("x", "x_en") and content_type == "long_form":
         out["thread_segment_count"] = len(_split_x_thread(str(out.get("body") or "")))
-    out["compliance_warnings"] = lint_queue_item(out)
+    out["compliance_warnings"] = lint_queue_item(out, items)
     out["can_edit"] = status in EDITABLE_STATUSES
     out["next_cycle_at"] = _next_cycle(item, now)
     return out
@@ -382,7 +468,7 @@ def load_queue(orca_dir: str, now_cst: datetime | None = None) -> dict[str, Any]
     with _QUEUE_LOCK:
         doc = _read_raw_unlocked(orca_dir)
     raw_items = doc.get("items", [])
-    enriched = [_enrich_item(it, now) for it in raw_items if isinstance(it, dict)]
+    enriched = [_enrich_item(it, now, raw_items) for it in raw_items if isinstance(it, dict)]
 
     # Sort: unpublished items by scheduled_at asc first, then published/finalized by scheduled_at desc
     def sort_key(it: dict[str, Any]):
@@ -437,7 +523,8 @@ def _empty_results():
 
 
 def _next_cycle(item, now):
-    original = parse_cst_time(item.get("scheduled_at"))
+    parser = parse_blog_time if item.get("platform") == "blog" else parse_cst_time
+    original = parser(item.get("scheduled_at"))
     if (not original or original > now or item.get("status") not in EDITABLE_STATUSES
             or (item.get("publish_result") or {}).get("published_at")):
         return None
@@ -472,7 +559,8 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
     if (content_type_hint != "comment" and platform in ("xiaohongshu", "wechat") and not title):
         raise ValueError("小红书和公众号稿件必须填写标题")
 
-    scheduled_at = normalize_scheduled_at(str(payload.get("scheduled_at") or ""))
+    scheduled_at = (_normalize_blog_schedule(payload.get("scheduled_at")) if platform == "blog"
+                    else normalize_scheduled_at(str(payload.get("scheduled_at") or "")))
     status = str(payload.get("status") or "pending_review").strip()
     if status not in ("pending_review", "approved"):
         status = "pending_review"
@@ -480,7 +568,7 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     item_id = str(payload.get("id") or "").strip()
     if not item_id or not re.match(r"^[a-zA-Z0-9_-]{4,64}$", item_id):
-        stamp = parse_cst_time(scheduled_at).strftime("%Y%m%d-%H%M")
+        stamp = (parse_blog_time if platform == "blog" else parse_cst_time)(scheduled_at).strftime("%Y%m%d-%H%M")
         item_id = f"post-{stamp}-{platform}-{uuid.uuid4().hex[:6]}"
 
     content_type = resolve_content_type({"platform": platform, "content_type": payload.get("content_type")})
@@ -491,13 +579,14 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
             "require_human_approval": payload.get("require_human_approval"),
         }
     )
-    # Hard gate: a comment can never be auto-approved, whatever the caller sent.
-    if content_type == "comment":
-        req_human = True
-        # Comments must be approved through the review path (Feishu card / web
-        # review), never pre-approved with the create payload.
+    # Blog and comment drafts must go through the Feishu/web review path.
+    if platform == "blog" or content_type == "comment":
         status = "pending_review"
     targets = sanitize_target_fields(payload, strict=True)
+    blog_fields = sanitize_blog_fields(payload, strict=True) if platform == "blog" else {}
+    topics = payload.get("topics")
+    if platform == "blog" and topics is None:
+        topics = payload.get("tags")
 
     item: dict[str, Any] = {
         "id": item_id,
@@ -506,9 +595,10 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
         "require_human_approval": req_human,
         "title": title,
         "body": body,
-        "topics": _sanitize_topics(payload.get("topics")),
+        "topics": _sanitize_topics(topics),
         "images": _sanitize_images(payload.get("images")),
         **targets,
+        **blog_fields,
         "scheduled_at": scheduled_at,
         "status": status,
         "created_at": now_str,
@@ -530,7 +620,7 @@ def create_queue_item(orca_dir: str, payload: dict[str, Any], now_cst: datetime 
         doc["items"].append(item)
         _write_raw_unlocked(orca_dir, doc, now=now)
 
-    return _enrich_item(item, now)
+    return _enrich_item(item, now, doc["items"])
 
 
 def update_queue_item(
@@ -549,6 +639,8 @@ def update_queue_item(
         _check_revision(target, payload.get("expected_revision"))
         if target.get("status") not in EDITABLE_STATUSES:
             raise ValueError(f"当前状态 {target.get('status')} 不允许编辑")
+        original = dict(target)
+        was_blog = target.get("platform") == "blog"
         was_comment = resolve_content_type(target) == "comment"
 
         if payload.get("next_cycle") is True:
@@ -561,7 +653,7 @@ def update_queue_item(
                 raise ValueError("下轮排期已变化或稿件尚未过期，请刷新后重试")
             if any(other.get("platform") == target["platform"]
                    and other.get("status") not in ("failed", "rejected", "ai_rejected")
-                   and parse_cst_time(other.get("scheduled_at")) == parse_cst_time(next_at)
+                   and (parse_blog_time if was_blog else parse_cst_time)(other.get("scheduled_at")) == parse_cst_time(next_at)
                    for other in doc["items"]):
                 raise ValueError("同平台该时间已有排期，请通过编辑稿件调整时间")
             _restart_review(target, now)
@@ -578,12 +670,22 @@ def update_queue_item(
             if not body:
                 raise ValueError("正文内容不能为空")
             target["body"] = body
-        if "topics" in payload:
-            target["topics"] = _sanitize_topics(payload["topics"])
+        blog = target.get("platform") == "blog"
+        if blog:
+            fields = {key: payload.get(key, target.get(key)) for key in BLOG_FIELDS}
+            target.update(sanitize_blog_fields(fields, strict=True))
+        elif was_blog:
+            for key in BLOG_FIELDS:
+                target.pop(key, None)
+        if "topics" in payload or (blog and "tags" in payload):
+            target["topics"] = _sanitize_topics(payload.get("topics", payload.get("tags")))
+            if blog:
+                target.pop("tags", None)
         if "images" in payload:
             target["images"] = _sanitize_images(payload["images"])
         if "scheduled_at" in payload:
-            target["scheduled_at"] = normalize_scheduled_at(str(payload["scheduled_at"] or ""))
+            target["scheduled_at"] = (_normalize_blog_schedule(payload["scheduled_at"]) if blog
+                                      else normalize_scheduled_at(str(payload["scheduled_at"] or "")))
         if "strategy_note" in payload:
             target["strategy_note"] = str(payload["strategy_note"] or "").strip()
         if "content_type" in payload:
@@ -603,7 +705,7 @@ def update_queue_item(
         # legacy records edited through this path or the dialogue agent.
         if was_comment and resolve_content_type(target) != "comment":
             raise ValueError("评论稿件不能改为普通帖（否则会绕过人工审批），如需改类型请删除后重建")
-        if resolve_content_type(target) == "comment":
+        if blog or resolve_content_type(target) == "comment":
             target["require_human_approval"] = True
 
         if (resolve_content_type(target) != "comment"
@@ -613,7 +715,7 @@ def update_queue_item(
         # If user edited a previously approved/rejected/failed post and asked to
         # reopen (or the host dialogue guard forces it), restore the review queue.
         # published / ai_reviewing / awaiting_qr remain non-editable via the guard above.
-        if payload.get("reopen") is True and target.get("status") in (
+        if (payload.get("reopen") is True or ((blog or was_blog) and target != original)) and target.get("status") in (
             "approved", "rejected", "ai_rejected", "failed"
         ):
             target["status"] = "pending_review"
@@ -623,7 +725,7 @@ def update_queue_item(
         _write_raw_unlocked(orca_dir, doc, now=now)
         updated = dict(target)
 
-    return _enrich_item(updated, now)
+    return _enrich_item(updated, now, doc["items"])
 
 
 def review_assets(orca_dir, item):
@@ -642,6 +744,9 @@ def review_digest(orca_dir, item):
     # non-comment topics keep their stored digests across this upgrade.
     if str(item.get("content_type") or "").strip().lower() == "comment":
         fields = fields + TARGET_FIELDS
+    if item.get("platform") == "blog":
+        item = {**item, **sanitize_blog_fields(item, strict=True)}
+        fields += BLOG_FIELDS
     digest = hashlib.sha256(json.dumps([item.get(k) for k in fields]).encode())
     for path in review_assets(orca_dir, item):
         digest.update(hashlib.sha256(path.read_bytes()).digest())
@@ -692,7 +797,7 @@ def review_queue_item(
         _write_raw_unlocked(orca_dir, doc, now=now)
         updated = dict(target)
 
-    return _enrich_item(updated, now)
+    return _enrich_item(updated, now, doc["items"])
 
 
 def delete_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None,
@@ -718,7 +823,7 @@ def get_queue_item(orca_dir: str, item_id: str, now_cst: datetime | None = None)
     target = next((it for it in doc.get("items", []) if isinstance(it, dict) and it.get("id") == item_id), None)
     if target is None:
         raise KeyError(f"未找到计划稿: {item_id}")
-    return _enrich_item(target, now)
+    return _enrich_item(target, now, doc["items"])
 
 
 def get_due_items(orca_dir: str, now_cst: datetime | None = None) -> list[dict[str, Any]]:

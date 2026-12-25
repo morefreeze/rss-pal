@@ -187,6 +187,7 @@
               <button type="button" class="segmented-item" data-platform="x" role="tab" aria-selected="false">X</button>
               <button type="button" class="segmented-item" data-platform="jike" role="tab" aria-selected="false">即刻</button>
               <button type="button" class="segmented-item" data-platform="wechat" role="tab" aria-selected="false">公众号</button>
+              <button type="button" class="segmented-item" data-platform="blog" role="tab" aria-selected="false">博客</button>
               <button type="button" class="segmented-item" data-platform="github" role="tab" aria-selected="false">GitHub</button>
             </div>
           </div>
@@ -246,6 +247,7 @@
                 <option value="x_en">X 英文 (@morefreeze)</option>
                 <option value="jike">即刻</option>
                 <option value="wechat">微信公众号（到点写入草稿箱待扫码）</option>
+                <option value="blog">博客 (blog.morefreeze.top)</option>
                 <option value="zhihu">知乎</option>
                 <option value="juejin">掘金</option>
                 <option value="hellogithub">HelloGitHub</option>
@@ -280,6 +282,20 @@
             <p class="muted is-hidden" id="qf-comment-hint" style="font-size:12px;align-self:end">
               评论稿件强制人工审批，未在飞书卡片点「通过」前绝不会外发。
             </p>
+          </div>
+          <div id="qf-blog-fields" class="is-hidden">
+            <div class="form-row-2">
+              <label class="form-field"><span>URL 标识 (slug)</span>
+                <input type="text" id="qf-slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="120" placeholder="rss-fulltext-cleaning" />
+              </label>
+              <label class="form-field"><span>分类</span>
+                <input type="text" id="qf-category" maxlength="100" placeholder="projects" />
+              </label>
+            </div>
+            <label class="form-field"><span>SEO 摘要</span>
+              <input type="text" id="qf-description" maxlength="500" />
+            </label>
+            <p class="muted">博客必须人工审批并等到排期；建议每周 2–3 篇，每天最多 1 篇。</p>
           </div>
           <div id="qf-comment-fields" class="is-hidden">
             <label class="form-field">

@@ -54,6 +54,8 @@ PLATFORM_LABELS = {"x": "X", "x_en": "X 英文 (@morefreeze)", "jike": "即刻",
                    "xiaohongshu": "小红书", "zhihu": "知乎", "juejin": "掘金",
                    "hellogithub": "HelloGitHub", "reddit": "Reddit", "hackernews": "Hacker News",
                    "sspai": "少数派", "v2ex": "V2EX"}
+PLATFORM_LABELS["blog"] = "博客 (blog.morefreeze.top)"
+
 CONTENT_TYPE_LABELS = {"short": "短帖", "long_form": "长文", "comment": "评论"}
 STATUS_LABELS = {"approved": "已通过", "rejected": "已驳回", "pending_review": "待审核",
                  "published": "已发布", "deleted": "已删除"}
@@ -258,6 +260,12 @@ class Feishu:
             elements.extend(comment_target_elements(item))
             elements.append({"tag": "div",
                               "text": plain_text("拟发评论草稿 · 通过后才会对外发送")})
+        if item.get("platform") == "blog":
+            for key, label in (("slug", "URL 标识"), ("category", "分类"), ("description", "SEO 摘要")):
+                value = item.get(key) or ("projects" if key == "category" else "未填写")
+                elements.append({"tag": "div", "text": plain_text(f"{label} · {value}")})
+            for warning in item.get("compliance_warnings") or []:
+                elements.append({"tag": "div", "text": plain_text(f"博客排版预检 · {warning}")})
         body = item["body"]
         if item.get("topics"):
             body += "\n\n" + " ".join("#" + t.lstrip("#") for t in item["topics"])

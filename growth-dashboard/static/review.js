@@ -7,6 +7,7 @@
     x_en: "X 英文 (@morefreeze)",
     jike: "即刻",
     wechat: "微信公众号",
+    blog: "博客 (blog.morefreeze.top)",
     zhihu: "知乎",
     juejin: "掘金",
     hellogithub: "HelloGitHub",
@@ -15,6 +16,8 @@
     sspai: "少数派",
     v2ex: "V2EX",
   };
+
+  const BLOG_FIELDS = [["slug", "URL 标识", 120], ["category", "分类", 100], ["description", "SEO 摘要", 500]];
 
   const COMMENT_TARGET_FIELDS = [
     ["target_url", "目标原帖链接"],
@@ -253,6 +256,8 @@
           ${limit ? " · 标题 " + Array.from(it.title || "").length + "/" + limit + " 字" : ""}
         </div>
         ${targetBlock(it)}
+        ${it.platform === "blog" ? `<dl aria-label="博客元数据">${BLOG_FIELDS.map(([key, label]) =>
+          `<dt>${label}</dt><dd>${esc(it[key] || "未填写")}</dd>`).join("")}</dl>` : ""}
         <div class="prose">${esc(it.body)}</div>
         ${it.topics?.length ? `<p class="tags">${it.topics.map(t => "#" + esc(t)).join("　")}</p>` : ""}
         <div class="row tools">
@@ -282,6 +287,13 @@
               <span>正文</span>
               <textarea id="ef-body" rows="14" required>${esc(it.body || "")}</textarea>
             </label>
+            <fieldset id="ef-blog-fields"${it.platform === "blog" ? "" : " hidden disabled"}>
+              <legend>博客元数据</legend>
+              ${BLOG_FIELDS.map(([key, label, limit]) => `<label class="form-field">
+                <span>${label}</span>
+                <input type="text" id="ef-${key}" maxlength="${limit}" value="${esc(it[key] || "")}"${key === "slug" ? ' pattern="[a-z0-9]+(?:-[a-z0-9]+)*"' : ""} />
+              </label>`).join("")}
+            </fieldset>
             ${comment ? COMMENT_TARGET_FIELDS.map(([key, label]) => `
               <label class="form-field">
                 <span>${label}</span>
@@ -323,6 +335,7 @@
     reload.disabled = open;
     if (!open) {
       byId("inline-edit-form").reset();
+      syncBlogFields();
       message("");
     }
     const target = byId(open ? "ef-body" : "act-edit");
@@ -389,7 +402,13 @@
     byId(open ? "cycle-cancel" : "act-cycle").focus();
   }
 
+  function syncBlogFields() {
+    const fields = byId("ef-blog-fields");
+    fields.hidden = fields.disabled = byId("ef-platform").value !== "blog";
+  }
+
   function bindActions() {
+    byId("ef-platform")?.addEventListener("change", syncBlogFields);
     byId("act-cycle")?.addEventListener("click", () => toggleCycle(byId("cycle-confirm").hidden));
     byId("cycle-cancel")?.addEventListener("click", () => toggleCycle(false));
     byId("cycle-save")?.addEventListener("click", () => {
@@ -409,6 +428,9 @@
         strategy_note: byId("ef-strategy").value.trim(),
         reopen:true,
       };
+      if (payload.platform === "blog") {
+        BLOG_FIELDS.forEach(([key]) => { payload[key] = byId("ef-" + key).value.trim(); });
+      }
       if (isComment(currentItem)) {
         COMMENT_TARGET_FIELDS.forEach(([key]) => {
           const input = byId("ef-" + key);

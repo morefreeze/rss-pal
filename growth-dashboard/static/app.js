@@ -590,6 +590,7 @@
     x_en: "X 英文 (@morefreeze)",
     jike: "即刻",
     wechat: "微信公众号",
+    blog: "博客 (blog.morefreeze.top)",
     zhihu: "知乎",
     juejin: "掘金",
     hellogithub: "HelloGitHub",
@@ -598,6 +599,8 @@
     sspai: "少数派",
     v2ex: "V2EX",
   };
+
+  const BLOG_FIELDS = [["slug", "URL 标识"], ["category", "分类"], ["description", "SEO 摘要"]];
 
   const COMMENT_TARGET_FIELDS = [
     ["target_url", "目标原帖链接"],
@@ -614,7 +617,7 @@
         return { label: "已到点 · 必须人工批准", cls: "state-warn" };
       }
       if (item.require_human_approval) {
-        return { label: "长文 · 待人工批准", cls: "state-warn" };
+        return { label: "待人工批准", cls: "state-warn" };
       }
       return item.is_due
         ? { label: "已到点 · 待 Reviewer 盲审", cls: "state-warn" }
@@ -714,7 +717,7 @@
         const warnings = it.compliance_warnings || [];
         const lintHtml = warnings.length
           ? `<div class="q-meta-box is-warn"><strong>合规预检提示：</strong>${esc(warnings.join("；"))}</div>`
-          : `<div class="q-meta-box is-ok">合规预检通过（无外链/违禁导流词）</div>`;
+          : `<div class="q-meta-box is-ok">合规预检通过</div>`;
 
         const hr = it.human_review || {};
         const hrHtml = hr.reviewed_at
@@ -809,6 +812,8 @@
                   )}</a></div>`
                 : ""
             }
+            ${it.platform === "blog" ? `<div class="q-meta-box">${BLOG_FIELDS.map(([key, label]) =>
+              `<div><strong>${label}：</strong>${esc(it[key] || "未填写")}</div>`).join("")}</div>` : ""}
             <div class="q-body">${esc(it.body)}</div>
             ${topicsHtml}
             ${thumbsHtml}
@@ -851,7 +856,11 @@
       const input = document.getElementById("qf-" + key);
       if (input) input.value = isEdit ? item[key] || "" : "";
     });
+    BLOG_FIELDS.forEach(([key]) => {
+      document.getElementById("qf-" + key).value = isEdit ? item[key] || "" : "";
+    });
     syncQueueCommentFields();
+    syncQueueBlogFields();
     modal.classList.remove("is-hidden");
   }
 
@@ -865,15 +874,21 @@
     if (hint) hint.classList.toggle("is-hidden", !isComment);
   }
 
+  function syncQueueBlogFields() {
+    const show = document.getElementById("qf-platform").value === "blog";
+    document.getElementById("qf-blog-fields").classList.toggle("is-hidden", !show);
+    BLOG_FIELDS.forEach(([key]) => { document.getElementById("qf-" + key).disabled = !show; });
+  }
+
   function closeQueueModal() {
     document.getElementById("queue-modal").classList.add("is-hidden");
   }
 
-  async function submitQueueReview(itemId, decision, note) {
+  async function submitQueueReview(itemId, decision, note, revision) {
     const resp = await fetch(`/api/queue/${encodeURIComponent(itemId)}/review`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision, note: note || "" }),
+      body: JSON.stringify({ decision, note: note || "", expected_revision: revision }),
     });
     const data = await resp.json();
     if (!resp.ok || !data.ok) {
@@ -973,6 +988,7 @@
   });
 
   document.getElementById("qf-content-type")?.addEventListener("change", syncQueueCommentFields);
+  document.getElementById("qf-platform").addEventListener("change", syncQueueBlogFields);
 
   document.getElementById("queue-modal-close").addEventListener("click", closeQueueModal);
   document.getElementById("queue-modal-cancel").addEventListener("click", closeQueueModal);
@@ -1004,6 +1020,9 @@
           if (input) body[key] = input.value.trim();
         });
       }
+    }
+    if (body.platform === "blog") {
+      BLOG_FIELDS.forEach(([key]) => { body[key] = document.getElementById("qf-" + key).value.trim(); });
     }
     submitBtn.disabled = true;
     try {
@@ -1052,19 +1071,19 @@
       }
       if (act === "approve") {
         btn.disabled = true;
-        await submitQueueReview(qid, "approved", "");
+        await submitQueueReview(qid, "approved", "", item?.revision);
         return;
       }
       if (act === "pending") {
         btn.disabled = true;
-        await submitQueueReview(qid, "pending", "");
+        await submitQueueReview(qid, "pending", "", item?.revision);
         return;
       }
       if (act === "reject") {
         const note = window.prompt("可选：填写驳回/修改意见（留空则直接暂缓不发）", (item && item.human_review && item.human_review.note) || "");
         if (note === null) return;
         btn.disabled = true;
-        await submitQueueReview(qid, "rejected", note);
+        await submitQueueReview(qid, "rejected", note, item?.revision);
         return;
       }
       if (act === "delete") {

@@ -52,5 +52,6 @@ log/
 
 # Tooling artifacts
 .playwright-mcp/
+/.orca-workflow/__pycache__/
 
 /review-inbox/

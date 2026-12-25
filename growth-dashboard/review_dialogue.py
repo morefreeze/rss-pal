@@ -390,6 +390,7 @@ ITEM_SNAPSHOT_FIELDS = (
     "id", "platform", "content_type", "status", "scheduled_at", "title", "body",
     "topics", "images", "strategy_note", "human_review", "updated_at",
     "target_url", "target_id", "target_title", "target_context", "target_author",
+    "slug", "category", "description", "compliance_warnings",
 )
 
 
@@ -405,6 +406,16 @@ def _comment_prompt_note(item: dict[str, Any]) -> str:
         "\n- 这是对外评论/回复草稿（`content_type=\"comment\"`），任何外部发送都必须先经审核人在卡片上点「通过」。"
         "\n- 只修改 `body`（拟发评论正文）；`target_url`/`target_title`/`target_context` 等原帖事实信息除非审核人明确要求，否则保持不变。"
         "\n- 严禁自行把 `status` 改为 `approved`：评论通过只能由审核人在卡片或网页上点「通过」。"
+    )
+
+
+def _blog_prompt_note(item: dict[str, Any]) -> str:
+    if item.get("platform") != "blog":
+        return ""
+    return (
+        "\n- 这是博客 (blog.morefreeze.top) 稿件。只用看板 PATCH 改稿，不直接写队列文件。"
+        "可按审核意见修改 `slug`（小写字母/数字/连字符）、`category` 和单行 `description`。"
+        "结合 `compliance_warnings` 检查排版及公众号残留。只能由人工审核通过，且绝不提前发布。"
     )
 
 
@@ -427,10 +438,10 @@ def build_first_prompt(item: dict[str, Any], reviewer_text: str, config: Dialogu
 
 【如何修改稿件】
 - 优先调用看板接口：`PATCH {config.dashboard_url}/api/queue/{item_id}`，`Content-Type: application/json`，请求体只包含需要修改的字段。
-- 也可以直接更新队列文件：`{_queue_path(orca_dir)}`。
+- 非博客稿件也可以直接更新队列文件：`{_queue_path(orca_dir)}`。
 - 如果稿件当前状态是 `approved`、`rejected`、`ai_rejected` 或 `failed`（包括已驳回、或已通过但尚未发布的稿件），修改时务必在请求体中带上 `"reopen": true`，系统会自动把状态转回 `pending_review` 并重新发送审核卡片、停用旧卡片。
 - 如需重绘小红书配图，只能写入 `{orca_dir / 'queue-assets' / item_id}` 目录。
-- 严禁发布稿件，严禁修改其他稿件或与本任务无关的代码/文件。{_comment_prompt_note(item)}
+- 严禁发布稿件，严禁修改其他稿件或与本任务无关的代码/文件。{_comment_prompt_note(item)}{_blog_prompt_note(item)}
 
 【如何回应审核人】
 - 如果对方只是提问、讨论或确认背景：直接用简洁中文回答，**不要修改** `publish-queue.json`。
@@ -458,8 +469,8 @@ def build_followup_prompt(item: dict[str, Any], reviewer_text: str, config: Dial
 
 规则与首轮一致：
 - 纯提问/讨论/确认：简洁中文回答，不要改稿。
-- 需要修改/重写/调排期：用 `PATCH {config.dashboard_url}/api/queue/{item_id}`（或更新 `{_queue_path(orca_dir)}`）；若稿件处于 `approved`/`rejected`/`ai_rejected`/`failed`，务必带 `"reopen": true`。
-- 配图仅可写入 `{orca_dir / 'queue-assets' / item_id}`；严禁发布、严禁动其他稿件或无关代码。{_comment_prompt_note(item)}
+- 需要修改/重写/调排期：用 `PATCH {config.dashboard_url}/api/queue/{item_id}`（仅非博客稿件也可更新 `{_queue_path(orca_dir)}`）；若稿件处于 `approved`/`rejected`/`ai_rejected`/`failed`，务必带 `"reopen": true`。
+- 配图仅可写入 `{orca_dir / 'queue-assets' / item_id}`；严禁发布、严禁动其他稿件或无关代码。{_comment_prompt_note(item)}{_blog_prompt_note(item)}
 - 若状态为 `published`/`ai_reviewing`/`awaiting_qr`，不要修改并说明原因。
 修改完成后用简洁中文总结改动点。"""
 

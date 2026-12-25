@@ -55,6 +55,8 @@ def _detect_platform_key(platform_text: str) -> str:
     lower = platform_text.lower()
     if "小红书" in platform_text or "xhs" in lower:
         return "xiaohongshu"
+    if "博客" in platform_text or "blog" in lower:
+        return "blog"
     if "微信" in platform_text or "公众号" in platform_text or "wechat" in lower:
         return "wechat"
     if "即刻" in platform_text or "jike" in lower:
