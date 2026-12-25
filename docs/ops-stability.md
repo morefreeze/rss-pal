@@ -60,6 +60,8 @@ Configure these in `.env`; Compose passes them to API and worker:
 | `OPS_ALERT_SMTP_FROM` | sender mailbox |
 | `OPS_ALERT_SMTP_TO` | comma-separated recipient mailboxes |
 | `OPS_ALERT_SMTP_TLS_MODE` | `starttls` or `tls`; no plaintext fallback |
+| `OPS_ORCA_WEBHOOK_URL` | empty disables Orca forwarding; HTTPS required (loopback HTTP only for test stubs); the URL carries a key and is never logged |
+| `OPS_ORCA_WEBHOOK_CHAT_ID` | required group `chat_id`; without it forwarding stays disabled even when the URL is set |
 
 Unconfigured channels are no-op. An invalid channel is logged and disabled
 without affecting service startup or the other channels. TLS certificates are
@@ -97,6 +99,39 @@ fragment or path prefix), except loopback HTTP for local stubs. Recipient IDs
 must belong to that app's tenant and match the configured ID type. Webhook
 (`feishu`), app (`feishu_app`) and SMTP (`smtp`) can all operate together with
 independent delivery state.
+
+## Orca real-time forwarding (`orca`)
+
+The optional `orca` channel forwards ops alert notices to an Orca webhook
+automation so the watched Feishu group can be watched without polling. It is a
+separate channel with its own delivery state, 5s request timeout and circuit
+breaker (three consecutive failures suspend forwarding for five minutes), so an
+Orca outage can never delay or fail Feishu, webhook or SMTP delivery.
+
+Forwarding is fail-closed in two layers. The server only forwards when the
+notice belongs to the `feishu_app` channel and its effective recipient resolves
+to `chat_id == OPS_ORCA_WEBHOOK_CHAT_ID`; a personal `open_id` target, another
+group, an unreadable recipient and the `/setting` `feishu_setting_test` alert are
+all declined. Declined notices are skipped through `Dispatcher`'s optional
+`ChannelFilter` hook, which records no cooldown and no delivery, so `orca` never
+emits a recovery for an alert it never sent. Feedback, `/mihomo` cards, the
+Mihomo traffic guard and growth-review messages never pass through this channel
+because they do not use the ops alert dispatcher. The second layer lives in the
+automation itself: it filters `body.kind = ops_alert`, `body.chat_id`,
+`body.event_type` and `body.rule`.
+
+The payload is flat JSON (`Content-Type: application/json`) with
+`kind` (`ops_alert`), `chat_id`, `chat_name`, `event_type` (`alert`,
+`recovered` or `window_cleared`), `rule`, `rule_family`, `severity`, `process`,
+`title`, `message`, `value`, `threshold`, `dedupe_key`, `occurred_at` (RFC3339
+UTC) and `text` (the exact Feishu body). `window_cleared` mirrors the Feishu
+`WINDOW CLEARED` wording: a 0/0 statistics window is not a verified recovery.
+Errors never include the webhook URL or its path key; only the host may appear
+in the suspension log line.
+
+Both API and worker run their own dispatcher, so resource alerts (`disk_free`,
+`memory_usage`) can be forwarded once per process; the payload's `process` and
+`dedupe_key` fields let the automation distinguish them.
 
 Cooldown is per process, channel and alert code, and starts only on successful
 delivery. Failed/unattempted notifications retry on the next sampling cycle

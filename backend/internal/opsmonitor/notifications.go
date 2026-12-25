@@ -53,6 +53,13 @@ type AlertChannel interface {
 	Send(context.Context, Notice) error
 }
 
+// ChannelFilter lets a channel decline a notice before delivery. Declining is
+// not a delivery failure: no cooldown is recorded and no recovery is emitted,
+// because that alert was never sent through the channel.
+type ChannelFilter interface {
+	Applies(context.Context, Notice) (bool, error)
+}
+
 type FeishuChannel struct {
 	URL, Secret string
 	Client      *http.Client
@@ -203,8 +210,23 @@ func alertChannels() (map[string]AlertChannel, []string) {
 func alertChannelsWithTargetStore(store FeishuTargetStore) (map[string]AlertChannel, []string) {
 	channels := map[string]AlertChannel{}
 	issues := []string{}
-	if app, issue := NewFeishuAppChannelFromEnv(store); app != nil {
+	app, appIssue := NewFeishuAppChannelFromEnv(store)
+	if app != nil {
 		channels["feishu_app"] = app
+	} else if appIssue != "" {
+		issues = append(issues, appIssue)
+	}
+	// Orca forwarding reuses the Feishu app recipient resolution so it can only
+	// ever forward the alerts that already target the configured alert group.
+	var orcaResolve func(context.Context) (FeishuTarget, error)
+	if app != nil {
+		orcaResolve = func(ctx context.Context) (FeishuTarget, error) {
+			target, _, err := app.ResolveTarget(ctx)
+			return target, err
+		}
+	}
+	if orca, issue := NewOrcaWebhookChannelFromEnv(orcaResolve); orca != nil {
+		channels["orca"] = orca
 	} else if issue != "" {
 		issues = append(issues, issue)
 	}
@@ -335,7 +357,13 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, current evalu
 					errs = append(errs, ctx.Err())
 					return
 				}
-				err := d.send(ctx, ch, Notice{Process: process, Alert: a, At: now})
+				n := Notice{Process: process, Alert: a, At: now}
+				if !d.applies(ctx, ch, n) {
+					st.alert = a
+					states[code] = st
+					continue
+				}
+				err := d.send(ctx, ch, n)
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", name, err))
 				} else {
@@ -357,7 +385,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, current evalu
 						errs = append(errs, ctx.Err())
 						return
 					}
-					if err := d.send(ctx, ch, Notice{Process: process, Alert: st.alert, Recovered: true, At: now, current: v.observation}); err != nil {
+					n := Notice{Process: process, Alert: st.alert, Recovered: true, At: now, current: v.observation}
+					if !d.applies(ctx, ch, n) {
+						continue
+					}
+					if err := d.send(ctx, ch, n); err != nil {
 						errs = append(errs, fmt.Errorf("%s: %w", name, err))
 						states[code] = st
 					} else {
@@ -376,6 +408,18 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, current evalu
 		errs = append(errs, (<-results)...)
 	}
 	return errs
+}
+
+// applies reports whether the channel accepts the notice. A filter error is
+// treated as "cannot prove applicability" and the notice stays undelivered,
+// which keeps recovery notices off a channel that never saw the alert.
+func (d *Dispatcher) applies(ctx context.Context, ch AlertChannel, n Notice) bool {
+	filter, ok := ch.(ChannelFilter)
+	if !ok {
+		return true
+	}
+	applies, err := filter.Applies(ctx, n)
+	return err == nil && applies
 }
 
 func (d *Dispatcher) send(ctx context.Context, ch AlertChannel, n Notice) error {
