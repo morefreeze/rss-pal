@@ -101,11 +101,25 @@ func (c *recordingChannel) Send(_ context.Context, n Notice) error {
 	}
 	return nil
 }
+func firingRules(alerts ...Alert) evaluations {
+	e := evaluations{}
+	for _, a := range alerts {
+		e.measure(a, true, nil)
+	}
+	return e
+}
+
+func healthyRule(code string, value float64) evaluations {
+	e := evaluations{}
+	e.measure(Alert{Code: code, Value: value}, false, nil)
+	return e
+}
+
 func TestDispatcherCooldownRecoveryAndChannelIsolation(t *testing.T) {
 	good, bad := &recordingChannel{}, &recordingChannel{fail: true}
 	d := Dispatcher{Channels: map[string]AlertChannel{"good": good, "bad": bad}, Cooldown: time.Hour}
 	now := time.Now()
-	alerts := []Alert{{Code: "memory_usage", Value: 1}}
+	alerts := firingRules(Alert{Code: "memory_usage", Value: 1})
 	if len(d.Dispatch(context.Background(), "api", alerts, now)) != 1 {
 		t.Fatal("failure not returned")
 	}
@@ -118,12 +132,12 @@ func TestDispatcherCooldownRecoveryAndChannelIsolation(t *testing.T) {
 	if len(good.notices) != 1 || len(bad.notices) != 11 {
 		t.Fatal("cooldown or race")
 	}
-	d.Dispatch(context.Background(), "api", nil, now.Add(2*time.Minute))
+	d.Dispatch(context.Background(), "api", healthyRule("memory_usage", .5), now.Add(2*time.Minute))
 	if len(good.notices) != 2 || !good.notices[1].Recovered || len(bad.notices) != 11 {
 		t.Fatal("recovery delivery")
 	}
 	d.Dispatch(context.Background(), "api", alerts, now.Add(3*time.Minute))
-	d.Dispatch(context.Background(), "api", nil, now.Add(4*time.Minute))
+	d.Dispatch(context.Background(), "api", healthyRule("memory_usage", .5), now.Add(4*time.Minute))
 	if len(good.notices) != 2 {
 		t.Fatal("flapping bypassed cooldown")
 	}
@@ -137,8 +151,8 @@ func TestRecoveryNoticeLabelsPreviousAlertValue(t *testing.T) {
 	channel := &recordingChannel{}
 	d := Dispatcher{Channels: map[string]AlertChannel{"test": channel}}
 	now := time.Now()
-	d.Dispatch(context.Background(), "api", []Alert{{Code: "quota_interactive", Message: "今日额度已接近上限", Value: .9849, Threshold: .9}}, now)
-	d.Dispatch(context.Background(), "api", nil, now.Add(time.Minute))
+	d.Dispatch(context.Background(), "api", firingRules(Alert{Code: "quota_interactive", Message: "今日额度已接近上限", Value: .9849, Threshold: .9}), now)
+	d.Dispatch(context.Background(), "api", healthyRule("quota_interactive", .3), now.Add(time.Minute))
 	if len(channel.notices) != 2 {
 		t.Fatalf("notices=%+v", channel.notices)
 	}
@@ -146,7 +160,7 @@ func TestRecoveryNoticeLabelsPreviousAlertValue(t *testing.T) {
 	if !strings.Contains(active, "\nvalue=0.9849 threshold=0.9\n") {
 		t.Fatalf("active notice: %q", active)
 	}
-	if !strings.Contains(recovery, "\ncurrent_value=unavailable previous_alert_value=0.9849 previous_threshold=0.9\n") || !strings.Contains(recovery, "上次告警：今日额度已接近上限") {
+	if !strings.Contains(recovery, "\ncurrent_value=0.3 previous_alert_value=0.9849 previous_threshold=0.9\n") || !strings.Contains(recovery, "上次告警：今日额度已接近上限") {
 		t.Fatalf("recovery notice misrepresents previous value: %q", recovery)
 	}
 }
@@ -187,7 +201,7 @@ func TestSlowSMTPDoesNotExhaustFeishuOrLaterNoticeBudgets(t *testing.T) {
 		"smtp":   &SMTPChannel{Host: host, Port: port, Mode: "starttls"},
 		"feishu": &FeishuChannel{URL: server.URL},
 	}, Cooldown: 30 * time.Minute, DeliveryTimeout: 250 * time.Millisecond}
-	alerts := []Alert{{Code: "disk_free"}, {Code: "memory_usage"}}
+	alerts := firingRules(Alert{Code: "disk_free"}, Alert{Code: "memory_usage"})
 	now := time.Now()
 	done := make(chan []error, 1)
 	go func() { done <- d.Dispatch(context.Background(), "api", alerts, now) }()
@@ -220,7 +234,7 @@ func TestCanceledDispatchDoesNotConsumeCooldown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	now := time.Now()
-	alerts := []Alert{{Code: "disk_free"}, {Code: "memory_usage"}}
+	alerts := firingRules(Alert{Code: "disk_free"}, Alert{Code: "memory_usage"})
 	d.Dispatch(ctx, "api", alerts, now)
 	if len(ch.notices) != 0 {
 		t.Fatal("canceled dispatch attempted delivery")

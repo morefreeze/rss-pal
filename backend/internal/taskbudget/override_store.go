@@ -185,11 +185,21 @@ func applyBucketOverride(p Policy, l BucketLimits) Policy {
 // EffectivePolicies clones base Policies and applies cached/DB overrides for
 // allowed buckets. On DB error, it gracefully falls back to base Policies.
 func (s *OverrideStore) EffectivePolicies(ctx context.Context) Policies {
-	out := s.BasePolicies()
-	overrides, ok := s.getOverridesCached(ctx)
-	if !ok || len(overrides) == 0 {
-		return out
+	policies, ok := s.ObservedPolicies(ctx)
+	if !ok {
+		return s.BasePolicies()
 	}
+	return policies
+}
+
+// ObservedPolicies never substitutes defaults for an unavailable override store.
+// Admission may fail open to defaults, but the monitor must not infer recovery.
+func (s *OverrideStore) ObservedPolicies(ctx context.Context) (Policies, bool) {
+	overrides, ok := s.getOverridesCached(ctx)
+	if !ok {
+		return nil, false
+	}
+	out := s.BasePolicies()
 	for bucket, limits := range overrides {
 		if !IsEditableBucket(bucket) {
 			continue
@@ -198,7 +208,7 @@ func (s *OverrideStore) EffectivePolicies(ctx context.Context) Policies {
 			out[bucket] = applyBucketOverride(basePolicy, limits)
 		}
 	}
-	return out
+	return out, true
 }
 
 // EffectivePolicy returns the live effective Policy for a single bucket.

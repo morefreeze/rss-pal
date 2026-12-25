@@ -23,7 +23,7 @@ func TestExploreHealthEligibilityAndSharedProgress(t *testing.T) {
 	exec(`INSERT INTO recommended_feeds(id,url,normalized_url,title,category,language,feed_type) VALUES(900,'https://health/feed','https://health/feed','health','tech','en','rss'); INSERT INTO explore_fetch_queue(source_id,task_type,created_at,not_before) VALUES(900,'validate_source',now()-interval '30 days',now()-interval '1 minute')`)
 	snapshot := func(status string) Response {
 		t.Helper()
-		r := Response{GeneratedAt: now}
+		r := Response{GeneratedAt: now, evaluations: evaluations{}}
 		if err := svc.queues(ctx, &r); err != nil {
 			t.Fatal(err)
 		}

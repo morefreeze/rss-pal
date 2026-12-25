@@ -3,6 +3,7 @@ package opsmonitor
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -91,48 +92,64 @@ var aiHealthQueries = []struct{ task, recent, terminal string }{
 
 func collectAI(ctx context.Context, db *sql.DB, now time.Time) ([]AIHealth, error) {
 	result := []AIHealth{}
+	var failures []error
 	for _, q := range aiHealthQueries {
 		m := AIHealth{Task: q.task}
 		if err := db.QueryRowContext(ctx, q.recent, now.Add(-time.Hour), now).Scan(&m.Completed, &m.Failed); err != nil {
-			return nil, err
+			failures = append(failures, err)
+			continue
 		}
 		if err := db.QueryRowContext(ctx, q.terminal, now).Scan(&m.TerminalFailed); err != nil {
-			return nil, err
+			failures = append(failures, err)
+			continue
 		}
 		if m.Completed > 0 {
 			m.FailureRatio = float64(m.Failed) / float64(m.Completed)
 		}
 		result = append(result, m)
 	}
-	return result, nil
+	return result, errors.Join(failures...)
 }
 
-// Conservative fixed defaults keep the first deployment usable without tuning.
-func stabilityAlerts(m Stability) []Alert {
-	a := []Alert{}
-	for _, ai := range m.AI {
-		if ai.Completed >= 5 && ai.FailureRatio >= .2 {
-			a = append(a, Alert{"ai_failure_" + ai.Task, "warning", fmt.Sprintf("%s 最近一小时任务失败率达到 20%%（失败 %d / 完成 %d，重试耗尽 %d 个）", ai.Task, ai.Failed, ai.Completed, ai.TerminalFailed), ai.FailureRatio, .2})
-		}
-		if ai.TerminalFailed > 0 {
-			a = append(a, Alert{"ai_terminal_" + ai.Task, "warning", fmt.Sprintf("%s 存在 %d 个重试耗尽任务（已跳过，不阻塞后续任务）", ai.Task, ai.TerminalFailed), float64(ai.TerminalFailed), 1})
+// Firing needs sufficient samples; recovery also needs evidence, not merely
+// the disappearance of a firing rule from a snapshot.
+func stabilityEvaluations(m Stability) evaluations {
+	e := evaluations{}
+	if m.AIStatus == "available" || m.AIStatus == "partial" {
+		for _, ai := range m.AI {
+			if ai.Completed >= 5 || ai.Failed == 0 {
+				var ratio float64
+				if ai.Completed > 0 {
+					ratio = float64(ai.Failed) / float64(ai.Completed)
+				}
+				e.measure(Alert{"ai_failure_" + ai.Task, "warning", fmt.Sprintf("%s 最近一小时任务失败率达到 20%%（失败 %d / 完成 %d，重试耗尽 %d 个）", ai.Task, ai.Failed, ai.Completed, ai.TerminalFailed), ratio, .2}, ai.Completed >= 5 && ratio >= .2, &observationSamples{completed: ai.Completed, failed: ai.Failed, unit: "完成"})
+			}
+			e.measure(Alert{"ai_terminal_" + ai.Task, "warning", fmt.Sprintf("%s 存在 %d 个重试耗尽任务（已跳过，不阻塞后续任务）", ai.Task, ai.TerminalFailed), float64(ai.TerminalFailed), 1}, ai.TerminalFailed > 0, nil)
 		}
 	}
 	for name, p := range m.Pools {
-		if p.MaxOpen > 0 && float64(p.InUse)/float64(p.MaxOpen) >= .9 {
-			a = append(a, Alert{"db_pool_" + name, "warning", "数据库连接池使用率达到 90%", float64(p.InUse) / float64(p.MaxOpen), .9})
+		if p.MaxOpen > 0 {
+			ratio := float64(p.InUse) / float64(p.MaxOpen)
+			e.measure(Alert{"db_pool_" + name, "warning", "数据库连接池使用率达到 90%", ratio, .9}, ratio >= .9, nil)
 		}
 	}
 	if m.DiskFreeRatio == nil {
-		a = append(a, Alert{"disk_unavailable", "warning", "无法采集数据目录磁盘水位", 1, 1})
-	} else if *m.DiskFreeRatio <= .1 {
-		a = append(a, Alert{"disk_free", "critical", fmt.Sprintf("数据目录 %s 可用空间不足 10%%", m.DiskPath), *m.DiskFreeRatio, .1})
+		e.measure(Alert{"disk_unavailable", "warning", "无法采集数据目录磁盘水位", 1, 1}, true, nil)
+	} else {
+		e.measure(Alert{"disk_unavailable", "warning", "", 0, 1}, false, nil)
+		e.measure(Alert{"disk_free", "critical", fmt.Sprintf("数据目录 %s 可用空间不足 10%%", m.DiskPath), *m.DiskFreeRatio, .1}, *m.DiskFreeRatio <= .1, nil)
 	}
-	if m.CgroupBytes != nil && m.CgroupLimit != nil && float64(*m.CgroupBytes)/float64(*m.CgroupLimit) >= .9 {
-		a = append(a, Alert{"memory_usage", "warning", "容器内存使用率达到 90%", float64(*m.CgroupBytes) / float64(*m.CgroupLimit), .9})
+	if m.CgroupBytes != nil && m.CgroupLimit != nil && *m.CgroupLimit > 0 {
+		ratio := float64(*m.CgroupBytes) / float64(*m.CgroupLimit)
+		e.measure(Alert{"memory_usage", "warning", "容器内存使用率达到 90%", ratio, .9}, ratio >= .9, nil)
 	}
-	if m.AIStatus == "unavailable" {
-		a = append(a, Alert{"ai_metrics_unavailable", "warning", "AI 任务状态采集失败", 1, 1})
+	if m.AIStatus != "not_collected" && m.AIStatus != "" {
+		missing := m.AIStatus != "available"
+		var value float64
+		if missing {
+			value = 1
+		}
+		e.measure(Alert{"ai_metrics_unavailable", "warning", "AI 任务状态采集失败", value, 1}, missing, nil)
 	}
-	return a
+	return e
 }

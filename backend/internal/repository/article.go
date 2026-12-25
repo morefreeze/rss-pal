@@ -100,7 +100,7 @@ type ArticleRepository struct {
 	// tocDB is the app pool used for the autonomous article-TOC lease and cache
 	// writes. It stays off summaryDB on purpose: summaryDB is the bypass pool
 	// (admin connection) and these writes must remain subject to RLS.
-	tocDB        *sql.DB
+	tocDB *sql.DB
 	// imageBaseDir is the root for PDF clip image storage. Callers that
 	// need Delete() to clean image dirs MUST call SetImageBaseDir at
 	// startup. Forgetting silently turns image cleanup into a no-op.
@@ -952,7 +952,7 @@ func (r *ArticleRepository) GetArticlesForTopicExtraction(limit int) ([]model.Ar
 	return r.scanArticleNoFeedTitle(rows)
 }
 
-func (r *ArticleRepository) GetArticlesWithoutSummary(limit int) ([]model.Article, error) {
+func (r *ArticleRepository) GetArticlesWithoutSummary(ctx context.Context, limit int) ([]model.Article, error) {
 	query := `
 		WITH owner_activity AS (SELECT f.owner_id, MAX(j.updated_at) AS last_served FROM article_summary_jobs j JOIN articles a ON a.id=j.article_id JOIN feeds f ON f.id=a.feed_id GROUP BY f.owner_id), eligible AS (
  SELECT articles.id AS article_id, articles.fetched_at AS rank_fetched, ROW_NUMBER() OVER (PARTITION BY f.owner_id ORDER BY articles.fetched_at DESC, articles.id DESC) AS owner_turn, activity.last_served
@@ -977,7 +977,7 @@ func (r *ArticleRepository) GetArticlesWithoutSummary(limit int) ([]model.Articl
  FROM articles JOIN picked ON picked.article_id=articles.id
  ORDER BY picked.owner_turn, picked.last_served NULLS FIRST, articles.fetched_at DESC, articles.id DESC
 	`
-	rows, err := r.db.Query(query, limit, MaxAutomaticAIAttempts)
+	rows, err := r.db.QueryContext(ctx, query, limit, MaxAutomaticAIAttempts)
 	if err != nil {
 		return nil, err
 	}

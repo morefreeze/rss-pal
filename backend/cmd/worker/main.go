@@ -279,6 +279,11 @@ func main() {
 		func(ctx context.Context) {
 			runFetchCycle(ctx, cfg, articleRepo, prefRepo, contentFetcher, summarizer, transcriptFetcher, autoTagger)
 		},
+		func(ctx context.Context) {
+			if summarizer != nil {
+				backfillSummaries(ctx, cfg, articleRepo, summarizer)
+			}
+		},
 	)
 }
 
@@ -296,7 +301,6 @@ func runFetchCycle(ctx context.Context, cfg *config.Config, articleRepo *reposit
 		backfillTranscripts(ctx, articleRepo, transcriptFetcher)
 	}
 	if summarizer != nil {
-		backfillSummaries(ctx, cfg, articleRepo, summarizer)
 		runClassifyCycle(ctx, articleRepo, prefRepo, summarizer, autoTagger)
 	}
 
@@ -358,9 +362,11 @@ func asyncSummarize(summarizer *ai.Summarizer, articleRepo *repository.ArticleRe
 }
 
 func backfillSummaries(ctx context.Context, cfg *config.Config, articleRepo *repository.ArticleRepository, summarizer *ai.Summarizer) {
-	articles, err := articleRepo.GetArticlesWithoutSummary(maxBackfillPerCycle)
+	articles, err := articleRepo.GetArticlesWithoutSummary(ctx, maxBackfillPerCycle)
 	if err != nil {
-		log.Printf("Failed to get articles without summary: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("Failed to get articles without summary: %v", err)
+		}
 		return
 	}
 
@@ -379,7 +385,11 @@ func backfillSummaries(ctx context.Context, cfg *config.Config, articleRepo *rep
 		wg.Add(1)
 		go func(article *model.Article) {
 			defer wg.Done()
-			sumSem <- struct{}{}
+			select {
+			case sumSem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sumSem }()
 			ownerCtx, ownerErr := articleRepo.TaskContext(ctx, article.ID)
 			if ownerErr != nil {

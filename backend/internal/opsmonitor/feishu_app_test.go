@@ -117,7 +117,7 @@ func TestFeishuAppRejectsErrorsWithoutLeakingCredentials(t *testing.T) {
 				defer srv.Close()
 				ch := configuredFeishuApp(t, srv.URL)
 				d := Dispatcher{Channels: map[string]AlertChannel{"feishu_app": ch}}
-				errs := d.Dispatch(context.Background(), "api", []Alert{{Code: "disk_free"}}, time.Now())
+				errs := d.Dispatch(context.Background(), "api", firingRules(Alert{Code: "disk_free"}), time.Now())
 				if len(errs) != 1 {
 					t.Fatalf("expected rejection, got %v", errs)
 				}
@@ -162,14 +162,14 @@ func TestFeishuAppFailureDoesNotSuppressOtherChannels(t *testing.T) {
 			d := Dispatcher{Channels: map[string]AlertChannel{"feishu_app": ch, "feishu": &FeishuChannel{URL: webhook.URL}, "smtp": smtp}, DeliveryTimeout: 100 * time.Millisecond, Cooldown: time.Hour}
 			now := time.Now()
 			for i := range 2 {
-				if errs := d.Dispatch(context.Background(), "api", []Alert{{Code: "disk_free"}}, now.Add(time.Duration(i)*time.Minute)); len(errs) != 1 {
+				if errs := d.Dispatch(context.Background(), "api", firingRules(Alert{Code: "disk_free"}), now.Add(time.Duration(i)*time.Minute)); len(errs) != 1 {
 					t.Fatalf("app failure missing: %v", errs)
 				}
 			}
 			if attempts.Load() != 2 || webhookCalls.Load() != 1 || len(smtp.notices) != 1 {
 				t.Fatal("retry or independent cooldown broken")
 			}
-			if errs := d.Dispatch(context.Background(), "api", nil, now.Add(2*time.Minute)); len(errs) != 0 {
+			if errs := d.Dispatch(context.Background(), "api", healthyRule("disk_free", .5), now.Add(2*time.Minute)); len(errs) != 0 {
 				t.Fatal(errs)
 			}
 			if attempts.Load() != 2 || webhookCalls.Load() != 2 || len(smtp.notices) != 2 || !smtp.notices[1].Recovered {

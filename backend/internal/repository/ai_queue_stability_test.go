@@ -46,7 +46,7 @@ func TestAIQueuesFairAcrossOwnersAndRounds(t *testing.T) {
 				var rows []model.Article
 				var err error
 				if queue == "summary" {
-					rows, err = repo.GetArticlesWithoutSummary(2)
+					rows, err = repo.GetArticlesWithoutSummary(t.Context(), 2)
 				} else {
 					rows, err = repo.FindArticlesNeedingClassification(2)
 				}
@@ -104,7 +104,7 @@ func TestSummaryAutomaticRetryCapAndManualReset(t *testing.T) {
 	if err != nil || job.State != "failed" || job.RetryAt != nil {
 		t.Fatalf("terminal job %+v %v", job, err)
 	}
-	rows, err := repo.GetArticlesWithoutSummary(10)
+	rows, err := repo.GetArticlesWithoutSummary(t.Context(), 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("exhausted work reselected: %+v %v", rows, err)
 	}
@@ -344,7 +344,7 @@ func TestContentFilteredArticlesAreSkippedWithoutTerminalExhaustion(t *testing.T
 	if err != nil || job == nil || job.State != "skipped" || job.RetryAt != nil || job.LastError == "" {
 		t.Fatalf("skipped summary job=%+v err=%v", job, err)
 	}
-	if rows, err := repo.GetArticlesWithoutSummary(10); err != nil || len(rows) != 0 {
+	if rows, err := repo.GetArticlesWithoutSummary(t.Context(), 10); err != nil || len(rows) != 0 {
 		t.Fatalf("skipped summary reselected by backfill: %+v %v", rows, err)
 	}
 	if _, err := repo.ClaimSummary(context.Background(), id, false); !errors.Is(err, ErrSummaryInProgress) {
@@ -398,7 +398,7 @@ func TestAutoAIBackfillSkipsArticlesOlderThanSevenDays(t *testing.T) {
  VALUES($1,'old','https://old.example/1',repeat('body ',30),(now() AT TIME ZONE 'UTC')-interval '15 days',now()) RETURNING id`, feed).Scan(&oldID); err != nil {
 		t.Fatal(err)
 	}
-	sumRows, err := repo.GetArticlesWithoutSummary(10)
+	sumRows, err := repo.GetArticlesWithoutSummary(t.Context(), 10)
 	if err != nil || len(sumRows) != 1 || sumRows[0].ID != recentID {
 		t.Fatalf("summary backfill picked old article: %+v err=%v", sumRows, err)
 	}

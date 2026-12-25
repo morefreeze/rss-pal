@@ -29,6 +29,20 @@ func TestResourceCollection(t *testing.T) {
 	}
 }
 
+func TestAIHealthQueryFailureOnlyFreezesAffectedTask(t *testing.T) {
+	db, done := testdb.New(t)
+	defer done()
+	s := NewService(db, DefaultConfig(), nil)
+	if _, err := db.Exec(`ALTER TABLE article_summary_jobs RENAME TO test_unreadable_summary_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	m := s.stability(t.Context())
+	e := stabilityEvaluations(m)
+	if m.AIStatus != "partial" || e["ai_failure_summary"].state != unknown || e["ai_terminal_summary"].state != unknown || e["ai_failure_classification"].state != healthy || e["ai_metrics_unavailable"].state != firing {
+		t.Fatalf("wrong evaluation of partial AI telemetry: %+v %+v", m, e)
+	}
+}
+
 func TestAIHealthQueryPlansAvoidHistoricalSuccesses(t *testing.T) {
 	db, done := testdb.New(t)
 	defer done()
@@ -165,8 +179,8 @@ func TestCgroupVersionsAndUnlimited(t *testing.T) {
 func TestStabilityThresholds(t *testing.T) {
 	free := .1
 	used, limit := uint64(90), uint64(100)
-	m := Stability{AI: []AIHealth{{Task: "summary", Completed: 5, Failed: 1, FailureRatio: .2, TerminalFailed: 3}}, Pools: map[string]PoolHealth{"api": {InUse: 9, MaxOpen: 10}}, DiskFreeRatio: &free, CgroupBytes: &used, CgroupLimit: &limit}
-	a := stabilityAlerts(m)
+	m := Stability{AIStatus: "available", AI: []AIHealth{{Task: "summary", Completed: 5, Failed: 1, FailureRatio: .2, TerminalFailed: 3}}, Pools: map[string]PoolHealth{"api": {InUse: 9, MaxOpen: 10}}, DiskFreeRatio: &free, CgroupBytes: &used, CgroupLimit: &limit}
+	a := stabilityEvaluations(m).firingAlerts()
 	if len(a) != 5 {
 		t.Fatalf("boundary alerts %+v", a)
 	}
@@ -188,12 +202,12 @@ func TestStabilityThresholds(t *testing.T) {
 	m.AI[0].Completed = 4
 	m.AI[0].TerminalFailed = 0
 	m.Pools["api"] = PoolHealth{InUse: 8, MaxOpen: 10}
-	if a := stabilityAlerts(m); len(a) != 0 {
+	if a := stabilityEvaluations(m).firingAlerts(); len(a) != 0 {
 		t.Fatalf("below threshold %+v", a)
 	}
 	m.DiskFreeRatio = nil
 	m.AIStatus = "unavailable"
-	if a := stabilityAlerts(m); len(a) != 2 {
+	if a := stabilityEvaluations(m).firingAlerts(); len(a) != 2 {
 		t.Fatalf("missing metrics %+v", a)
 	}
 }
@@ -206,8 +220,7 @@ func TestUnknownResourcesDoNotRecoverAPIOrWorkerIncidents(t *testing.T) {
 			free, used, limit := .05, uint64(95), uint64(100)
 			m := Stability{Process: process, DiskFreeRatio: &free, CgroupBytes: &used, CgroupLimit: &limit}
 			now := time.Now()
-			previous := stabilityAlerts(m)
-			d.Dispatch(context.Background(), process, previous, now)
+			d.Dispatch(context.Background(), process, stabilityEvaluations(m), now)
 			if len(ch.notices) != 2 {
 				t.Fatal("missing initial incidents")
 			}
@@ -216,16 +229,14 @@ func TestUnknownResourcesDoNotRecoverAPIOrWorkerIncidents(t *testing.T) {
 			m.DiskFreeRatio = nil
 			m.CgroupBytes = nil
 			m.CgroupLimit = nil
-			previous = retainUnknownIncidents(m, stabilityAlerts(m), previous)
-			d.Dispatch(context.Background(), process, previous, now.Add(time.Minute))
+			d.Dispatch(context.Background(), process, stabilityEvaluations(m), now.Add(time.Minute))
 			for _, n := range ch.notices {
 				if n.Recovered {
 					t.Fatalf("false recovery on unavailable sample: %+v", n)
 				}
 			}
 			// Unknown observations persist across more than one sample.
-			previous = retainUnknownIncidents(m, stabilityAlerts(m), previous)
-			d.Dispatch(context.Background(), process, previous, now.Add(2*time.Minute))
+			d.Dispatch(context.Background(), process, stabilityEvaluations(m), now.Add(2*time.Minute))
 			for _, n := range ch.notices {
 				if n.Recovered {
 					t.Fatal("false recovery on repeated unavailable sample")
@@ -236,8 +247,7 @@ func TestUnknownResourcesDoNotRecoverAPIOrWorkerIncidents(t *testing.T) {
 			m.DiskFreeRatio = &free
 			m.CgroupBytes = &used
 			m.CgroupLimit = &limit
-			current := retainUnknownIncidents(m, stabilityAlerts(m), previous)
-			d.Dispatch(context.Background(), process, current, now.Add(3*time.Minute))
+			d.Dispatch(context.Background(), process, stabilityEvaluations(m), now.Add(3*time.Minute))
 			recovered := map[string]int{}
 			for _, n := range ch.notices {
 				if n.Recovered {

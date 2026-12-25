@@ -9,11 +9,11 @@ import (
 	"github.com/bytedance/rss-pal/internal/model"
 )
 
-// Each loop owns its ticker and runs at most one cycle at a time. Slow content
-// backfills cannot delay subscription checks, and cancellation joins both loops.
-func runWorkerLoops(ctx context.Context, interval time.Duration, subscriptions, backfill func(context.Context)) {
+// Each loop owns its ticker and runs at most one cycle at a time. Content
+// refetch cannot delay subscription checks or summary retries; shutdown joins them all.
+func runWorkerLoops(ctx context.Context, interval time.Duration, subscriptions, maintenance, summaries func(context.Context)) {
 	var loops sync.WaitGroup
-	for _, cycle := range []func(context.Context){subscriptions, backfill} {
+	for _, cycle := range []func(context.Context){subscriptions, maintenance, summaries} {
 		loops.Add(1)
 		go func(cycle func(context.Context)) {
 			defer loops.Done()

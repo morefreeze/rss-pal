@@ -85,21 +85,21 @@ func TestSummaryBackfillSkipsFailedNotDueAndRunningJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	articles, err := repo.GetArticlesWithoutSummary(1)
+	articles, err := repo.GetArticlesWithoutSummary(t.Context(), 1)
 	if err != nil || len(articles) != 1 || articles[0].ID != older {
 		t.Fatalf("running selection %+v %v", articles, err)
 	}
 	if err := repo.FailSummary(id, token, errors.New("failure")); err != nil {
 		t.Fatal(err)
 	}
-	articles, err = repo.GetArticlesWithoutSummary(1)
+	articles, err = repo.GetArticlesWithoutSummary(t.Context(), 1)
 	if err != nil || len(articles) != 1 || articles[0].ID != older {
 		t.Fatalf("failed selection %+v %v", articles, err)
 	}
 	if _, err := db.Exec(`UPDATE article_summary_jobs SET retry_at=now()-interval '1 second' WHERE article_id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	articles, err = repo.GetArticlesWithoutSummary(1)
+	articles, err = repo.GetArticlesWithoutSummary(t.Context(), 1)
 	if err != nil || len(articles) != 1 || articles[0].ID != id {
 		t.Fatalf("due selection %+v %v", articles, err)
 	}

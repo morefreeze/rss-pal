@@ -418,7 +418,8 @@ func roundTripViaHTTPProxy(ctx context.Context, dialer dialer, proxyURL *url.URL
 		return nil, contextError(ctx, err)
 	}
 	response.Request = req
-	response.Body = &closeOnClose{ReadCloser: response.Body, conn: conn, done: done}
+	// Close the raw socket rather than TLS so teardown never waits to write a close-notify.
+	response.Body = &closeOnClose{ReadCloser: response.Body, conn: rawConn, done: done}
 	success = true
 	return response, nil
 }
@@ -511,17 +512,14 @@ type closeOnClose struct {
 }
 
 func (body *closeOnClose) Close() error {
-	var err error
 	body.once.Do(func() {
+		// This tunnel is never reused. http.ReadResponse's body can drain to
+		// EOF on Close; abort the socket first, even if cancellation races us.
+		_ = body.conn.Close()
 		close(body.done)
-		if readErr := body.ReadCloser.Close(); readErr != nil {
-			err = readErr
-		}
-		if connErr := body.conn.Close(); err == nil && connErr != nil {
-			err = connErr
-		}
+		_ = body.ReadCloser.Close()
 	})
-	return err
+	return nil
 }
 
 func tlsConfigForServerName(base *tls.Config, serverName string) *tls.Config {

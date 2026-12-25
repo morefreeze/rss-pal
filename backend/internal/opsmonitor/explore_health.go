@@ -51,13 +51,13 @@ func (s *Service) exploreHealth(ctx context.Context, r *Response) error {
 		}
 		if h.NoProgressSeconds >= s.cfg.QueueWaitSeconds {
 			h.Status = "stalled"
-			r.Alerts = append(r.Alerts, Alert{"explore_stalled", "warning", "探索有可执行或执行中任务，但共享工作池长时间无进展", h.NoProgressSeconds, s.cfg.QueueWaitSeconds})
 		}
 	}
 	if expired > 0 {
 		h.Status = "expired"
-		r.Alerts = append(r.Alerts, Alert{"explore_expired", "warning", "探索任务租约已过期，等待恢复", float64(expired), 0})
 	}
+	r.evaluations.measure(Alert{"explore_stalled", "warning", "探索有可执行或执行中任务，但共享工作池长时间无进展", h.NoProgressSeconds, s.cfg.QueueWaitSeconds}, h.NoProgressSeconds >= s.cfg.QueueWaitSeconds, nil)
+	r.evaluations.measure(Alert{"explore_expired", "warning", "探索任务租约已过期，等待恢复", float64(expired), 0}, expired > 0, nil)
 	r.ExploreHealth = h
 	return nil
 }

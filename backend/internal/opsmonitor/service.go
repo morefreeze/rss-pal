@@ -4,17 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/bytedance/rss-pal/internal/aiusage"
-	"github.com/bytedance/rss-pal/internal/taskbudget"
+	"maps"
 	"sort"
 	"time"
+
+	"github.com/bytedance/rss-pal/internal/aiusage"
+	"github.com/bytedance/rss-pal/internal/taskbudget"
 )
 
 type Service struct {
 	db             *sql.DB
 	cfg            Config
 	policies       taskbudget.Policies
-	policyResolver func(context.Context) taskbudget.Policies
+	policyResolver func(context.Context) (taskbudget.Policies, bool)
 	appDB          *sql.DB
 	resources      func(string, string, map[string]*sql.DB) Stability
 }
@@ -23,19 +25,11 @@ func NewService(db *sql.DB, c Config, p taskbudget.Policies) *Service {
 	return &Service{db: db, cfg: c, policies: p}
 }
 
-func (s *Service) WithPolicyResolver(fn func(context.Context) taskbudget.Policies) *Service {
+func (s *Service) WithPolicyResolver(fn func(context.Context) (taskbudget.Policies, bool)) *Service {
 	s.policyResolver = fn
 	return s
 }
 
-func (s *Service) effectivePolicies(ctx context.Context) taskbudget.Policies {
-	if s.policyResolver != nil {
-		if live := s.policyResolver(ctx); live != nil {
-			return live
-		}
-	}
-	return s.policies
-}
 func ValidWindow(hours int) bool {
 	switch hours {
 	case 1, 3, 6, 24, 168:
@@ -46,7 +40,7 @@ func ValidWindow(hours int) bool {
 }
 
 func (s *Service) Snapshot(parent context.Context, hours int, before int64, limit int) (Response, error) {
-	r := Response{Hours: hours, RetentionDays: 30, TimeSeries: []Point{}, Groups: []Group{}, Queues: []Queue{}, Alerts: []Alert{}, RecentEvents: []Event{}, CaptchaExpiresAt: s.cfg.CaptchaExpiresAt}
+	r := Response{evaluations: evaluations{}, QuotaExhaustions: []QuotaExhaustion{}, Hours: hours, RetentionDays: 30, TimeSeries: []Point{}, Groups: []Group{}, Queues: []Queue{}, Alerts: []Alert{}, RecentEvents: []Event{}, CaptchaExpiresAt: s.cfg.CaptchaExpiresAt}
 	if !ValidWindow(hours) {
 		return r, fmt.Errorf("invalid hours")
 	}
@@ -156,26 +150,50 @@ func (s *Service) Snapshot(parent context.Context, hours int, before int64, limi
 	if err = s.taskAdmission(ctx, &r); err != nil {
 		return r, err
 	}
-	if err = s.cost(ctx, &r); err != nil {
+	policies, policyKnown := s.policies, true
+	if s.policyResolver != nil {
+		policies, policyKnown = s.policyResolver(ctx)
+		var value float64
+		if !policyKnown {
+			value = 1
+		}
+		r.evaluations.measure(Alert{"quota_metrics_unavailable", "warning", "无法读取当前额度配置，额度告警状态保留", value, 1}, !policyKnown, nil)
+	}
+	if err = s.cost(ctx, &r, policies, policyKnown); err != nil {
 		return r, err
 	}
-	var unavailable, total, limits int
+	var unavailable, total, limits int64
 	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(count) FILTER(WHERE kind='captcha' AND reason='unavailable'),0),COALESCE(sum(count) FILTER(WHERE kind='captcha'),0),COALESCE(sum(count) FILTER(WHERE kind='limit' AND reason NOT IN ('user_daily','global_daily')),0) FROM operations_events WHERE at>=$1 AND at<=$2`, r.WindowEnd.Add(-15*time.Minute), r.WindowEnd).Scan(&unavailable, &total, &limits)
 	if err != nil {
 		return r, err
 	}
-	if unavailable >= s.cfg.CaptchaMinFailures && total > 0 && float64(unavailable)/float64(total) > s.cfg.CaptchaFailureRatio {
-		r.Alerts = append(r.Alerts, Alert{"captcha_unavailable", "critical", fmt.Sprintf("最近15分钟验票服务故障 %d 次（次数阈值 %d），故障率超过 %.1f%%", unavailable, s.cfg.CaptchaMinFailures, s.cfg.CaptchaFailureRatio*100), float64(unavailable) / float64(total), s.cfg.CaptchaFailureRatio})
+	fullWindow := !r.CollectionAvailableSince.After(r.WindowEnd.Add(-15 * time.Minute))
+	s.evaluateCaptcha(r.evaluations, total, unavailable, fullWindow)
+	if policyKnown {
+		if err := s.quotaExhaustions(ctx, &r, policies); err != nil {
+			return r, err
+		}
 	}
-	if err := s.quotaExhaustions(ctx, &r); err != nil {
-		return r, err
-	}
-	if limits >= s.cfg.LimitThreshold {
-		r.Alerts = append(r.Alerts, Alert{"limit_denied", "warning", "最近15分钟限流达到阈值", float64(limits), float64(s.cfg.LimitThreshold)})
+	if fullWindow || limits >= int64(s.cfg.LimitThreshold) {
+		r.evaluations.measure(Alert{"limit_denied", "warning", "最近15分钟限流达到阈值", float64(limits), float64(s.cfg.LimitThreshold)}, limits >= int64(s.cfg.LimitThreshold), nil)
 	}
 	r.Stability = s.stability(ctx)
-	r.Alerts = append(r.Alerts, stabilityAlerts(r.Stability)...)
+	maps.Copy(r.evaluations, stabilityEvaluations(r.Stability))
+	r.Alerts = r.evaluations.firingAlerts()
 	return r, nil
+}
+
+func (s *Service) evaluateCaptcha(e evaluations, total, unavailable int64, fullWindow bool) {
+	var ratio float64
+	if total > 0 {
+		ratio = float64(unavailable) / float64(total)
+	}
+	aboveRatio := total > 0 && ratio > s.cfg.CaptchaFailureRatio
+	active := aboveRatio && unavailable >= int64(s.cfg.CaptchaMinFailures)
+	if !active && (!fullWindow || aboveRatio) {
+		return // Incomplete window, or the rate is still high with too few failures.
+	}
+	e.measure(Alert{"captcha_unavailable", "critical", fmt.Sprintf("最近15分钟验票服务故障 %d 次（次数阈值 %d），故障率超过 %.1f%%", unavailable, s.cfg.CaptchaMinFailures, s.cfg.CaptchaFailureRatio*100), ratio, s.cfg.CaptchaFailureRatio}, active, &observationSamples{completed: total, failed: unavailable, unit: "验票"})
 }
 func (s *Service) queues(ctx context.Context, r *Response) error {
 	r.ExploreSourceStates = map[string]int{"active": 0, "retry_wait": 0, "retry_exhausted": 0, "unavailable": 0, "ineligible": 0}
@@ -215,7 +233,7 @@ func (s *Service) queues(ctx context.Context, r *Response) error {
 	// Historical age alone cannot establish a processing failure.
 	return s.exploreHealth(ctx, r)
 }
-func (s *Service) cost(ctx context.Context, r *Response) error {
+func (s *Service) cost(ctx context.Context, r *Response, policies taskbudget.Policies, policyKnown bool) error {
 	r.Cost = Cost{UTCDay: r.GeneratedAt.UTC().Format("2006-01-02"), LedgerRetentionNote: "额度账本按 UTC 日聚合；窗口调用量包含与窗口相交的完整 UTC 日期，不能精确裁剪小时。账本由现有清理任务保留，最早可用日期见实际记录；次数为准入尝试，不是 token 或账单。", EstimateStatus: "not_configured", Currency: "CNY", ByTask: []TaskCost{}, ByUser: []UserCost{}, DailyAlertBudget: s.cfg.DailyCostBudget}
 	var first sql.NullString
 	if err := s.db.QueryRowContext(ctx, `SELECT min(day)::text FROM task_budget_daily`).Scan(&first); err != nil {
@@ -244,7 +262,6 @@ func (s *Service) cost(ctx context.Context, r *Response) error {
 	if err != nil {
 		return err
 	}
-	policies := s.effectivePolicies(ctx)
 	for k := range policies {
 		if _, ok := m[k]; !ok {
 			m[k] = TaskCost{TaskType: k}
@@ -274,13 +291,12 @@ func (s *Service) cost(ctx context.Context, r *Response) error {
 			allPriced = false
 		}
 		r.Cost.ByTask = append(r.Cost.ByTask, v)
-		if v.UsageRatio >= s.cfg.QuotaWarningRatio {
-			severity := "warning"
+		if policyKnown && v.GlobalDailyLimit > 0 {
 			msg := k + " 今日 UTC 全局额度达到阈值"
 			if v.UsageRatio >= 1 {
 				msg = k + " 今日 UTC 全局额度已耗尽"
 			}
-			r.Alerts = append(r.Alerts, Alert{"quota_" + k, severity, msg, v.UsageRatio, s.cfg.QuotaWarningRatio})
+			r.evaluations.measure(Alert{"quota_" + k, "warning", msg, v.UsageRatio, s.cfg.QuotaWarningRatio}, v.UsageRatio >= s.cfg.QuotaWarningRatio, nil)
 		}
 	}
 	if hasPrice {
@@ -289,8 +305,8 @@ func (s *Service) cost(ctx context.Context, r *Response) error {
 			r.Cost.EstimateStatus = "partial"
 		}
 		r.Cost.EstimatedToday = &sum
-		if s.cfg.DailyCostBudget != nil && sum >= *s.cfg.DailyCostBudget {
-			r.Alerts = append(r.Alerts, Alert{"estimated_cost", "warning", "今日已配置单价任务估算金额达到阈值（非账单）", sum, *s.cfg.DailyCostBudget})
+		if s.cfg.DailyCostBudget != nil {
+			r.evaluations.measure(Alert{"estimated_cost", "warning", "今日已配置单价任务估算金额达到阈值（非账单）", sum, *s.cfg.DailyCostBudget}, sum >= *s.cfg.DailyCostBudget, nil)
 		}
 	}
 	rows, err = s.db.QueryContext(ctx, `SELECT owner_id,bucket,sum(used) FROM task_budget_daily WHERE owner_id>0 AND day >= $1::date AND day <= $2::date GROUP BY owner_id,bucket ORDER BY sum(used) DESC,owner_id,bucket LIMIT 50`, r.WindowStart.UTC().Format("2006-01-02"), r.Cost.UTCDay)

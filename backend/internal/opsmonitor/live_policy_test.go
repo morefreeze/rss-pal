@@ -24,7 +24,7 @@ func TestLivePolicyResolverClearsExhaustedAlert(t *testing.T) {
 		},
 	}
 	overrides := taskbudget.NewOverrideStore(db, base)
-	svc := newTestService(db, DefaultConfig(), base).WithPolicyResolver(overrides.EffectivePolicies)
+	svc := newTestService(db, DefaultConfig(), base).WithPolicyResolver(overrides.ObservedPolicies)
 
 	if _, err := db.Exec(`INSERT INTO task_budget_daily(owner_id,bucket,day,used) VALUES(0,'ai_auto',(clock_timestamp() AT TIME ZONE 'UTC')::date,1000)`); err != nil {
 		t.Fatal(err)
@@ -80,5 +80,52 @@ func TestLivePolicyResolverClearsExhaustedAlert(t *testing.T) {
 	}
 	if gotLimit != 2000 {
 		t.Fatalf("expected Cost.ByTask ai_auto GlobalDailyLimit=2000, got %d", gotLimit)
+	}
+}
+
+func TestQuotaOverrideReadFailureDoesNotClearActiveAlert(t *testing.T) {
+	db, done := testdb.New(t)
+	defer done()
+	base := taskbudget.Policies{"ai_auto": {Daily: 100, GlobalDaily: 1000, Concurrent: 2, GlobalConcurrent: 4}}
+	overrides := taskbudget.NewOverrideStore(db, base)
+	cfg := DefaultConfig()
+	svc := newTestService(db, cfg, base).WithPolicyResolver(overrides.ObservedPolicies)
+	ctx := t.Context()
+	if _, err := db.Exec(`INSERT INTO task_budget_daily(owner_id,bucket,day,used) VALUES(0,'ai_auto',(clock_timestamp() AT TIME ZONE 'UTC')::date,90)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := overrides.Save(ctx, 0, map[string]*taskbudget.BucketLimits{"ai_auto": {Daily: 100, GlobalDaily: 100, Concurrent: 2, GlobalConcurrent: 4}}); err != nil {
+		t.Fatal(err)
+	}
+	ch := &recordingChannel{}
+	d := Dispatcher{Channels: map[string]AlertChannel{"test": ch}, Cooldown: time.Minute}
+	now := time.Now()
+	sample := func(want evaluationState) {
+		t.Helper()
+		snap, err := svc.Snapshot(ctx, 1, 0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snap.evaluations["quota_ai_auto"].state; got != want {
+			t.Fatalf("quota state=%v, want %v", got, want)
+		}
+		d.Dispatch(ctx, "api", snap.evaluations, now)
+		now = now.Add(time.Minute)
+	}
+	sample(firing)
+	if _, err := db.Exec(`ALTER TABLE task_budget_overrides RENAME TO test_unreadable_overrides`); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithPolicyResolver(taskbudget.NewOverrideStore(db, base).ObservedPolicies) // Uncached read really fails.
+	sample(unknown)
+	if len(ch.notices) != 1 {
+		t.Fatalf("failed override lookup changed quota delivery: %+v", ch.notices)
+	}
+	if _, err := db.Exec(`ALTER TABLE test_unreadable_overrides RENAME TO task_budget_overrides; UPDATE task_budget_overrides SET overrides='{}'`); err != nil {
+		t.Fatal(err)
+	}
+	sample(healthy)
+	if len(ch.notices) != 2 || !ch.notices[1].Recovered || ch.notices[1].current.value != .09 {
+		t.Fatalf("recovery ignored live override: %+v", ch.notices)
 	}
 }

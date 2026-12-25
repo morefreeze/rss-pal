@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -30,14 +31,20 @@ type Notice struct {
 	Alert     Alert
 	Recovered bool
 	At        time.Time
+	current   observation
 }
 
 func (n Notice) text() string {
 	at := n.At.UTC().Format(time.RFC3339)
 	if n.Recovered {
-		// Dispatch receives active incidents, not the sample that cleared one.
-		// Its retained reading is historical and is not necessarily the peak.
-		return fmt.Sprintf("RSS Pal [%s] RECOVERED %s\n上次告警：%s\ncurrent_value=unavailable previous_alert_value=%.4g previous_threshold=%.4g\n%s", n.Process, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, at)
+		if s := n.current.samples; s != nil && s.completed == 0 {
+			return fmt.Sprintf("RSS Pal [%s] WINDOW CLEARED %s\n统计窗口已清空（0/0，无新样本），不代表服务恢复已验证\n上次告警：%s\nprevious_alert_value=%.4g previous_threshold=%.4g\n%s", n.Process, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, at)
+		}
+		detail := ""
+		if s := n.current.samples; s != nil {
+			detail = fmt.Sprintf("（失败 %d / %s %d）\n", s.failed, s.unit, s.completed)
+		}
+		return fmt.Sprintf("RSS Pal [%s] RECOVERED %s\n上次告警：%s\n%scurrent_value=%.4g previous_alert_value=%.4g previous_threshold=%.4g\n%s", n.Process, n.Alert.Code, n.Alert.Message, detail, n.current.value, n.Alert.Value, n.Alert.Threshold, at)
 	}
 	return fmt.Sprintf("RSS Pal [%s] ALERT %s\n%s\nvalue=%.4g threshold=%.4g\n%s", n.Process, n.Alert.Code, n.Alert.Message, n.Alert.Value, n.Alert.Threshold, at)
 }
@@ -288,7 +295,7 @@ type Dispatcher struct {
 	states          map[string]map[string]deliveryState
 }
 
-func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Alert, now time.Time) []error {
+func (d *Dispatcher) Dispatch(ctx context.Context, process string, current evaluations, now time.Time) []error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.states == nil {
@@ -297,10 +304,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 	cooldown := d.Cooldown
 	if cooldown <= 0 {
 		cooldown = 30 * time.Minute
-	}
-	current := map[string]Alert{}
-	for _, a := range alerts {
-		current[a.Code] = a
 	}
 	// Each channel owns its state map and runs independently. Every notice gets
 	// a fresh timeout, so neither collection nor a previous send consumes it.
@@ -314,12 +317,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 			var errs []error
 			defer func() { results <- errs }()
 			codes := make([]string, 0, len(current))
-			for code := range current {
-				codes = append(codes, code)
+			for code, evaluation := range current {
+				if evaluation.state == firing {
+					codes = append(codes, code)
+				}
 			}
 			sort.Strings(codes)
 			for _, code := range codes {
-				a := current[code]
+				a := current[code].alert
 				st := states[code]
 				if !st.last.IsZero() && now.Sub(st.last) < cooldown {
 					st.alert = a
@@ -330,7 +335,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 					errs = append(errs, ctx.Err())
 					return
 				}
-				err := d.send(ctx, ch, Notice{process, a, false, now})
+				err := d.send(ctx, ch, Notice{Process: process, Alert: a, At: now})
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", name, err))
 				} else {
@@ -341,12 +346,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 				states[code] = st
 			}
 			for code, st := range states {
-				if _, ok := current[code]; ok {
-					continue
-				}
-				// Never send a recovery for an alert the receiver did not get.
-				if !st.delivered {
-					states[code] = st
+				// An unknown or firing observation cancels a pending recovery;
+				// re-evaluate on the next tick rather than queueing stale notices.
+				v := current[code]
+				if v.state != healthy || !st.delivered {
 					continue
 				}
 				if st.recoveryLast.IsZero() || now.Sub(st.recoveryLast) >= cooldown {
@@ -354,10 +357,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, process string, alerts []Aler
 						errs = append(errs, ctx.Err())
 						return
 					}
-					if err := d.send(ctx, ch, Notice{process, st.alert, true, now}); err != nil {
+					if err := d.send(ctx, ch, Notice{Process: process, Alert: st.alert, Recovered: true, At: now, current: v.observation}); err != nil {
 						errs = append(errs, fmt.Errorf("%s: %w", name, err))
 						states[code] = st
 					} else {
+						cleared := v.observation.samples != nil && v.observation.samples.completed == 0
+						log.Printf("ops alert recovery sent process=%s channel=%s code=%s window_cleared=%t", process, name, code, cleared)
 						st.recoveryLast = now
 						st.delivered = false
 						states[code] = st

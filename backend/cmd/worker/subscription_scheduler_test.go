@@ -19,7 +19,7 @@ func TestWorkerLoopsKeepPollingWhileBackfillBlocked(t *testing.T) {
 	var backfills atomic.Int32
 	go func() {
 		defer close(done)
-		runWorkerLoops(ctx, 5*time.Millisecond, func(context.Context) { ticks <- struct{}{} }, func(ctx context.Context) { backfills.Add(1); close(started); <-ctx.Done() })
+		runWorkerLoops(ctx, 5*time.Millisecond, func(context.Context) { ticks <- struct{}{} }, func(ctx context.Context) { backfills.Add(1); close(started); <-ctx.Done() }, func(context.Context) {})
 	}()
 	select {
 	case <-started:
@@ -44,6 +44,43 @@ func TestWorkerLoopsKeepPollingWhileBackfillBlocked(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopsKeepSummaryBackfillRunningWhileContentRefetchBlocked(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refetchStarted, done := make(chan struct{}), make(chan struct{})
+	backfillTicks := make(chan struct{})
+	go func() {
+		defer close(done)
+		runWorkerLoops(ctx, time.Millisecond, func(context.Context) {}, func(ctx context.Context) {
+			close(refetchStarted)
+			<-ctx.Done()
+		}, func(ctx context.Context) {
+			select {
+			case backfillTicks <- struct{}{}:
+			case <-ctx.Done():
+			}
+		})
+	}()
+	select {
+	case <-refetchStarted:
+	case <-time.After(time.Second):
+		t.Fatal("content refetch did not start")
+	}
+	for range 3 {
+		select {
+		case <-backfillTicks:
+		case <-time.After(time.Second):
+			t.Fatal("summary backfill waited for content refetch")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker loops did not join on cancellation")
+	}
+}
+
 func TestWorkerLoopsDoNotOverlapSubscriptionChecks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -57,7 +94,7 @@ func TestWorkerLoopsDoNotOverlapSubscriptionChecks(t *testing.T) {
 				close(started)
 			}
 			<-ctx.Done()
-		}, func(context.Context) {})
+		}, func(context.Context) {}, func(context.Context) {})
 	}()
 	select {
 	case <-started:

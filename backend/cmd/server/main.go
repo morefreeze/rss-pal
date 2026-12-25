@@ -72,7 +72,7 @@ func main() {
 		log.Fatal(err)
 	}
 	monitorConfig.ExploreBatchLimit = cfg.Explore.FetchBatchLimit
-	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db).WithPolicyResolver(budgetOverrides.EffectivePolicies)
+	monitorService := opsmonitor.NewService(adminDB, monitorConfig, policies).WithAppDB(db).WithPolicyResolver(budgetOverrides.ObservedPolicies)
 	stopStability := opsmonitor.StartStabilityMonitor("api", db, monitorService)
 	defer stopStability()
 	stopFeishuBot := opsmonitor.StartFeishuAlertBot(adminDB)

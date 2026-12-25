@@ -85,7 +85,7 @@ func TestQueuesAndSummaryEligibility(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	articles, err := repository.NewArticleRepository(db).GetArticlesWithoutSummary(10)
+	articles, err := repository.NewArticleRepository(db).GetArticlesWithoutSummary(t.Context(), 10)
 	if err != nil || len(articles) != 1 {
 		t.Fatalf("selector len=%d err=%v", len(articles), err)
 	}
