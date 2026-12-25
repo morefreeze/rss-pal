@@ -147,6 +147,11 @@ def feedback_proxy_contract(node):
 
 IMAGE_PATH = "/api/proxy/image"
 FEEDBACK_PATHS = ("/api/feedback", "/api/public/feedback")
+SUMMARY_PATTERN = '"^/api/articles/[0-9]+/summary$"'
+SUMMARY_DIRECTIVES = [
+    ["proxy_buffering", "off"], ["proxy_cache", "off"], ["gzip", "off"],
+    ["proxy_pass_header", "X-Accel-Buffering"],
+]
 FEEDBACK_BODY_SIZE = "18m"
 FEEDBACK_READ_TIMEOUT = "60s"
 MANAGED_API_PATHS = (IMAGE_PATH, *FEEDBACK_PATHS)
@@ -264,8 +269,17 @@ def exact_locations(server, path):
     ]
 
 
+def flat_proxy_body(source, api):
+    if all(child.opening < 0 for child in api.children):
+        return source[api.opening:api.end]
+    nested = next(child for child in api.children if child.words == ["location", "~", SUMMARY_PATTERN])
+    # The summary block is inserted before all flat directives. Preserve
+    # offsets so the existing body edits still address the right directives.
+    return source[api.opening:nested.start] + " " * (nested.end - nested.start) + source[nested.end:api.end]
+
+
 def build_feedback_body(source, api, timeout):
-    body = source[api.opening:api.end]
+    body = flat_proxy_body(source, api)
     start, end = timeout.start - api.opening, timeout.end - api.opening
     body = body[:start] + f"proxy_read_timeout {FEEDBACK_READ_TIMEOUT};" + body[end:]
     first = api.children[0]
@@ -283,6 +297,31 @@ def directive_indent(source, block_node, child):
     if line_start >= 0 and source[line_start + 1:child.start].strip() == "":
         return line_start + 1, source[line_start + 1:child.start]
     return -1, ""
+
+
+def ensure_summary_location(source, parent, proxy, indent, edits):
+    # When this is the inner hop, point to the same existing upstream and copy
+    # the full header set; a nested proxy_pass is not reliably inherited.
+    words = ["location", "~", SUMMARY_PATTERN]
+    expected = [child.words for child in proxy.children if child.opening < 0 and child.words[0] in ALLOWED]
+    expected = [tokens for tokens in expected if tokens[0] not in ("proxy_http_version", "proxy_read_timeout", "proxy_cache_bypass")
+                and not (tokens[0] == "proxy_set_header" and tokens[1].lower() in ("upgrade", "connection", "accept-encoding"))]
+    expected += [["proxy_http_version", "1.1"], ["proxy_set_header", "Connection", '\"\"'],
+                 ["proxy_set_header", "Accept-Encoding", '\"\"'], ["proxy_read_timeout", "60s"], *SUMMARY_DIRECTIVES]
+    matches = [child for child in parent.children if child.words == words]
+    if matches:
+        if len(matches) != 1 or any(child.opening >= 0 for child in matches[0].children) or sorted(child.words for child in matches[0].children) != sorted(expected):
+            raise Refused("unexpected summary stream location")
+        return
+    # First regex wins; preserve exact and unrelated API matches.
+    block = "\n" + indent + " ".join(words) + " {\n"
+    block += "".join(f"{indent}    {' '.join(tokens)};\n" for tokens in expected)
+    block += indent + "}\n"
+    if parent.opening == proxy.opening:
+        edits.append((proxy.opening + 1, proxy.opening + 1, block))
+    else:
+        line = source.rfind("\n", 0, proxy.start) + 1
+        edits.append((line, line, block))
 
 
 def patched(source):
@@ -305,7 +344,9 @@ def patched(source):
             raise Refused("ambiguous generic API location")
         found += 1
         api = api[0]
-        upstream, headers, timeout = proxy_contract(api)
+        base = dataclasses.replace(api, children=[node for node in api.children if node.words != ["location", "~", SUMMARY_PATTERN]])
+        upstream, headers, timeout = proxy_contract(base)
+        ensure_summary_location(source, api, base, " " * 8, edits)
         identity = {key: value for key, value in headers.items() if key not in ("upgrade", "connection")}
         image = exact_locations(server, IMAGE_PATH)
         if len(image) > 1:
@@ -361,7 +402,7 @@ def patched(source):
             if image_timeout.words[1] != "120s":
                 edits.append((image_timeout.start, image_timeout.end, "proxy_read_timeout 120s;"))
         else:
-            body = source[api.opening:api.end]
+            body = flat_proxy_body(source, api)
             start, end = timeout.start - api.opening, timeout.end - api.opening
             body = body[:start] + "proxy_read_timeout 120s;" + body[end:]
             insertions.append(indent + "location = /api/proxy/image " + body + "\n\n")
@@ -410,10 +451,30 @@ def atomic_write(path, contents, info):
 
 
 def main():
+    if sys.argv[1:] == ["--edge-summary-stdin"]:
+        source = sys.stdin.read()
+        parents = [node for node in parse(source) if node.words == ["server"] and
+                   any(child.words == ["server_name", "rss.morefreeze.top"] for child in node.children) and
+                   any(child.words[:2] == ["listen", "443"] for child in node.children)]
+        if len(parents) != 1:
+            raise Refused("expected one primary TLS server in edge config")
+        parent = parents[0]
+        fallback = [child for child in parent.children if child.words == ["location", "/"]]
+        if len(fallback) != 1:
+            raise Refused("expected one primary site proxy")
+        upstream, _, _ = proxy_contract(fallback[0])
+        if upstream != "http://127.0.0.1:8082":
+            raise Refused("unexpected Tencent frontend origin")
+        edits = []
+        ensure_summary_location(source, parent, fallback[0], " " * 4, edits)
+        for start, end, replacement in edits:
+            source = source[:start] + replacement + source[end:]
+        sys.stdout.write(source)
+        return
     if sys.argv[1:] == ["--check-stdin"]:
         source = sys.stdin.read()
         if patched(source) != source:
-            raise Refused("running nginx lacks the required image proxy, feedback, or PWA asset locations")
+            raise Refused("running nginx lacks the required summary, image proxy, feedback, or PWA asset locations")
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--restore":
         backup, path = map(pathlib.Path, sys.argv[2:])

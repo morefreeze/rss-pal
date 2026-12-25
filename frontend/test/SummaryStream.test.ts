@@ -26,6 +26,21 @@ describe('summary stream completion', () => {
     await generateSummaryStream(1, undefined, { onError })
     expect(onError).toHaveBeenCalledWith('正在生成，请稍后查看')
   })
+  it('cancels a pending ReadableStream read and does not dispatch a terminal outcome on stop', async () => {
+    const cancel = vi.fn()
+    const source = new ReadableStream({ cancel })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(source)))
+    const ctrl = new AbortController()
+    const onDone = vi.fn(), onError = vi.fn()
+    const request = generateSummaryStream(1, undefined, { onDone, onError }, ctrl.signal)
+    await vi.waitFor(() => expect(source.locked).toBe(true))
+    ctrl.abort()
+    await request
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(source.locked).toBe(false)
+  })
   it('accepts a final done frame without a trailing newline', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response('{"type":"done"}')))
     const onError = vi.fn(), onDone = vi.fn()

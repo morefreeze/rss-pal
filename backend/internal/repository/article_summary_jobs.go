@@ -79,18 +79,31 @@ func (r *ArticleRepository) GetSummaryJob(ctx context.Context, id int) (*Summary
 // CompleteSummary locks the lease before checking content; superseded or expired
 // owners cannot overwrite either summaries or a newer owner's job state.
 func (r *ArticleRepository) CompleteSummary(id int, token, content, brief, detailed string, generation ...*model.SummaryGeneration) (bool, error) {
-	return r.completeSummary(id, token, content, brief, detailed, nil, generation...)
+	historyID, err := r.completeSummary(id, token, content, brief, detailed, nil, nil, generation...)
+	return historyID > 0, err
+}
+
+// SummaryTranscript stages derived content until the model has returned both
+// summaries. The original input is the compare-and-swap value in the database.
+type SummaryTranscript struct {
+	OriginalContent                            string
+	WordCount, ReadingMinutes, DurationSeconds int
+}
+
+func (r *ArticleRepository) CompleteStreamSummary(id int, token, content, brief, detailed string, transcript *SummaryTranscript, generation *model.SummaryGeneration) (int, error) {
+	return r.completeSummary(id, token, content, brief, detailed, nil, transcript, generation)
 }
 
 // Browser results may arrive after another generation finished. Compare the
 // prior summary atomically with the write, in addition to content and lease.
 func (r *ArticleRepository) CompleteLocalSummary(id int, token, content, brief, detailed, priorBrief, priorDetailed string, generation ...*model.SummaryGeneration) (bool, error) {
-	return r.completeSummary(id, token, content, brief, detailed, &[2]string{priorBrief, priorDetailed}, generation...)
+	historyID, err := r.completeSummary(id, token, content, brief, detailed, &[2]string{priorBrief, priorDetailed}, nil, generation...)
+	return historyID > 0, err
 }
 
-func (r *ArticleRepository) completeSummary(id int, token, content, brief, detailed string, prior *[2]string, generation ...*model.SummaryGeneration) (bool, error) {
+func (r *ArticleRepository) completeSummary(id int, token, content, brief, detailed string, prior *[2]string, transcript *SummaryTranscript, generation ...*model.SummaryGeneration) (int, error) {
 	if strings.TrimSpace(brief) == "" || strings.TrimSpace(detailed) == "" {
-		return false, errors.New("AI 返回了空总结，请重试")
+		return 0, errors.New("AI 返回了空总结，请重试")
 	}
 	var provenance any
 	var sourceTitle any
@@ -106,7 +119,7 @@ func (r *ArticleRepository) completeSummary(id int, token, content, brief, detai
 		}
 		sum := sha256.Sum256([]byte(content))
 		if g.ContentHash != hex.EncodeToString(sum[:]) {
-			return false, errors.New("summary provenance input mismatch")
+			return 0, errors.New("summary provenance input mismatch")
 		}
 		if g.TemplateID > 0 {
 			templateID = g.TemplateID
@@ -115,7 +128,7 @@ func (r *ArticleRepository) completeSummary(id int, token, content, brief, detai
 		}
 		raw, err := json.Marshal(g)
 		if err != nil {
-			return false, err
+			return 0, err
 		}
 		provenance = string(raw)
 		sourceTitle = g.SourceTitle
@@ -127,14 +140,28 @@ func (r *ArticleRepository) completeSummary(id int, token, content, brief, detai
 	}
 	// The lease lock admits only one completion, so version allocation and the
 	// history snapshot commit atomically with the article and job state.
-	var saved bool
+	previousContent := content
+	var words, minutes, duration int
+	if transcript != nil {
+		previousContent, words, minutes, duration = transcript.OriginalContent, transcript.WordCount, transcript.ReadingMinutes, transcript.DurationSeconds
+	}
+	var historyID int
 	err := r.db.QueryRow(`WITH lease AS MATERIALIZED (
  SELECT article_id FROM article_summary_jobs WHERE article_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>clock_timestamp() FOR UPDATE
  ), template_guard AS MATERIALIZED (
  SELECT id,name FROM summary_templates WHERE id=$11 AND brief_prompt=$12 AND detailed_prompt=$13 FOR SHARE
  ), saved AS (
  UPDATE articles SET summary_brief=$4,summary_detailed=$5,summary_generation=$9::jsonb,
- processing_state=CASE WHEN processing_state='processing' THEN 'ready' ELSE processing_state END
+ processing_state=CASE WHEN processing_state='processing' THEN 'ready' ELSE processing_state END,
+ content=CASE WHEN $16 THEN $17 ELSE content END,
+ word_count=CASE WHEN $16 THEN $18 ELSE word_count END,
+ reading_minutes=CASE WHEN $16 THEN $19 ELSE reading_minutes END,
+ media_duration_seconds=CASE WHEN $16 AND $20::int>0 THEN $20 ELSE media_duration_seconds END,
+ transcript_retry_started_at=CASE WHEN $16 THEN NULL ELSE transcript_retry_started_at END,
+ transcript_next_attempt_at=CASE WHEN $16 THEN NULL ELSE transcript_next_attempt_at END,
+ transcript_retry_attempts=CASE WHEN $16 THEN 0 ELSE transcript_retry_attempts END,
+ transcript_fetched_at=CASE WHEN $16 THEN NOW() ELSE transcript_fetched_at END,
+ refetch_attempts=CASE WHEN $16 THEN 0 ELSE refetch_attempts END
  WHERE id=$1 AND content IS NOT DISTINCT FROM $3 AND ($10::text IS NULL OR title=$10) AND EXISTS(SELECT 1 FROM lease)
  AND ($11::integer IS NULL OR EXISTS(SELECT 1 FROM template_guard))
  AND (NOT $6 OR (COALESCE(summary_brief,'')=$7 AND COALESCE(summary_detailed,'')=$8)) RETURNING id,feed_id
@@ -145,12 +172,12 @@ func (r *ArticleRepository) completeSummary(id int, token, content, brief, detai
  COALESCE((SELECT MAX(h.version) FROM article_summary_history h WHERE h.article_id=s.id AND h.template_key=COALESCE('template:' || $11::text,'default')),0)+1,
  $4,$5,$14,COALESCE($15::timestamptz,clock_timestamp())
  FROM saved s LEFT JOIN feeds f ON f.id=s.feed_id
- WHERE COALESCE($4,'')<>'' OR COALESCE($5,'')<>'' RETURNING article_id
+ WHERE COALESCE($4,'')<>'' OR COALESCE($5,'')<>'' RETURNING id,article_id
  ), finished AS (
  UPDATE article_summary_jobs SET state='done',lease_expires_at=NULL,retry_at=NULL,last_error='',attempts=0,updated_at=clock_timestamp()
  WHERE article_id IN(SELECT id FROM saved) AND lease_token=$2 RETURNING article_id)
- SELECT EXISTS(SELECT 1 FROM finished)`, id, token, content, brief, detailed, prior != nil, priorBrief, priorDetailed, provenance, sourceTitle, templateID, templateBrief, templateDetailed, entryPoint, generatedAt).Scan(&saved)
-	return saved, err
+ SELECT COALESCE((SELECT h.id FROM history h JOIN finished f USING(article_id)),0)`, id, token, previousContent, brief, detailed, prior != nil, priorBrief, priorDetailed, provenance, sourceTitle, templateID, templateBrief, templateDetailed, entryPoint, generatedAt, transcript != nil, content, words, minutes, duration).Scan(&historyID)
+	return historyID, err
 }
 
 func (r *ArticleRepository) FailSummary(id int, token string, cause error) error {

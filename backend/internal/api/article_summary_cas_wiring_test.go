@@ -19,7 +19,10 @@ func TestGenerateSummaryWritesGeneratedResultsWithContentCAS(t *testing.T) {
 func TestStreamSummaryWritesGeneratedResultWithContentCASBeforeDone(t *testing.T) {
 	body := parseArticleFunctionBody(t, "streamSummary")
 
-	calls := assertArticleSummaryCASCalls(t, body, 1)
+	calls := articleSelectorCalls(body, "CompleteStreamSummary")
+	if len(calls) != 1 || len(calls[0].Args) < 3 || !isArticleContentSelector(calls[0].Args[2]) || articleSelectorUseCount(body, "", "UpdateSummary") != 0 {
+		t.Fatal("streamSummary must save through the stream content CAS")
+	}
 	donePosition := frameTypePosition(body, "done")
 	if !donePosition.IsValid() {
 		t.Fatal("streamSummary done frame not found")

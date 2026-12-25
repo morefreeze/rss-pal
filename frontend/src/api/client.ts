@@ -1034,7 +1034,7 @@ export type SummaryStreamHandlers = {
   onDetailedDelta?: (text: string) => void
   onDetailedDone?: (full: string) => void
   onError?: (msg: string) => void
-  onDone?: () => void
+  onDone?: (summaryHistoryId?: number) => void
 }
 
 export async function generateSummaryStream(
@@ -1042,7 +1042,7 @@ export async function generateSummaryStream(
   templateId: number | undefined,
   handlers: SummaryStreamHandlers,
   signal?: AbortSignal,
-  opts?: { forceVision?: boolean },
+  opts?: { forceVision?: boolean; earlyBriefPhase?: boolean },
 ): Promise<void> {
   const localConfig = readLocalAIConfig()
   if (localConfig) {
@@ -1086,6 +1086,7 @@ export async function generateSummaryStream(
 
   const qp = new URLSearchParams({ stream: '1' })
   if (opts?.forceVision) qp.set('force_vision', '1')
+  if (opts?.earlyBriefPhase) qp.set('early_brief_phase', '1')
 
   let resp: Response
   try {
@@ -1110,6 +1111,8 @@ export async function generateSummaryStream(
   }
 
   const reader = resp.body.getReader()
+  const cancelReader = () => { void reader.cancel().catch(() => {}) }
+  signal?.addEventListener('abort', cancelReader, { once: true })
   const decoder = new TextDecoder()
   let buf = ''
   let terminal = false
@@ -1120,7 +1123,7 @@ export async function generateSummaryStream(
   try {
     while (!terminal && !signal?.aborted) {
       const { value, done } = await reader.read()
-      if (done) break
+      if (done || signal?.aborted) break
       buf += decoder.decode(value, { stream: true })
       let nl = buf.indexOf('\n')
       while (nl !== -1) {
@@ -1140,6 +1143,7 @@ export async function generateSummaryStream(
     if (e?.name === 'AbortError') return
     if (!terminal && !signal?.aborted) handlers.onError?.(e?.message || '总结连接中断，请重试')
   } finally {
+    signal?.removeEventListener('abort', cancelReader)
     await reader.cancel().catch(() => {})
     reader.releaseLock()
   }
@@ -1155,7 +1159,12 @@ function dispatchSummaryFrame(line: string, h: SummaryStreamHandlers) {
     case 'detailed_delta': h.onDetailedDelta?.(frame.text || ''); break
     case 'detailed_done': h.onDetailedDone?.(frame.text || ''); break
     case 'error': h.onError?.(frame.msg || frame.message || '生成失败，请重试'); return true
-    case 'done': h.onDone?.(); return true
+    case 'done': {
+      const id = frame.summary_history_id
+      if (Number.isSafeInteger(id) && id > 0) h.onDone?.(id)
+      else h.onDone?.()
+      return true
+    }
   }
   return false
 }

@@ -43,7 +43,7 @@ func TestSummaryStreamLogsFailureWithoutRoutedCredentials(t *testing.T) {
 	handler := &ArticleHandler{articleRepo: repo, templateRepo: repository.NewTemplateRepository(db)}
 	router := gin.New()
 	router.POST("/summary", func(c *gin.Context) {
-		if handler.streamSummary(c, id, &model.Article{ID: id, Title: "title", Content: "article body"}, svc, templateID, token) {
+		if handler.streamSummary(c, id, &model.Article{ID: id, Title: "title", Content: "article body"}, svc, templateID, token, nil) {
 			t.Error("failed summary reported success")
 		}
 	})
@@ -99,7 +99,7 @@ func TestSummaryStreamClientCancelDoesNotConsumeFailureBudget(t *testing.T) {
 
 	router := gin.New()
 	router.POST("/summary", func(c *gin.Context) {
-		if handler.streamSummary(c, id, &model.Article{ID: id, Title: "title", Content: "article body"}, svc, 0, token) {
+		if handler.streamSummary(c, id, &model.Article{ID: id, Title: "title", Content: "article body"}, svc, 0, token, nil) {
 			t.Error("canceled summary reported success")
 		}
 	})

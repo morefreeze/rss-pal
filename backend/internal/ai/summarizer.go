@@ -272,7 +272,7 @@ func (s *Summarizer) Summarize(ctx context.Context, title, content string) (*Sum
 // SummarizeStream generates brief then detailed summaries, invoking
 // onBriefDelta and onDetailedDelta with token chunks as they arrive.
 func (s *Summarizer) SummarizeStream(ctx context.Context, title, content string,
-	onBriefDelta, onDetailedDelta func(string)) (*SummaryResult, error) {
+	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, "", "")
 	if s.routingErr != nil {
@@ -292,6 +292,9 @@ func (s *Summarizer) SummarizeStream(ctx context.Context, title, content string,
 	brief, err := s.callStream(ctx, appendDefaultSummaryInstruction(briefPrompt, content, false, ""), briefMaxTokens, onBriefDelta)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stream brief: %w", err)
+	}
+	for _, notify := range onBriefReady {
+		notify()
 	}
 	detailedContent, anchorInstruction := buildDetailedArticlePromptInput(content)
 
@@ -316,7 +319,7 @@ func (s *Summarizer) SummarizeStream(ctx context.Context, title, content string,
 // SummarizeWithTemplateStream is the streaming counterpart of SummarizeWithTemplate.
 func (s *Summarizer) SummarizeWithTemplateStream(ctx context.Context, title, content,
 	briefPromptTpl, detailedPromptTpl string,
-	onBriefDelta, onDetailedDelta func(string)) (*SummaryResult, error) {
+	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, briefPromptTpl, detailedPromptTpl)
 	if s.routingErr != nil {
@@ -328,6 +331,9 @@ func (s *Summarizer) SummarizeWithTemplateStream(ctx context.Context, title, con
 	brief, err := s.callStream(ctx, appendSummaryLengthInstruction(briefReplacer.Replace(briefPromptTpl), briefMaxCharacters), briefMaxTokens, onBriefDelta)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stream brief with template: %w", err)
+	}
+	for _, notify := range onBriefReady {
+		notify()
 	}
 	detailedPrompt := buildDetailedTemplatePrompt(title, content, detailedPromptTpl)
 
@@ -706,14 +712,14 @@ func (s *Summarizer) callVisionStream(ctx context.Context, prompt string, imageP
 // empty stream) drops to SummarizeStream for the affected half.
 func (s *Summarizer) SummarizeWithImagesStream(ctx context.Context, title, content string,
 	imagePaths, imageURLs []string,
-	onBriefDelta, onDetailedDelta func(string)) (*SummaryResult, error) {
+	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, "", "")
 	if s.routingErr != nil {
 		return nil, s.routingErr
 	}
 	if len(imagePaths) == 0 {
-		return s.SummarizeStream(ctx, title, content, onBriefDelta, onDetailedDelta)
+		return s.SummarizeStream(ctx, title, content, onBriefDelta, onDetailedDelta, onBriefReady...)
 	}
 	originalContent := content
 	content = s.truncateArticle(content)
@@ -726,7 +732,10 @@ func (s *Summarizer) SummarizeWithImagesStream(ctx context.Context, title, conte
 			return nil, err
 		}
 		log.Print("vision stream brief failed, falling back to text stream")
-		return s.SummarizeStream(ctx, title, originalContent, onBriefDelta, onDetailedDelta)
+		return s.SummarizeStream(ctx, title, originalContent, onBriefDelta, onDetailedDelta, onBriefReady...)
+	}
+	for _, notify := range onBriefReady {
+		notify()
 	}
 
 	detailedContent, anchorInstruction := buildDetailedArticlePromptInput(content)

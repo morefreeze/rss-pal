@@ -441,7 +441,9 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 	} else {
 		defer failUnsettled()
 	}
-	afterRollback(c, func() { h.recordManualSummaryFailure(clientCtx, id, token, errors.New("保存总结失败，请重试")) })
+	afterRollback(c, func() {
+		h.recordManualSummaryFailure(clientCtx, id, token, errors.New("保存总结失败，请重试"))
+	})
 	// User keys never reach the server. This legacy path uses site-operated AI only.
 	summarizerToUse := h.summarizer
 
@@ -456,6 +458,8 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 		}
 	}
 
+	streaming := c.Query("stream") == "1"
+	var stagedTranscript *repository.SummaryTranscript
 	if content, duration, ok, ferr := fetchTranscriptContentForSummary(c.Request.Context(), h.transcriptFetcher, article); ferr != nil {
 		if errors.Is(ferr, englife.ErrPending) || errors.Is(ferr, englife.ErrFailed) || errors.Is(ferr, englife.ErrExpired) || errors.Is(ferr, englife.ErrQuota) || errors.Is(ferr, englife.ErrUnavailable) {
 			c.JSON(http.StatusConflict, gin.H{"error": "视频整理尚未完成；可稍后重试，管理员可在第三方服务查看状态"})
@@ -464,7 +468,9 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 		log.Printf("summary transcript fetch article=%d: %v", article.ID, ferr)
 	} else if ok {
 		wc, rm := rss.ComputeMetrics(content)
-		if err := articleRepo.UpdateTranscriptContent(id, content, wc, rm, duration); err != nil {
+		if streaming {
+			stagedTranscript = &repository.SummaryTranscript{OriginalContent: article.Content, WordCount: wc, ReadingMinutes: rm, DurationSeconds: duration}
+		} else if err := articleRepo.UpdateTranscriptContent(id, content, wc, rm, duration); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -478,8 +484,8 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 		return
 	}
 
-	if c.Query("stream") == "1" {
-		settled = h.streamSummary(c, id, article, summarizerToUse, bodyReq.TemplateID, token)
+	if streaming {
+		settled = h.streamSummary(c, id, article, summarizerToUse, bodyReq.TemplateID, token, stagedTranscript)
 		return
 	}
 
@@ -554,9 +560,9 @@ func (h *ArticleHandler) GenerateSummary(c *gin.Context) {
 	})
 }
 
-func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Article, summarizerToUse *service.SummarizerService, templateID int, token string) bool {
+func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Article, summarizerToUse *service.SummarizerService, templateID int, token string, stagedTranscript *repository.SummaryTranscript) bool {
 	c.Writer.Header().Set("Content-Type", "application/x-ndjson")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Cache-Control", "no-store, no-transform")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.WriteHeader(http.StatusOK)
@@ -575,14 +581,21 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 	onBrief := func(delta string) {
 		writeAndFlush(map[string]any{"type": "brief_delta", "text": delta})
 	}
-	onDetailed := func(delta string) {
-		// First detailed delta marks brief phase complete on the wire so the
-		// client can switch its rendering pane even before we know the full text.
+	onBriefReady := func() {
 		if !briefDone {
 			briefDone = true
 			writeAndFlush(map[string]any{"type": "brief_phase_done"})
 		}
+	}
+	onDetailed := func(delta string) {
+		onBriefReady()
 		writeAndFlush(map[string]any{"type": "detailed_delta", "text": delta})
+	}
+	// Existing first-time clients keep their phase event on the first detailed
+	// delta. Regeneration opts in to seeing the phase change before TTFT.
+	var phaseHooks []func()
+	if c.Query("early_brief_phase") == "1" {
+		phaseHooks = append(phaseHooks, onBriefReady)
 	}
 
 	var brief, detailed string
@@ -605,7 +618,7 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 			}
 			paths, gotURLs, _ := imagefetch.FetchAndStore(c.Request.Context(), id, urls, ifCfg)
 			if len(paths) > 0 {
-				brief, detailed, serr = summarizerToUse.SummarizeWithImagesStream(c.Request.Context(), article, paths, gotURLs, onBrief, onDetailed)
+				brief, detailed, serr = summarizerToUse.SummarizeWithImagesStream(c.Request.Context(), article, paths, gotURLs, onBrief, onDetailed, phaseHooks...)
 				visionUsed = true
 			}
 		}
@@ -616,16 +629,16 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 			tpl, terr := h.templateRepo.WithCtx(c).GetByID(templateID)
 			if terr == nil && tpl != nil {
 				brief, detailed, serr = summarizerToUse.SummarizeWithTemplateStream(
-					c.Request.Context(), article, tpl.BriefPrompt, tpl.DetailedPrompt, onBrief, onDetailed,
+					c.Request.Context(), article, tpl.BriefPrompt, tpl.DetailedPrompt, onBrief, onDetailed, phaseHooks...,
 				)
 				if serr == nil {
 					article.SummaryGeneration.BindTemplate(templateID, tpl.BriefPrompt, tpl.DetailedPrompt)
 				}
 			} else {
-				brief, detailed, serr = summarizerToUse.SummarizeStream(c.Request.Context(), article, onBrief, onDetailed)
+				brief, detailed, serr = summarizerToUse.SummarizeStream(c.Request.Context(), article, onBrief, onDetailed, phaseHooks...)
 			}
 		} else {
-			brief, detailed, serr = summarizerToUse.SummarizeStream(c.Request.Context(), article, onBrief, onDetailed)
+			brief, detailed, serr = summarizerToUse.SummarizeStream(c.Request.Context(), article, onBrief, onDetailed, phaseHooks...)
 		}
 	}
 
@@ -652,13 +665,13 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 	if article.SummaryGeneration != nil {
 		article.SummaryGeneration.EntryPoint = "api-manual-stream"
 	}
-	updated, err := h.articleRepo.WithCtx(c).CompleteSummary(id, token, article.Content, brief, detailed, article.SummaryGeneration)
+	historyID, err := h.articleRepo.WithCtx(c).CompleteStreamSummary(id, token, article.Content, brief, detailed, stagedTranscript, article.SummaryGeneration)
 	stream.stopHeartbeat()
 	if err != nil {
-		writeAndFlush(map[string]any{"type": "error", "msg": err.Error()})
+		writeAndFlush(map[string]any{"type": "error", "msg": "保存总结失败，请重试"})
 		return false
 	}
-	if !updated {
+	if historyID == 0 {
 		writeAndFlush(map[string]any{"type": "error", "msg": staleSummaryRetryMessage})
 		return false
 	}
@@ -668,7 +681,7 @@ func (h *ArticleHandler) streamSummary(c *gin.Context, id int, article *model.Ar
 		writeAndFlush(map[string]any{"type": "brief_done", "text": brief})
 		writeAndFlush(map[string]any{"type": "detailed_done", "text": detailed})
 
-		writeAndFlush(map[string]any{"type": "done"})
+		writeAndFlush(map[string]any{"type": "done", "summary_history_id": historyID})
 	})
 	return true
 }

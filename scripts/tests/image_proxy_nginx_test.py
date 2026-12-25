@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the deployment helper against the actual single-file bind source."""
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +22,9 @@ class ImageProxyNginxTest(unittest.TestCase):
 
     def run_helper(self, *args, stdin=None):
         return subprocess.run(["python3", str(HELPER), *map(str, args)], input=stdin, capture_output=True, text=True)
+
+    def without_summary(self, source):
+        return re.sub(r'\n        location ~ "\^/api/articles/\[0-9\]\+/summary\$" \{\n.*?\n        \}\n', '', source, flags=re.S)
 
     def assert_refused_without_write(self, source):
         with tempfile.TemporaryDirectory(dir=self.path.parent) as directory:
@@ -51,7 +55,7 @@ class ImageProxyNginxTest(unittest.TestCase):
         self.assertIn("proxy_pass $upstream_api;", exact)
         self.assertIn("proxy_set_header Host $host;", exact)
         self.assertIn("proxy_read_timeout 120s;", exact)
-        self.assertEqual(updated.replace(added, ""), self.original)
+        self.assertEqual(self.without_summary(updated.replace(added, "")), self.original)
         again = self.run_helper(self.path)
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(again.stdout, "")
@@ -74,7 +78,7 @@ class ImageProxyNginxTest(unittest.TestCase):
         exact = added[added.index("    location = /api/proxy/image {"):]
         self.assertIn("http://private-api:18080", exact)
         self.assertIn("proxy_set_header Host internal.example;", exact)
-        self.assertEqual(updated.replace(added, ""), self.original)
+        self.assertEqual(self.without_summary(updated.replace(added, "")), self.original)
 
     def test_existing_recognized_image_location_changes_only_timeout(self):
         self.assertEqual(self.run_helper(self.path).returncode, 0)
@@ -102,6 +106,30 @@ class ImageProxyNginxTest(unittest.TestCase):
             'location = /push-worker.js {', 'location = /old-push-worker.js {', 1
         )
         self.assertNotEqual(self.run_helper("--check-stdin", stdin=stale).returncode, 0)
+
+    def test_summary_stream_is_nested_under_api_and_does_not_change_generic_proxy(self):
+        result = self.run_helper(self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = self.path.read_text()
+        start = updated.index('        location ~ "^/api/articles/[0-9]+/summary$" {')
+        self.assertGreater(start, updated.index('    location ^~ /api {'))
+        block = updated[start:updated.index('        }', start)]
+        for required in ('proxy_pass $upstream_api;', 'proxy_set_header Host $host;', 'proxy_buffering off;', 'gzip off;', 'proxy_read_timeout 60s;', 'proxy_pass_header X-Accel-Buffering;'):
+            self.assertIn(required, block)
+        self.assertEqual(self.run_helper('--check-stdin', stdin=updated).returncode, 0)
+        self.assertNotEqual(self.run_helper('--check-stdin', stdin=updated.replace('proxy_pass_header X-Accel-Buffering;', 'proxy_hide_header X-Accel-Buffering;')).returncode, 0)
+
+    def test_edge_summary_touches_only_the_primary_tls_server(self):
+        tracked = (ROOT / 'deploy/nginx/rss-pal-tencent.conf').read_text()
+        first = self.run_helper('--edge-summary-stdin', stdin=tracked)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.stdout, tracked)
+        old = re.sub(r'    location ~ "\^/api/articles/\[0-9\]\+/summary\$" \{\n.*?\n    \}\n\n', '', tracked, flags=re.S)
+        generated = self.run_helper('--edge-summary-stdin', stdin=old)
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        self.assertEqual(generated.stdout.count('proxy_pass_header X-Accel-Buffering;'), 1)
+        self.assertEqual(self.run_helper('--edge-summary-stdin', stdin=generated.stdout).stdout, generated.stdout)
+        self.assertEqual(old.split('server_name r.morefreeze.top;', 1)[1], generated.stdout.split('server_name r.morefreeze.top;', 1)[1])
 
     def test_loaded_nginx_dump_and_tracked_multihost_config(self):
         tracked = (ROOT / "frontend/nginx.conf").read_text()
@@ -210,7 +238,7 @@ class ImageProxyNginxTest(unittest.TestCase):
         updated = self.path.read_text()
         added = updated[updated.index("    location = /push-worker.js {"):updated.index("    location ^~ /api {")]
         exact = added[added.index("    location = /api/proxy/image {"):]
-        self.assertEqual(updated.replace(added, ""), source)
+        self.assertEqual(self.without_summary(updated.replace(added, "")), source)
         self.assertIn("proxy_pass http://127.0.0.1:18080;", exact)
         again = self.run_helper(self.path)
         self.assertEqual(again.returncode, 0, again.stderr)

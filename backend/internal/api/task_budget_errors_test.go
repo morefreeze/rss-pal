@@ -53,7 +53,7 @@ func TestBudgetDenialsReachJSONAndSummaryStream(t *testing.T) {
 				if stream {
 					summarizer := ai.NewSummarizerWithModel("unused", "http://127.0.0.1:1", "test")
 					summarizer.SetAdmission(func(context.Context) (func(), error) { return nil, denied })
-					(&ArticleHandler{articleRepo: repository.NewArticleRepository(db)}).streamSummary(c, 2925, &model.Article{Title: "video", Content: "## 字幕\nExisting transcript"}, service.NewSummarizerService(summarizer), 0, "")
+					(&ArticleHandler{articleRepo: repository.NewArticleRepository(db)}).streamSummary(c, 2925, &model.Article{Title: "video", Content: "## 字幕\nExisting transcript"}, service.NewSummarizerService(summarizer), 0, "", nil)
 				} else if !writeTaskBudgetError(c, fmt.Errorf("failed to stream brief: %w", denied)) {
 					t.Fatal("not handled")
 				}

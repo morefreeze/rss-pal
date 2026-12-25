@@ -51,6 +51,32 @@
 .article-summary-tools { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .article-summary-tools select { width: 280px; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 .article-summary-tools button { white-space: nowrap; flex-shrink: 0; }
+.article-summary-tools .summary-regenerate-action { min-inline-size: 5.8em; min-block-size: 32px; }
+.summary-stream-wait { min-block-size: 1lh; }
+.summary-stream-wait, .summary-stream-transition { color: var(--fg-muted); font-size: 0.92em; }
+.summary-stream-wait span { display: inline-block; animation: summary-wait-fade 350ms ease-out both; }
+.summary-stream-literal { white-space: pre-wrap; overflow-wrap: anywhere; }
+.summary-stream-tail[data-summary-caret] > :is(p,h1,h2,h3,h4,h5,h6):last-child::after,
+.summary-stream-tail[data-summary-caret] > :is(ul,ol):last-child > li:last-child::after,
+.summary-stream-tail[data-summary-caret]:not(:has(> :is(p,h1,h2,h3,h4,h5,h6,ul,ol):last-child))::after {
+  content: '';
+  display: inline-block;
+  inline-size: 2px;
+  block-size: 0.85em;
+  margin-inline-start: 0.2em;
+  border-radius: 1px;
+  background: currentColor;
+  vertical-align: -0.05em;
+  animation: summary-caret-breathe 1.5s ease-in-out infinite alternate;
+}
+.summary-stream-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes summary-wait-fade { from { opacity: 0.25; } to { opacity: 1; } }
+@keyframes summary-caret-breathe { from { opacity: 0.3; } to { opacity: 0.8; } }
+@media (prefers-reduced-motion: reduce) {
+  .summary-stream-wait span, .summary-stream-tail[data-summary-caret]::after,
+  .summary-stream-tail[data-summary-caret] > :last-child::after,
+  .summary-stream-tail[data-summary-caret] > :last-child > :last-child::after { animation: none; }
+}
 .article-detailed-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 6px 0; border: 0; background: transparent; color: var(--fg-muted); font-size: 13px; }
 .article-detailed-toggle:hover { color: var(--accent); }
 .article-reader.workspace-article-reader > .card { margin-bottom: 18px; }
@@ -61,5 +87,6 @@
   .article-reader .article-summary-tools { gap: 4px; flex: 1; justify-content: flex-end; }
   .article-reader .article-summary-tools select { width: 100%; height: 44px; }
   .article-reader .article-summary-tools button { padding-inline: 8px !important; }
+  .article-reader .article-summary-tools .summary-regenerate-action { min-block-size: 44px; }
   .article-reader.workspace-article-reader > .card > h2 { margin-top: 12px; }
 }

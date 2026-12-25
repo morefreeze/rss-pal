@@ -36,8 +36,8 @@ func (s *SummarizerService) SummarizeWithTemplate(ctx context.Context, article *
 }
 
 func (s *SummarizerService) SummarizeStream(ctx context.Context, article *model.Article,
-	onBriefDelta, onDetailedDelta func(string)) (brief, detailed string, err error) {
-	result, err := s.summarizer.SummarizeStream(ctx, article.Title, article.Content, onBriefDelta, onDetailedDelta)
+	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (brief, detailed string, err error) {
+	result, err := s.summarizer.SummarizeStream(ctx, article.Title, article.Content, onBriefDelta, onDetailedDelta, onBriefReady...)
 	if err != nil {
 		return "", "", err
 	}
@@ -47,8 +47,8 @@ func (s *SummarizerService) SummarizeStream(ctx context.Context, article *model.
 
 func (s *SummarizerService) SummarizeWithTemplateStream(ctx context.Context, article *model.Article,
 	briefPrompt, detailedPrompt string,
-	onBriefDelta, onDetailedDelta func(string)) (brief, detailed string, err error) {
-	result, err := s.summarizer.SummarizeWithTemplateStream(ctx, article.Title, article.Content, briefPrompt, detailedPrompt, onBriefDelta, onDetailedDelta)
+	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (brief, detailed string, err error) {
+	result, err := s.summarizer.SummarizeWithTemplateStream(ctx, article.Title, article.Content, briefPrompt, detailedPrompt, onBriefDelta, onDetailedDelta, onBriefReady...)
 	if err != nil {
 		return "", "", err
 	}
@@ -80,8 +80,8 @@ func (s *SummarizerService) SummarizeWithImages(ctx context.Context, article *mo
 
 // SummarizeWithImagesStream is the streaming variant.
 func (s *SummarizerService) SummarizeWithImagesStream(ctx context.Context, article *model.Article, imagePaths, imageURLs []string,
-	onBriefDelta, onDetailedDelta func(string)) (brief, detailed string, err error) {
-	result, err := s.summarizer.SummarizeWithImagesStream(ctx, article.Title, article.Content, imagePaths, imageURLs, onBriefDelta, onDetailedDelta)
+	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (brief, detailed string, err error) {
+	result, err := s.summarizer.SummarizeWithImagesStream(ctx, article.Title, article.Content, imagePaths, imageURLs, onBriefDelta, onDetailedDelta, onBriefReady...)
 	if err != nil {
 		return "", "", err
 	}

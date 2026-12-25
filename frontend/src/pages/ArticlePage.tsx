@@ -35,6 +35,9 @@ import {
 import ReadingMeta from '../components/ReadingMeta'
 import MarkdownArticle, { findStandaloneVideoAnchorID } from '../components/MarkdownArticle'
 import SummaryMarkdown from '../components/SummaryMarkdown'
+import { RegeneratingSummary } from '../components/RegeneratingSummary'
+import { SummaryReveal } from '../utils/summaryReveal'
+import { readLocalAIConfig } from '../lib/localAI'
 import { latestSummaryHistory, summarySelectionOptions, summaryTemplateKey, type PendingSummaryVersion } from '../utils/summaryHistory'
 import TweetCard from '../components/TweetCard'
 import ReadingLayout from '../components/ReadingLayout'
@@ -78,6 +81,16 @@ import {
 function isPDFClipArticle(article: { content?: string }): boolean {
   if (!article.content) return false
   return /^## 第 \d+ 页/m.test(article.content)
+}
+
+type SummaryRegeneration = {
+  articleId: number
+  account: number | null
+  abort: AbortController
+  brief: SummaryReveal
+  detailed: SummaryReveal
+  previousSelection: string
+  previousHeight: number
 }
 
 type ArticleLocationState = {
@@ -265,6 +278,11 @@ function ArticlePageContent() {
   const [streamingDetailed, setStreamingDetailed] = useState('')
   const [streamPhase, setStreamPhase] = useState<'idle' | 'brief' | 'detailed'>('idle')
   const streamAbortRef = useRef<AbortController | null>(null)
+  const regenerationRef = useRef<SummaryRegeneration | null>(null)
+  const [regeneration, setRegeneration] = useState<SummaryRegeneration | null>(null)
+  const liveRegeneration = regeneration?.articleId === articleID ? regeneration : null
+  const [usesLocalAI, setUsesLocalAI] = useState(() => !!readLocalAIConfig())
+  const [regenerationSaved, setRegenerationSaved] = useState(false)
   const summaryGenerationRef = useRef(0)
   const currentArticleIDRef = useRef(articleID)
   currentArticleIDRef.current = articleID
@@ -283,11 +301,14 @@ function ArticlePageContent() {
   const selectingTemplate = selectionValue === 'default' || selectionValue.startsWith('template:')
   const selectedTemplateId = selectionValue.startsWith('template:') ? Number(selectionValue.slice(9)) : undefined
   const selectionOptions = summarySelectionOptions(currentHistory, templates, pendingVersion)
-  // Keep rendering and sharing bound to the same immutable history snapshot.
-  const displayedSummary = selectedHistory ?? (viewingPending
+  const priorSavedSummary = liveRegeneration && viewingPending
+    ? currentHistory.find(item => `history:${item.id}` === liveRegeneration.previousSelection)
+    : undefined
+  // The new animated preview is not a share/exportable version.
+  const displayedSummary = selectedHistory ?? priorSavedSummary ?? (viewingPending && !liveRegeneration
     ? { summary_brief: streamingBrief, summary_detailed: streamingDetailed }
     : !historyAvailable ? article : undefined)
-  const selectedSummaryId = selectedHistory?.id
+  const selectedSummaryId = (selectedHistory ?? priorSavedSummary)?.id
   const hasSavedSummary = currentHistory.length > 0 || (!historyAvailable && !!(article?.summary_brief || article?.summary_detailed))
   const generatingSummary = !!pendingVersion || streamPhase !== 'idle' || summaryJob?.state === 'running'
   const [summaryError, setSummaryError] = useState('')
@@ -625,6 +646,8 @@ function ArticlePageContent() {
     setStreamPhase('idle')
     setStreamingBrief('')
     setStreamingDetailed('')
+    setRegeneration(null)
+    setRegenerationSaved(false)
     setSummaryJob(undefined)
     setSummaryHistory([])
     setSummaryError('')
@@ -641,6 +664,11 @@ function ArticlePageContent() {
       summaryGenerationRef.current += 1
       streamAbortRef.current?.abort()
       streamAbortRef.current = null
+      const pending = regenerationRef.current
+      regenerationRef.current = null
+      pending?.brief.discard()
+      pending?.detailed.discard()
+      if (pending && progressAccountId() === pending.account) invalidateArticleDetail(pending.articleId)
     }
   }, [id])
 
@@ -1010,8 +1038,157 @@ function ArticlePageContent() {
     }
   }, [flushProgress])
 
+  const finishRegeneration = useCallback((run: SummaryRegeneration) => {
+    if (regenerationRef.current !== run) return false
+    regenerationRef.current = null
+    streamAbortRef.current = null
+    setRegeneration(null)
+    setRegenerationSaved(false)
+    setPendingSummary(null)
+    setStreamPhase('idle')
+    return true
+  }, [])
+
+  const restoreRegeneration = useCallback((run: SummaryRegeneration, message = '') => {
+    if (!finishRegeneration(run)) return
+    run.abort.abort()
+    run.brief.discard()
+    run.detailed.discard()
+    if (currentArticleIDRef.current !== run.articleId) return
+    setSummarySelection(selection => selection?.value !== 'pending' ? selection : { articleId: run.articleId, value: run.previousSelection })
+    setSummaryError(message)
+  }, [finishRegeneration])
+
+  useEffect(() => {
+    const onAccountChange = (event: Event) => {
+      if (event instanceof StorageEvent && event.key && event.key !== 'user' && event.key !== 'token') return
+      setUsesLocalAI(!!readLocalAIConfig())
+      const current = regenerationRef.current
+      if (current && progressAccountId() !== current.account) restoreRegeneration(current)
+    }
+    window.addEventListener('storage', onAccountChange)
+    window.addEventListener('local-ai-config-changed', onAccountChange)
+    return () => {
+      window.removeEventListener('storage', onAccountChange)
+      window.removeEventListener('local-ai-config-changed', onAccountChange)
+    }
+  }, [restoreRegeneration])
+
   const handleRegenerateWithTemplate = async () => {
-    if (!article || article.id !== articleID || !selectingTemplate || generatingSummary || streamAbortRef.current) return
+    if (!article || article.id !== articleID || generatingSummary || streamAbortRef.current) return
+    const smooth = hasSavedSummary && !readLocalAIConfig()
+    if (!selectingTemplate && (!smooth || !selectedHistory)) return
+    if (smooth) {
+      const templateId = selectingTemplate ? selectedTemplateId : selectedHistory?.template_id ?? undefined
+      const templateKey = summaryTemplateKey(templateId)
+      const baseVersion = Math.max(0, ...currentHistory.filter(item => item.template_key === templateKey).map(item => item.version))
+      const previous = selectedHistory ?? latestSummaryHistory(currentHistory.filter(item => item.template_key === templateKey)) ?? latestHistory
+      const run: SummaryRegeneration = {
+        articleId: articleID, account: progressAccountId(), abort: new AbortController(),
+        brief: new SummaryReveal(), detailed: new SummaryReveal(),
+        previousSelection: previous ? `history:${previous.id}` : selectionValue,
+        previousHeight: summaryRef.current?.getBoundingClientRect().height ?? 0,
+      }
+      const generation = ++summaryGenerationRef.current
+      regenerationRef.current = run
+      streamAbortRef.current = run.abort
+      setRegeneration(run)
+      setRegenerationSaved(false)
+      setSummaryError('')
+      setSummaryDisclosure({ articleId: articleID, open: true })
+      setStreamPhase('brief')
+      setPendingSummary({ articleId: articleID, templateKey, templateName: templates.find(template => template.id === templateId)?.name ?? (templateId ? selectedHistory?.template_name : undefined) ?? '默认模板', version: baseVersion + 1 })
+      setSummarySelection({ articleId: articleID, value: 'pending' })
+      const isCurrent = () => {
+        if (regenerationRef.current !== run || currentArticleIDRef.current !== run.articleId || run.abort.signal.aborted) return false
+        if (progressAccountId() === run.account) return true
+        restoreRegeneration(run)
+        return false
+      }
+      const updateMotion = () => { run.brief.updateMotion(); run.detailed.updateMotion() }
+      const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+      document.addEventListener('visibilitychange', updateMotion)
+      motionQuery?.addEventListener?.('change', updateMotion)
+      let committed = false
+      let committedID: number | undefined
+      let finalBrief = ''
+      let finalDetailed = ''
+      let error = ''
+      try {
+        await generateSummaryStream(articleID, templateId, {
+          onBriefDelta: text => { if (isCurrent()) run.brief.push(text) },
+          onBriefPhaseDone: () => {
+            if (!isCurrent()) return
+            run.brief.finish(run.brief.getReceived())
+            setStreamPhase('detailed')
+          },
+          onDetailedDelta: text => { if (isCurrent()) run.detailed.push(text) },
+          onBriefDone: text => { finalBrief = text },
+          onDetailedDone: text => { finalDetailed = text },
+          onDone: historyId => {
+            if (!isCurrent()) return
+            committed = true
+            committedID = historyId
+            run.brief.finish(finalBrief || run.brief.getReceived())
+            run.detailed.finish(finalDetailed || run.detailed.getReceived())
+            setRegenerationSaved(true)
+          },
+          onError: message => {
+            error = message
+            if (isCurrent()) restoreRegeneration(run, message)
+          },
+        }, run.abort.signal, { forceVision: true, earlyBriefPhase: true })
+      } catch {
+        error = '总结连接中断，请重试'
+      } finally {
+        try {
+          if (!committed && isCurrent()) restoreRegeneration(run, error || '总结连接中断，请重试')
+          if (progressAccountId() === run.account && currentArticleIDRef.current === articleID && summaryGenerationRef.current === generation) {
+            invalidateArticleDetail(articleID)
+            const sameReader = () => progressAccountId() === run.account && currentArticleIDRef.current === articleID && summaryGenerationRef.current === generation
+            let data = await fetchDetailForPage(articleID)
+            // An abort can race the server's final commit. Refetch a still
+            // settling job for a bounded period, without changing selection.
+            for (let attempt = 0; !committed && data.summary_job?.state === 'running' && attempt < 3; attempt++) {
+              await new Promise(resolve => window.setTimeout(resolve, 500 * (attempt + 1)))
+              if (!sameReader()) return
+              invalidateArticleDetail(articleID)
+              data = await fetchDetailForPage(articleID)
+            }
+            if (!sameReader()) return
+            const history = data.summary_history
+            if (history !== undefined) setSummaryHistory(history)
+            setHistoryAvailable(available => available || history !== undefined)
+            // A canceled request may still be settling server-side. Don't let
+            // the generic worker poll take over and change the restored view.
+            const settledAfterDisconnect = !committed && data.summary_job?.state === 'done' && (
+              (history ?? []).some(row => !currentHistory.some(old => old.id === row.id)) ||
+              (!historyAvailable && !!data.article.summary_brief && data.article.summary_brief !== article.summary_brief)
+            )
+            if (committed || settledAfterDisconnect) {
+              setSummaryJob(data.summary_job)
+              setArticle(a => a?.id === articleID ? { ...a, summary_brief: data.article.summary_brief, summary_detailed: data.article.summary_detailed } : a)
+            }
+            if (settledAfterDisconnect) setSummaryError('')
+            if (committed && regenerationRef.current === run) {
+              // Let the committed stream drain visibly before replacing its preview.
+              await Promise.all([run.brief.whenFinished(), run.detailed.whenFinished()])
+              const saved = committedID ? history?.find(row => row.id === committedID)
+                : latestSummaryHistory((history ?? []).filter(row => row.template_key === templateKey && row.version > baseVersion))
+              if (!isCurrent() || !finishRegeneration(run)) return
+              setSummarySelection({ articleId: articleID, value: saved ? `history:${saved.id}` : run.previousSelection })
+              if (!saved) setSummaryError('总结已保存，历史版本暂未同步，请刷新查看。')
+            }
+          }
+        } catch {
+          if (committed && isCurrent()) restoreRegeneration(run, '总结已保存，历史版本暂未同步，请刷新查看。')
+        } finally {
+          document.removeEventListener('visibilitychange', updateMotion)
+          motionQuery?.removeEventListener?.('change', updateMotion)
+        }
+      }
+      return
+    }
     setSummaryDisclosure({ articleId: articleID, open: true })
     const requestedID = article.id
     const generation = ++summaryGenerationRef.current
@@ -1665,7 +1842,7 @@ function ArticlePageContent() {
       )}
 
       {/* Summary section — shown before content */}
-      <div ref={summaryRef} className="card article-summary-section">
+      <div ref={summaryRef} className="card article-summary-section" style={liveRegeneration && viewingPending && liveRegeneration.previousHeight ? { minHeight: liveRegeneration.previousHeight } : undefined}>
         <div className="flex-between mb-2 summary-controls">
           <button type="button" className="article-summary-toggle" aria-label={summaryOpen ? '收起 AI 总结' : '展开 AI 总结'} aria-expanded={summaryOpen} aria-controls={`article-summary-${articleID}`} disabled={summaryMustOpen} onClick={toggleSummary}>
             <UiIcon name={summaryOpen ? "chevronDown" : "chevronRight"} size={14} /> AI 总结
@@ -1681,13 +1858,13 @@ function ArticlePageContent() {
                 <option key={option.value} value={option.value} title={option.title}>{option.label}</option>
               ))}
             </select>
-            {(selectingTemplate || viewingPending) && <button
-              className={hasSavedSummary ? 'secondary' : ''}
-              onClick={handleRegenerateWithTemplate}
-              disabled={generatingSummary}
+            {(liveRegeneration || selectingTemplate || viewingPending || (!usesLocalAI && !!selectedHistory)) && <button type="button"
+              className={hasSavedSummary ? `secondary${!usesLocalAI ? ' summary-regenerate-action' : ''}` : ''}
+              onClick={liveRegeneration && !regenerationSaved ? () => restoreRegeneration(liveRegeneration) : handleRegenerateWithTemplate}
+              disabled={generatingSummary && (!liveRegeneration || regenerationSaved)}
               style={{ fontSize: 13, padding: '4px 12px' }}
             >
-              {generatingSummary ? '生成中' : hasSavedSummary ? '重新生成' : '生成总结'}
+              {regenerationSaved ? '已保存' : liveRegeneration ? '停止' : generatingSummary ? '生成中' : hasSavedSummary ? '重新生成' : '生成总结'}
             </button>}
           </div>
         </div>
@@ -1697,7 +1874,12 @@ function ArticlePageContent() {
         {!selectedHistory && streamPhase === 'idle' && summaryJob?.state === 'running' && <p role="status" className="text-muted text-sm">总结正在生成，完成后会自动更新。</p>}
         {streamPhase === 'idle' && (summaryError || summaryJob?.state === 'failed') && <p role="alert" className="text-sm">{summaryError || summaryJob?.last_error || '上次生成失败，可以重试。'}</p>}
         {streamPhase === 'idle' && !summaryError && summaryJob?.state === 'skipped' && <p className="text-muted text-sm">{summaryJob.last_error || '当前 AI 服务商内容审核拦截，暂无法生成总结。'}</p>}
-        {viewingPending ? (
+        {viewingPending && liveRegeneration ? (
+          <div className="markdown-body">
+            <RegeneratingSummary brief={liveRegeneration.brief} detailed={liveRegeneration.detailed} detailedStarted={streamPhase === 'detailed' || regenerationSaved}
+              active={!regenerationSaved} detailOpen={detailedOpen} searchActive={!!searchQuery} onToggleDetail={() => setDetailedDisclosure(detailedOpen ? null : articleID)} />
+          </div>
+        ) : viewingPending ? (
           <div className="markdown-body">
             {streamingBrief && (
               <SummaryMarkdown source={streamingBrief + (streamPhase === 'brief' ? ' ▍' : '')} />

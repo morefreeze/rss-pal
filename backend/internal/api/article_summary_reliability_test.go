@@ -7,6 +7,7 @@ import (
 	"github.com/bytedance/rss-pal/internal/repository"
 	"github.com/bytedance/rss-pal/internal/repository/testdb"
 	"github.com/bytedance/rss-pal/internal/service"
+	"github.com/bytedance/rss-pal/internal/transcript"
 	"github.com/gin-gonic/gin"
 	"net/http"
 	"net/http/httptest"
@@ -42,6 +43,7 @@ func summaryTestRouterWithMiddleware(t *testing.T, provider string, sabotage boo
 	}
 	repo := repository.NewArticleRepository(db)
 	handler := NewArticleHandler(repo, nil, nil, nil, nil, service.NewSummarizerService(ai.NewSummarizerWithModel("k", provider, "test")), nil)
+	handler.transcriptFetcher = &stubTranscriptFetcher{result: &transcript.Result{Text: "new transcript"}}
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set("userID", user) }, RLSTxMiddleware(db))
 	router.Use(middleware...)
@@ -122,6 +124,61 @@ func TestSummaryCommitFailureNeverEmitsSuccess(t *testing.T) {
 				t.Fatalf("summary=%q job=%q", summary, state)
 			}
 		})
+	}
+}
+
+func TestSummaryMediaStreamErrorPreservesContentAndSavedSummary(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"uncommitted preview\"}}]}\n\n")
+	}))
+	defer provider.Close()
+	router, db, id := summaryTestRouter(t, provider.URL, false)
+	if _, err := db.Exec(`UPDATE articles SET media_type='video/youtube' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO article_summary_history(article_id,user_id,template_key,summary_brief,summary_detailed) SELECT a.id,f.owner_id,'default',a.summary_brief,a.summary_detailed FROM articles a JOIN feeds f ON f.id=a.feed_id WHERE a.id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("POST", fmt.Sprintf("/articles/%d/summary?stream=1", id), nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"type":"error"`) || strings.Contains(w.Body.String(), `"type":"done"`) {
+		t.Fatalf("expected stream to fail after HTTP 200, got %d: %s", w.Code, w.Body)
+	}
+	var content, brief, detailed string
+	if err := db.QueryRow(`SELECT content,COALESCE(summary_brief,''),COALESCE(summary_detailed,'') FROM articles WHERE id=$1`, id).Scan(&content, &brief, &detailed); err != nil {
+		t.Fatal(err)
+	}
+	if content != "article body" || brief != "prior brief" || detailed != "prior detailed" {
+		t.Fatalf("failed stream changed article: %q / %q / %q", content, brief, detailed)
+	}
+	var historyCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM article_summary_history WHERE article_id=$1 AND summary_brief='prior brief'`, id).Scan(&historyCount); err != nil || historyCount != 1 {
+		t.Fatalf("prior history count = %d, err=%v", historyCount, err)
+	}
+}
+
+func TestSummaryMediaStreamCommitsTranscriptAndHistoryTogether(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"saved summary\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer provider.Close()
+	router, db, id := summaryTestRouter(t, provider.URL, false)
+	if _, err := db.Exec(`UPDATE articles SET media_type='video/youtube' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("POST", fmt.Sprintf("/articles/%d/summary?stream=1", id), nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"type":"done"`) {
+		t.Fatalf("expected committed stream, got %d: %s", w.Code, w.Body)
+	}
+	var content, brief, historical string
+	if err := db.QueryRow(`SELECT a.content,a.summary_brief,h.summary_brief FROM articles a JOIN article_summary_history h ON h.article_id=a.id WHERE a.id=$1`, id).Scan(&content, &brief, &historical); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(content, "new transcript") || brief != "saved summary" || historical != brief {
+		t.Fatalf("commit did not preserve provenance: %q / %q / %q", content, brief, historical)
 	}
 }
 

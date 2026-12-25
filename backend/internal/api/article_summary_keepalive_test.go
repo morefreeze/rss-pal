@@ -19,9 +19,10 @@ import (
 )
 
 type summaryHTTPFrame struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-	err  error
+	SummaryHistoryID int    `json:"summary_history_id"`
+	Type             string `json:"type"`
+	Text             string `json:"text"`
+	err              error
 }
 
 func readSummaryHTTPFrames(response *http.Response) <-chan summaryHTTPFrame {
@@ -151,10 +152,13 @@ func TestSummaryStreamKeepsSilentProviderAliveUntilCommit(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	defer commitOnce.Do(func() { close(allowCommit) })
-	response := openSummaryHTTPStream(t, ctx, server, fmt.Sprintf("/api/articles/%d/summary?stream=1", id), briefEntered)
+	response := openSummaryHTTPStream(t, ctx, server, fmt.Sprintf("/api/articles/%d/summary?stream=1&early_brief_phase=1", id), briefEntered)
 	frames := readSummaryHTTPFrames(response)
 	if frame := nextSummaryHTTPFrame(t, frames, time.Second); frame.Type != "heartbeat" || frame.Text != "" {
 		t.Fatalf("first frame before any provider token = %+v, want heartbeat", frame)
+	}
+	if response.Header.Get("Cache-Control") != "no-store, no-transform" || response.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("unexpected streaming headers: %v", response.Header)
 	}
 	// This checks the production interval, including silence after the provider
 	// has flushed its own headers but has not emitted a model token.
@@ -178,13 +182,13 @@ func TestSummaryStreamKeepsSilentProviderAliveUntilCommit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("detailed provider was not called")
 	}
+	if frame := nextSummaryHTTPFrame(t, frames, 5*time.Second); frame.Type != "brief_phase_done" {
+		t.Fatalf("detailed phase transition before first detailed token = %+v", frame)
+	}
 	if frame := nextSummaryHTTPFrame(t, frames, 18*time.Second); frame.Type != "heartbeat" {
 		t.Fatalf("silent detailed phase frame = %+v, want heartbeat", frame)
 	}
 	detailedOnce.Do(func() { close(detailedRelease) })
-	if frame := nextSummaryHTTPFrame(t, frames, 5*time.Second); frame.Type != "brief_phase_done" {
-		t.Fatalf("detailed phase transition = %+v", frame)
-	}
 	var detailed strings.Builder
 	for detailed.Len() < 32 {
 		frame := nextSummaryHTTPFrame(t, frames, 5*time.Second)
@@ -211,10 +215,17 @@ func TestSummaryStreamKeepsSilentProviderAliveUntilCommit(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	commitOnce.Do(func() { close(allowCommit) })
+	var savedID int
 	for _, want := range []string{"brief_done", "detailed_done", "done"} {
-		if frame := nextSummaryHTTPFrame(t, frames, 5*time.Second); frame.Type != want {
+		frame := nextSummaryHTTPFrame(t, frames, 5*time.Second)
+		if frame.Type != want {
 			t.Fatalf("completion frame = %+v, want %s", frame, want)
 		}
+		savedID = frame.SummaryHistoryID
+	}
+	var dbID int
+	if err := db.QueryRow(`SELECT id FROM article_summary_history WHERE article_id=$1`, id).Scan(&dbID); err != nil || dbID != savedID || savedID <= 0 {
+		t.Fatalf("terminal id = %d, saved id = %d, err = %v", savedID, dbID, err)
 	}
 	select {
 	case frame, ok := <-frames:

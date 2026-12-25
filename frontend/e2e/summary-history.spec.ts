@@ -27,14 +27,14 @@ for (const theme of ['quiet', 'night']) {
       '深度分析', '　深度分析 · 12-07 14:20', '未使用模板', '　已删除模板 · 12-07 14:20',
     ])
     await expect(page.getByText('历史摘要 8', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: /生成/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '重新生成', exact: true })).toBeEnabled()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     if (testInfo.project.name !== 'desktop-chrome') expect((await selector.boundingBox())!.height).toBeGreaterThanOrEqual(44)
     await selector.selectOption('history:7')
     await expect(page.getByText('历史摘要 7', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: '展开详细总结' }).click()
     await expect(page.getByText('历史详细总结 7', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: /生成/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '重新生成', exact: true })).toBeEnabled()
     await page.getByRole('button', { name: '更多操作' }).click()
     await page.getByRole('menuitem', { name: '分享', exact: true }).click()
     await page.getByRole('button', { name: '创建新链接' }).click()
@@ -68,7 +68,7 @@ test('pending version streams independently of history selection and becomes the
         return new Response(new ReadableStream({
           start(controller) {
             ;(window as typeof window & { summaryFrame: (type: string, text?: string) => void }).summaryFrame = (type, text) => {
-              controller.enqueue(encoder.encode(JSON.stringify({ type, text }) + '\n'))
+              controller.enqueue(encoder.encode(JSON.stringify({ type, text, summary_history_id: type === 'done' ? 10 : undefined }) + '\n'))
               if (type === 'done') controller.close()
             }
           },
@@ -78,11 +78,10 @@ test('pending version streams independently of history selection and becomes the
     }
   })
   const selector = page.getByRole('combobox', { name: '总结模板与版本' })
-  await selector.selectOption('default')
   await page.getByRole('button', { name: '重新生成', exact: true }).click()
   await expect(selector).toHaveValue('pending')
   await expect(selector.locator('option[value="pending"]')).toHaveText('　默认模板 V3 生成中')
-  await expect(page.getByRole('button', { name: '生成中', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
   const frame = (type: string, text?: string) => page.evaluate(({ type, text }) => {
     ;(window as typeof window & { summaryFrame: (type: string, text?: string) => void }).summaryFrame(type, text)
   }, { type, text })
@@ -91,11 +90,18 @@ test('pending version streams independently of history selection and becomes the
   await selector.selectOption('history:7')
   await expect(page.getByText('历史摘要 7', { exact: true })).toBeVisible()
   await expect(page.getByText(/实时摘要/)).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /生成/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
   await frame('brief_delta', '继续生成')
   await selector.selectOption('pending')
   await expect(page.getByText(/实时摘要继续生成/)).toBeVisible()
-  await expect(page.getByRole('button', { name: '生成中', exact: true })).toBeDisabled()
+  await frame('brief_phase_done')
+  await expect(page.getByText('接着整理详细总结…')).toBeVisible()
+  await frame('detailed_delta', '真实流式详细总结')
+  await expect(page.getByText('接着整理详细总结…')).toHaveCount(0)
+  await expect(page.getByText('真实流式详细总结')).toHaveCount(0)
+  await page.getByRole('button', { name: '展开详细总结' }).click()
+  await expect(page.getByText('真实流式详细总结')).toBeVisible()
+  await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled()
   // Completion must select the new version even if a historical row is open.
   await selector.selectOption('history:7')
   completed = true
@@ -104,5 +110,67 @@ test('pending version streams independently of history selection and becomes the
   await expect(selector).toHaveValue('history:10')
   await expect(selector.locator('option[value="pending"]')).toHaveCount(0)
   await expect(page.getByText('保存的新摘要', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: /生成/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重新生成', exact: true })).toBeEnabled()
+})
+
+test('regeneration rotates a waiting phrase, paces chunks and restores the selected version on Stop or error', async ({ page, app }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await app.signIn()
+  await page.route('**/api/articles/1', route => route.fulfill({ json: { article: articles[0], signals: {}, children: [], summary_history: history } }))
+  await page.goto('/articles/1')
+  const picker = page.getByRole('combobox', { name: '总结模板与版本' })
+  await picker.selectOption('history:7')
+  await page.getByRole('button', { name: '展开详细总结' }).click()
+  const card = page.locator('.article-summary-section')
+  const nextCard = card.locator('+ .card')
+  const before = await nextCard.boundingBox()
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = async (url, init) => {
+      if (typeof url !== 'string' || !url.startsWith('/api/articles/1/summary?')) return original(url, init)
+      const harness = window as typeof window & { receivedAbort?: boolean; summaryPush?: (type: string, text?: string) => void }
+      harness.receivedAbort = false
+      const encoder = new TextEncoder()
+      return new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => { harness.receivedAbort = true }, { once: true })
+          harness.summaryPush = (type, text) => {
+            const bytes = encoder.encode(JSON.stringify({ type, text, msg: '今日手动 AI 额度已用尽' }) + '\n')
+            // Split inside a CJK code point, not just between NDJSON frames.
+            for (let i = 0; i < bytes.length; i += 2) controller.enqueue(bytes.slice(i, i + 2))
+          }
+        },
+      }), { headers: { 'Content-Type': 'application/x-ndjson' } })
+    }
+  })
+  const push = (type: string, text?: string) => page.evaluate(([type, text]) => {
+    ;(window as typeof window & { summaryPush: (type: string, text?: string) => void }).summaryPush(type!, text)
+  }, [type, text])
+  const regenerate = page.getByRole('button', { name: '重新生成', exact: true })
+  const stop = page.getByRole('button', { name: '停止', exact: true })
+  await regenerate.click()
+  const waiting = card.locator('[data-summary-wait]')
+  await expect(waiting).not.toHaveText('')
+  const after = await nextCard.boundingBox()
+  expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1)
+  const phrase = await waiting.textContent()
+  await expect(waiting).not.toHaveText(phrase!)
+  const burst = '流式阅读，👩🏽‍💻。'.repeat(50)
+  await push('brief_delta', burst)
+  await expect(waiting).toHaveCount(0)
+  await expect(card.getByText(/^流/)).toBeVisible()
+  expect(await card.getByText(/^流/).textContent()).not.toBe(burst)
+  await stop.click()
+  await expect(picker).toHaveValue('history:7')
+  await expect(card.getByText('历史详细总结 7')).toBeVisible()
+  await expect(card.getByText(/^流/)).toHaveCount(0)
+  expect(await page.evaluate(() => (window as typeof window & { receivedAbort?: boolean }).receivedAbort)).toBe(true)
+  await regenerate.click()
+  await push('brief_delta', '本次预览。')
+  await expect(card.getByText(/^本/)).toBeVisible()
+  await push('error')
+  await expect(card.getByRole('alert')).toHaveText('今日手动 AI 额度已用尽')
+  await expect(picker).toHaveValue('history:7')
+  await expect(card.getByText('历史摘要 7')).toBeVisible()
+  await expect(card.getByText(/^本/)).toHaveCount(0)
 })
