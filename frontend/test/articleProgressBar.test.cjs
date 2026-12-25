@@ -42,11 +42,9 @@ assertIncludes(
   'const summaryRef = useRef<HTMLDivElement>(null)',
   'ArticlePage should keep a ref for measuring the AI summary card',
 )
-assertIncludes(
-  articlePage,
-  '<div ref={summaryRef} className="card article-summary-section">',
-  'ArticlePage should attach summaryRef to the AI summary card',
-)
+if (!/<div\b[^>]*\bref=\{summaryRef\}[^>]*\bclassName="card article-summary-section"(?=[\s>])/.test(articlePage)) {
+  throw new Error('ArticlePage should attach summaryRef to the AI summary card')
+}
 assertIncludes(
   articlePage,
   'aiMarkerPercent={aiMarkerPos === null ? null : Math.min(100, Math.max(0, aiMarkerPos * 100))}',
