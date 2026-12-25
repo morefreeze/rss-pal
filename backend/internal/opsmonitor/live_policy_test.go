@@ -118,14 +118,20 @@ func TestQuotaOverrideReadFailureDoesNotClearActiveAlert(t *testing.T) {
 	}
 	svc.WithPolicyResolver(taskbudget.NewOverrideStore(db, base).ObservedPolicies) // Uncached read really fails.
 	sample(unknown)
-	if len(ch.notices) != 1 {
-		t.Fatalf("failed override lookup changed quota delivery: %+v", ch.notices)
+	if len(ch.notices) != 2 || ch.notices[1].Alert.Code != "quota_metrics_unavailable" || ch.notices[1].Recovered {
+		t.Fatalf("failed override lookup must only raise a telemetry alert: %+v", ch.notices)
 	}
 	if _, err := db.Exec(`ALTER TABLE test_unreadable_overrides RENAME TO task_budget_overrides; UPDATE task_budget_overrides SET overrides='{}'`); err != nil {
 		t.Fatal(err)
 	}
 	sample(healthy)
-	if len(ch.notices) != 2 || !ch.notices[1].Recovered || ch.notices[1].current.value != .09 {
+	var quotaRecoveries int
+	for _, notice := range ch.notices {
+		if notice.Alert.Code == "quota_ai_auto" && notice.Recovered && notice.current.value == .09 {
+			quotaRecoveries++
+		}
+	}
+	if len(ch.notices) != 4 || quotaRecoveries != 1 {
 		t.Fatalf("recovery ignored live override: %+v", ch.notices)
 	}
 }
