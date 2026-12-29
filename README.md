@@ -26,7 +26,7 @@ flowchart LR
 
 ## Subdirectories & System Boundaries
 
-- `backend`: [./backend/README.md](./backend/README.md) — Go 模块（`go.mod`），包含 Gin HTTP API 服务（`cmd/server`）、后台任务守护进程（`cmd/worker`）、11 个运维/评估 CLI（`cmd/*`）、32 个内部包（`internal/*`）、91 个有序 PostgreSQL 迁移脚本（`migrations/`）以及 vendored/构建资产目录（`third_party/`、`build_assets/`）。
+- `backend`: [./backend/README.md](./backend/README.md) — Go 模块（`go.mod`），包含 Gin HTTP API 服务（`cmd/server`）、后台任务守护进程（`cmd/worker`）、11 个运维/评估 CLI（`cmd/*`）、32 个内部包（`internal/*`）、95 个有序 PostgreSQL 迁移脚本（`migrations/`，编号至 `089_article_toc.sql`）以及 vendored/构建资产目录（`third_party/`、`build_assets/`）。
 - `frontend`: [./frontend/README.md](./frontend/README.md) — React 18 + TypeScript + Vite SPA、双主机 Nginx 反向代理与静态资源配置（主站 `localhost` / `rss.morefreeze.top` 与短链域 `r.morefreeze.top`）、Web Push Service Worker（`public/push-worker.js`）以及扩展 ZIP 打包脚本（`scripts/create-extension-zip.mjs`）。
 - `extension`: [./extension/README.md](./extension/README.md) — Chrome Manifest V3 扩展（v1.9.1），支持网页/微信/PDF 抓取、作用域笔记、被动/手动 Twitter DOM 采集与离线队列、Reddit 浏览器发现、Englife Cookie 配对及 YouTube 播放流解析。
 - `growth-dashboard`: [./growth-dashboard/README.md](./growth-dashboard/README.md) — 本地 Python 3.12 标准库 HTTP 服务（`127.0.0.1:9987`），整合 SSH 只读生产 PostgreSQL 漏斗查询、`.orca-workflow` 运营日志/快照以及原子化定时发布队列。
@@ -159,12 +159,16 @@ npm run dev   # 开发模式，代理到 :8080
 | `DB_USER` | `postgres` | 数据库用户名 |
 | `DB_PASSWORD` | `postgres` | 数据库密码 |
 | `DB_NAME` | `rsspal` | 数据库名称 |
-| `CLAUDE_API_KEY` | — | AI API 密钥（OpenAI 兼容格式） |
-| `CLAUDE_BASE_URL` | `https://api.anthropic.com` | AI API 地址 |
+| `CLAUDE_API_KEY` | — | AI API 密钥（OpenAI 兼容格式，支持逗号分隔多 key） |
+| `CLAUDE_BASE_URL` | `https://api.anthropic.com`（代码默认；`.env.example` 示例为 `https://api.openai.com/v1`） | AI API 地址 |
+| `CLAUDE_MODEL` | `glm-5.3` | AI 摘要/分类/兴趣分析所用模型 |
+| `DB_ADMIN_USER` / `DB_ADMIN_PASSWORD` | 回退到 `DB_USER` / `DB_PASSWORD` | 备份与恢复所需的特权连接（`repository.NewAdminDB`）；切换到 `rsspal_app` 后必须单独设置 |
 | `AUTH_PASSWORD` | `admin` | 管理员初始密码 |
 | `JWT_SECRET` | `rss-pal-default-secret-change-me`（代码默认值） / Compose 必填 | JWT 签名密钥；`backend/internal/config/config.go` 未设置时回退到默认值，`docker-compose.yml` 通过 `${JWT_SECRET:?JWT_SECRET required in .env}` 强制要求配置（**生产环境必须设置**） |
 | `SHARE_SECRET` | — | 分享链接签名密钥；必须至少 32 bytes，并与 `JWT_SECRET` 独立设置 |
 | `SHORT_SHARE_ORIGIN` | —（必填） | 永久短分享链接的固定公开来源；只支持精确值 `https://r.morefreeze.top` |
+
+上表只列关键项；完整 105 个 key 以 `.env.example` 为准，明细见 [`docs/operations/environment-variables.md`](./docs/operations/environment-variables.md)。
 
 ## 云服务器部署（生产环境）
 

@@ -1,0 +1,30 @@
+name: Context budget
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'AGENTS.md'
+      - 'CLAUDE.md'
+      - '.agents/**'
+      - 'scripts/check-context-budget.py'
+      - 'scripts/tests/test_check_context_budget.py'
+      - '.github/workflows/context-budget.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  budget:
+    name: Agent context token budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run budget gate
+        run: python3 scripts/check-context-budget.py
+      - name: Run gate unit tests
+        run: python3 -m unittest scripts/tests/test_check_context_budget.py -v

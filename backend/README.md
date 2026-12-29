@@ -8,7 +8,7 @@ Go module (`go.mod`) containing the RSS Pal HTTP API server, background worker d
 
 - `cmd`: [./cmd/README.md](./cmd/README.md) - 13 executable Go entrypoints including the Gin API server (`server`), background processing daemon (`worker`), database backfill/repair utilities, backup migration tool, seeders, diagnostics, and summary evaluation runners.
 - `internal`: [./internal/README.md](./internal/README.md) - 32 private Go packages implementing HTTP handlers, dual RLS/admin PostgreSQL repositories, RSS/HTML/PDF/transcript extraction, AI summarization/routing/failover/usage/evaluation, Explore discovery/ranking, task budgets, backups, mobile push, YouTube relay, and operational monitoring.
-- `migrations`: [./migrations/README.md](./migrations/README.md) - 91 ordered PostgreSQL DDL and data migrations (`001_init.sql` through `086_ai_content_filter_skip.sql`) defining tables, fail-closed RLS policies, `rsspal_app` role grants, triggers, trigram search function/indexes, and backfills.
+- `migrations`: [./migrations/README.md](./migrations/README.md) - 95 ordered PostgreSQL DDL and data migrations (`001_init.sql` through `089_article_toc.sql`) defining tables, fail-closed RLS policies, `rsspal_app` role grants, triggers, trigram search function/indexes, and backfills.
 - Non-contract vendored/asset directories: `third_party/` (vendored `github.com/mozillazg/go-pinyin` module referenced via `replace` in `go.mod` and copied in `Dockerfile`) and `build_assets/` (bundled `bgutil-ytdlp-pot-provider` plugin archive and license copied in `Dockerfile`).
 
 ## Verification
