@@ -83,6 +83,32 @@ func TestPublicOverflowSharesPlatformCaps(t *testing.T) {
 	release()
 }
 
+func TestLoadPoliciesAIAutoGlobalDailyDefault(t *testing.T) {
+	t.Setenv("TASK_AI_AUTO_GLOBAL_DAILY", "")
+	policies, err := taskbudget.LoadPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := policies["ai_auto"].GlobalDaily; got != 10000 {
+		t.Fatalf("ai_auto global daily default = %d, want 10000", got)
+	}
+	if got := policies["ai_manual"].GlobalDaily; got != 1000 {
+		t.Fatalf("ai_manual global daily default = %d, want 1000", got)
+	}
+	if policies["ai_auto"].Daily != 100 || policies["ai_auto"].GlobalConcurrent != 4 || policies["ai_auto"].Concurrent != 2 {
+		t.Fatalf("unexpected ai_auto defaults: %+v", policies["ai_auto"])
+	}
+	// The environment override must stay authoritative over the default.
+	t.Setenv("TASK_AI_AUTO_GLOBAL_DAILY", "12345")
+	updated, err := taskbudget.LoadPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated["ai_auto"].GlobalDaily != 12345 {
+		t.Fatalf("env override ignored: %+v", updated["ai_auto"])
+	}
+}
+
 func TestLoadPoliciesBriefingDefaults(t *testing.T) {
 	policies, err := taskbudget.LoadPolicies()
 	if err != nil {

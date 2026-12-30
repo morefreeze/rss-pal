@@ -131,7 +131,7 @@ func TestAdminAIBudgetsHandlerContractAndAuth(t *testing.T) {
 	if updated.Revision != 1 {
 		t.Fatalf("revision=%d want 1", updated.Revision)
 	}
-	if !updated.Buckets[0].Overridden || updated.Buckets[0].Effective.GlobalDaily != 2000 || updated.Buckets[0].Default.GlobalDaily != 1000 {
+	if !updated.Buckets[0].Overridden || updated.Buckets[0].Effective.GlobalDaily != 2000 || updated.Buckets[0].Default.GlobalDaily != 10000 {
 		t.Fatalf("ai_auto not updated properly: %+v", updated.Buckets[0])
 	}
 	if updated.Buckets[1].Overridden {
