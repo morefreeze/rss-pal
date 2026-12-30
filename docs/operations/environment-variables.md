@@ -1,7 +1,7 @@
 # Environment variables
 
 Detail sink for the root `CLAUDE.md` / `AGENTS.md`. `.env.example` is the authoritative key
-list (105 keys); this table covers the ones that change behaviour or break a deploy
+list (106 keys); this table covers the ones that change behaviour or break a deploy
 when wrong. Code defaults come from `backend/internal/config/config.go`.
 
 | Variable | Code default | Purpose |
@@ -22,6 +22,7 @@ when wrong. Code defaults come from `backend/internal/config/config.go`.
 | `RSSHUB_BASE_URL` | `http://rsshub:1200` | RSSHub instance URL |
 | `BACKUP_DIR` | `/backups` | Database backup directory |
 | `BILIBILI_COOKIE` | (empty) | Bilibili auth cookie for RSSHub routes |
+| `TASK_AI_AUTO_GLOBAL_DAILY` | `10000` | Global daily cap for background `ai_auto` AI calls (one unit per AI HTTP call, never tokens); a `task_budget_overrides` row written from `/admin/ai` wins over this default |
 | `OPS_MONITOR_UNIT_PRICES`, `OPS_MONITOR_DAILY_COST_BUDGET` | (empty) | Optional cost estimates and daily budget for admin monitoring |
 | `JINA_API_KEY` | (empty) | Jina API key (if used) |
 

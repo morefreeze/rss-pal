@@ -168,7 +168,7 @@ npm run dev   # 开发模式，代理到 :8080
 | `SHARE_SECRET` | — | 分享链接签名密钥；必须至少 32 bytes，并与 `JWT_SECRET` 独立设置 |
 | `SHORT_SHARE_ORIGIN` | —（必填） | 永久短分享链接的固定公开来源；只支持精确值 `https://r.morefreeze.top` |
 
-上表只列关键项；完整 105 个 key 以 `.env.example` 为准，明细见 [`docs/operations/environment-variables.md`](./docs/operations/environment-variables.md)。
+上表只列关键项；完整 106 个 key 以 `.env.example` 为准，明细见 [`docs/operations/environment-variables.md`](./docs/operations/environment-variables.md)。
 
 ## 云服务器部署（生产环境）
 

@@ -36,7 +36,7 @@ Full verification matrix (frontend, extension, status-monitor, growth-dashboard,
 - Architecture (binaries, packages, frontend, RSSHub), migrations (`001`–`089`; `status-migrate` replays `037`–`089`), and key tables: `docs/operations/architecture.md`. System map and global invariants: `README.md#System Overview`.
 - RLS how-to (new table/repository/endpoint/worker task/CLI, testing isolation, Phase 3 role switch): `docs/operations/multi-tenant-rls.md`; symbol-level anchors: `backend/internal/repository/README.md` and `backend/internal/api/README.md`.
 - Article sharing contract: `docs/operations/article-sharing.md`.
-- Environment variables: `docs/operations/environment-variables.md` and `.env.example` (105 keys).
+- Environment variables: `docs/operations/environment-variables.md` and `.env.example` (106 keys).
 - Admin operations monitoring (event allowlist, retention, queue and budget panels): `docs/superpowers/specs/2026-09-16-admin-operations-monitoring-design.md`.
 - Personal AI (BYOK) operations: `docs/operations/local-user-ai.md`.
 - Per-directory setup and tests: `backend/README.md`, `frontend/README.md`, `extension/README.md`, `status-monitor/README.md`, `growth-dashboard/README.md`, `scripts/README.md`.
