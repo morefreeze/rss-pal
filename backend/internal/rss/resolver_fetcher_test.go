@@ -381,8 +381,8 @@ func TestFetcherFetchFallsBackWhenWeiboCommentsRouteFails(t *testing.T) {
 		t.Fatalf("Fetch() error = %v", err)
 	}
 	wantRequests := []requestSnapshot{
-		{path: "/weibo/user/1195230310/displayComments=1", etag: requestETag, lastModified: requestLastModified, userAgent: userAgent},
-		{path: "/weibo/user/1195230310", etag: requestETag, lastModified: requestLastModified, userAgent: userAgent},
+		{path: "/weibo/user/1195230310/displayComments=1", etag: requestETag, lastModified: requestLastModified, userAgent: userAgent, accept: feedAccept},
+		{path: "/weibo/user/1195230310", etag: requestETag, lastModified: requestLastModified, userAgent: userAgent, accept: feedAccept},
 	}
 	if !reflect.DeepEqual(requests, wantRequests) {
 		t.Fatalf("requests = %#v, want %#v", requests, wantRequests)
@@ -424,7 +424,7 @@ func TestFetcherPreviewFallsBackWhenWeiboCommentsRouteFails(t *testing.T) {
 		t.Fatalf("Preview() error = %v", err)
 	}
 	const (
-		accept         = "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9"
+		accept         = feedAccept
 		acceptLanguage = "zh-CN,zh;q=0.9,en;q=0.8"
 	)
 	wantRequests := []requestSnapshot{

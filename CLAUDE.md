@@ -33,7 +33,7 @@ Full verification matrix (frontend, extension, status-monitor, growth-dashboard,
 
 ## Where the detail lives
 
-- Architecture (binaries, packages, frontend, RSSHub), migrations (`001`–`089`; `status-migrate` replays `037`–`089`), and key tables: `docs/operations/architecture.md`. System map and global invariants: `README.md#System Overview`.
+- Architecture (binaries, packages, frontend, RSSHub), migrations (`001`–`090`; `status-migrate` replays `037`–`090`), and key tables: `docs/operations/architecture.md`. System map and global invariants: `README.md#System Overview`.
 - RLS how-to (new table/repository/endpoint/worker task/CLI, testing isolation, Phase 3 role switch): `docs/operations/multi-tenant-rls.md`; symbol-level anchors: `backend/internal/repository/README.md` and `backend/internal/api/README.md`.
 - Article sharing contract: `docs/operations/article-sharing.md`.
 - Environment variables: `docs/operations/environment-variables.md` and `.env.example` (106 keys).

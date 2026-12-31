@@ -108,7 +108,12 @@ func (s *SubscribeService) Subscribe(userID int, sourceIDs []int) ([]SubscribeRe
 	}
 	defer rollback()
 
-	sources, err := loadPromotableSources(tx, userID, sourceIDs, s.now())
+	now := s.now().UTC()
+	// Serialize promotions for this owner before taking any feed row locks.
+	if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("explore-promotion:%d", userID)); err != nil {
+		return nil, err
+	}
+	sources, err := loadPromotableSources(tx, userID, sourceIDs, now)
 	if err != nil {
 		return nil, err
 	}
@@ -119,23 +124,46 @@ func (s *SubscribeService) Subscribe(userID int, sourceIDs []int) ([]SubscribeRe
 	// Mutate in one stable order to avoid reversed batch requests deadlocking
 	// on owner/url uniqueness locks. Results are restored to request order.
 	bySource := make(map[int]SubscribeResult, len(sources))
+	newCount := 0
 	for _, source := range sources {
 		feed, created, err := GetOrCreateOwnerScopedFeed(tx, userID, source.URL, source.Title, source.FeedType)
 		if err != nil {
 			return nil, err
 		}
-		copied := 0
-		// Copy public candidate cache only into an owned subscription. Never
-		// use a personal subscription action to mutate unowned source content.
-		if feed.OwnerID != nil {
-			copied, err = copyExploreArticles(tx, s.contentCache, userID, source.ID, feed.ID)
-			if err != nil {
+		if created {
+			newCount++
+		}
+		bySource[source.ID] = SubscribeResult{SourceID: source.ID, FeedID: feed.ID, Created: created}
+	}
+	index := 0
+	for _, source := range sources {
+		result := bySource[source.ID]
+		var share *int
+		if len(sourceIDs) > 1 {
+			if !result.Created {
+				continue // bulk promotions seed only newly created subscriptions
+			}
+			value := rss.BatchInitialShare(newCount, index)
+			share = &value
+			index++
+			if _, err := tx.Exec(`UPDATE feeds SET batch_initial_remaining=$2 WHERE id=$1 AND owner_id=$3`, result.FeedID, value, userID); err != nil {
 				return nil, err
 			}
+		} else if !result.Created {
+			var imported bool
+			if err := tx.QueryRow(`SELECT batch_initial_remaining IS NOT NULL FROM feeds WHERE id=$1 AND owner_id=$2`, result.FeedID, userID).Scan(&imported); err != nil {
+				return nil, err
+			}
+			if imported {
+				continue // retrying a batch feed individually must not reopen history
+			}
 		}
-		bySource[source.ID] = SubscribeResult{
-			SourceID: source.ID, FeedID: feed.ID, Created: created, CopiedArticles: copied,
+		copied, err := copyExploreArticles(tx, s.contentCache, userID, source.ID, result.FeedID, now, share)
+		if err != nil {
+			return nil, err
 		}
+		result.CopiedArticles = copied
+		bySource[source.ID] = result
 	}
 	results := make([]SubscribeResult, len(sourceIDs))
 	for index, sourceID := range sourceIDs {
@@ -255,7 +283,9 @@ const copyExploreArticleCandidatesSQL = `
 	JOIN feeds target ON target.id=$2
 	WHERE article.source_id=$1
 	  AND target.owner_id=$3
-	ORDER BY article.id
+	  AND ($4::int IS NULL OR article.published_at BETWEEN $5::timestamp AND $6::timestamp)
+	ORDER BY CASE WHEN $4::int IS NOT NULL THEN article.published_at END DESC NULLS LAST,article.id
+	LIMIT $4
 	FOR SHARE OF target`
 
 // Only a nonempty body at least as long as the current body may replace it.
@@ -285,8 +315,8 @@ type exploreArticleCopyCandidate struct {
 	fetchedAt      time.Time
 }
 
-func copyExploreArticles(db Querier, cache Querier, userID, sourceID, feedID int) (int, error) {
-	rows, err := db.Query(copyExploreArticleCandidatesSQL, sourceID, feedID, userID)
+func copyExploreArticles(db Querier, cache Querier, userID, sourceID, feedID int, now time.Time, share *int) (int, error) {
+	rows, err := db.Query(copyExploreArticleCandidatesSQL, sourceID, feedID, userID, share, now.Add(-rss.BatchInitialMaxAge), now)
 	if err != nil {
 		return 0, err
 	}

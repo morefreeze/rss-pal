@@ -64,6 +64,7 @@ func NewPublicFetcher(rsshubBase string) *Fetcher {
 
 func newPublicFetcherWithClients(rsshubBase string, publicClient, trustedClient *http.Client) *Fetcher {
 	return &Fetcher{
+		shared:       &sharedFetchCache{},
 		parser:       gofeed.NewParser(),
 		client:       trustedClient,
 		publicClient: publicClient,
@@ -190,7 +191,7 @@ func (f *Fetcher) getFeedResponse(ctx context.Context, route feedRoute, target s
 		if route.direct != nil {
 			resp, err := route.direct.Do(req)
 			if err == nil {
-				if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified {
+				if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified || responseFeedChallenge(resp) {
 					return resp, nil
 				}
 				resp.Body.Close()
@@ -203,7 +204,7 @@ func (f *Fetcher) getFeedResponse(ctx context.Context, route feedRoute, target s
 	}
 
 	resp, err := doRequest(target)
-	if err != nil || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified {
+	if err != nil || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified || responseFeedChallenge(resp) {
 		return resp, err
 	}
 
@@ -246,6 +247,7 @@ func (f *Fetcher) fetchTarget(ctx context.Context, route feedRoute, feedURL, eta
 			req.Header.Set("If-Modified-Since", lastModified)
 		}
 		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Accept", feedAccept)
 	})
 	if err != nil {
 		var requestErr *feedRequestCreationError
@@ -260,6 +262,9 @@ func (f *Fetcher) fetchTarget(ctx context.Context, route feedRoute, feedURL, eta
 		return nil, nil
 	}
 
+	if responseFeedChallenge(resp) {
+		return nil, ErrFeedHumanVerification
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
@@ -268,7 +273,10 @@ func (f *Fetcher) fetchTarget(ctx context.Context, route feedRoute, feedURL, eta
 	if err != nil {
 		return nil, err
 	}
-	feed, err := f.parser.Parse(bytes.NewReader(body))
+	if feedChallenge(resp.Header, body) {
+		return nil, ErrFeedHumanVerification
+	}
+	feed, err := f.parseFeedDocument(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse feed: %w", err)
 	}
@@ -287,7 +295,7 @@ func (f *Fetcher) Preview(ctx context.Context, rawURL string) (*PreviewResult, e
 	fetchURL, route := f.resolveTarget(rawURL)
 	resp, err := f.getFeedResponse(ctx, route, fetchURL, func(req *http.Request) {
 		req.Header.Set("User-Agent", userAgent)
-		req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9")
+		req.Header.Set("Accept", feedAccept)
 		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	})
 	if err != nil {
@@ -299,6 +307,9 @@ func (f *Fetcher) Preview(ctx context.Context, rawURL string) (*PreviewResult, e
 	}
 	defer resp.Body.Close()
 
+	if responseFeedChallenge(resp) {
+		return nil, ErrFeedHumanVerification
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("server returned %d", resp.StatusCode)
 	}
@@ -307,14 +318,12 @@ func (f *Fetcher) Preview(ctx context.Context, rawURL string) (*PreviewResult, e
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
-	ct := resp.Header.Get("Content-Type")
-
-	// Try RSS/Atom parse if content-type suggests XML, or as first attempt for unknown types
-	if !isHTMLContentType(ct) {
-		feed, err := f.parser.ParseString(string(body))
-		if err == nil && len(feed.Items) > 0 {
-			return rssToPreview(feed, rawURL), nil
-		}
+	if feedChallenge(resp.Header, body) {
+		return nil, ErrFeedHumanVerification
+	}
+	// Some publishers send valid feeds with a generic or incorrect MIME type.
+	if feed, err := f.parseFeedDocument(body); err == nil && len(feed.Items) > 0 {
+		return rssToPreview(feed, rawURL), nil
 	}
 
 	// Parse as HTML to look for RSS autodiscovery link
@@ -446,6 +455,9 @@ func (f *Fetcher) FetchHTML(ctx context.Context, feedURL string) (*gofeed.Feed, 
 	}
 	defer resp.Body.Close()
 
+	if responseFeedChallenge(resp) {
+		return nil, ErrFeedHumanVerification
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
@@ -453,6 +465,9 @@ func (f *Fetcher) FetchHTML(ctx context.Context, feedURL string) (*gofeed.Feed, 
 	body, err := readFetchBody(resp)
 	if err != nil {
 		return nil, err
+	}
+	if feedChallenge(resp.Header, body) {
+		return nil, ErrFeedHumanVerification
 	}
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
@@ -796,10 +811,6 @@ func isBoringURL(u *url.URL) bool {
 		}
 	}
 	return true
-}
-
-func isHTMLContentType(ct string) bool {
-	return strings.Contains(ct, "html")
 }
 
 func isAllDigits(s string) bool {

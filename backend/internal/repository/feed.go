@@ -9,6 +9,7 @@ import (
 	explorelogic "github.com/bytedance/rss-pal/internal/explore"
 	"github.com/bytedance/rss-pal/internal/model"
 	"github.com/bytedance/rss-pal/internal/repository/ctxkey"
+	"github.com/lib/pq"
 )
 
 type FeedRepository struct {
@@ -179,6 +180,23 @@ func (r *FeedRepository) Create(feed *model.Feed) error {
 	}
 	query := `INSERT INTO feeds (url, title, fetch_interval_minutes, owner_id, feed_type, expand_links) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at`
 	return r.db.QueryRow(query, feed.URL, feed.Title, feed.FetchIntervalMin, feed.OwnerID, feedType, feed.ExpandLinks).Scan(&feed.ID, &feed.CreatedAt)
+}
+
+// CreateImportFeed reports a duplicate without aborting the outer RLS transaction.
+func (r *FeedRepository) CreateImportFeed(feed *model.Feed) (bool, error) {
+	err := r.db.QueryRow(`INSERT INTO feeds (url,title,fetch_interval_minutes,owner_id,feed_type,expand_links,batch_initial_remaining)
+		VALUES ($1,$2,$3,$4,$5,$6,0) ON CONFLICT ((COALESCE(owner_id,0)),url) DO NOTHING RETURNING id,created_at`,
+		feed.URL, feed.Title, feed.FetchIntervalMin, feed.OwnerID, feed.FeedType, feed.ExpandLinks).Scan(&feed.ID, &feed.CreatedAt)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r *FeedRepository) AssignImportShares(ids, shares []int) error {
+	_, err := r.db.Exec(`UPDATE feeds SET batch_initial_remaining=share.quota
+		FROM unnest($1::int[],$2::int[]) AS share(id,quota) WHERE feeds.id=share.id`, pq.Array(ids), pq.Array(shares))
+	return err
 }
 
 // GetOrCreateOwnerScoped reuses only the caller's owner+URL row. Its
@@ -446,6 +464,26 @@ func (r *FeedRepository) CompleteFetch(id int, etag, modified string, pending bo
 	_, err := r.db.Exec(`UPDATE feeds SET etag=$2,last_modified=$3,last_fetched_at=NOW() AT TIME ZONE 'UTC',
   last_attempt_at=NOW(),fetch_error='',fetch_failures=0,
   next_attempt_at=CASE WHEN $4 THEN NOW()+interval '1 minute' ELSE NULL END WHERE id=$1`, id, etag, modified, pending)
+	return err
+}
+
+// LoadBatchImport reads fresh state after fetch admission. Legacy feed reads
+// that do not ingest articles have no need to load the historical snapshot.
+func (r *FeedRepository) LoadBatchImport(feed *model.Feed) error {
+	return r.db.QueryRow(`SELECT batch_initial_remaining,batch_observed_at,batch_undated_keys FROM feeds WHERE id=$1`, feed.ID).
+		Scan(&feed.BatchInitialRemaining, &feed.BatchObservedAt, pq.Array(&feed.BatchUndatedKeys))
+}
+
+// CompleteBatchInitialFetch acknowledges the first successful response and
+// preserves the first observation if manual and scheduled checks overlapped.
+func (r *FeedRepository) CompleteBatchInitialFetch(id int, etag, modified string, observed time.Time, undatedKeys []string) error {
+	if undatedKeys == nil {
+		undatedKeys = []string{}
+	}
+	_, err := r.db.Exec(`UPDATE feeds SET etag=$2,last_modified=$3,last_fetched_at=NOW() AT TIME ZONE 'UTC',
+		last_attempt_at=NOW(),next_attempt_at=NULL,fetch_error='',fetch_failures=0,
+		batch_observed_at=$4::timestamptz AT TIME ZONE 'UTC',batch_undated_keys=$5
+		WHERE id=$1 AND batch_initial_remaining IS NOT NULL AND batch_observed_at IS NULL`, id, etag, modified, observed, pq.Array(undatedKeys))
 	return err
 }
 

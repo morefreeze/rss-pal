@@ -1,4 +1,4 @@
-import { addFeed, fetchFeedNow, getArticles, getFeeds, type ArticleListItem, type Feed } from '../api/client'
+import { fetchFeedNow, getArticles, getFeeds, importFeedBatch, type ArticleListItem, type Feed } from '../api/client'
 import type { StarterPack } from '../data/starterPacks'
 import { markCurrentUserActivated } from './activationState'
 import { within } from './firstArticle'
@@ -43,36 +43,40 @@ export function importStarterPack(pack: StarterPack, options: { isActive?: () =>
     if (!active()) return stop()
     const known = new Map(existing.map(feed => [normalizeFeedURL(feed.url), feed]))
     const created: Feed[] = []
-    for (const source of pack.feeds) {
-      if (!active()) return stop()
-      const key = normalizeFeedURL(source.url)
-      if (known.has(key)) result.skipped++
-      else {
+    const pending = pack.feeds.filter(source => !known.has(normalizeFeedURL(source.url)))
+    result.skipped = pack.feeds.length - pending.length
+    if (pending.length) {
+      try {
+        const imported = await within(importFeedBatch(pending.map(source => ({ url: source.url }))), 15000)
+        if (!active()) return stop()
+        for (const [index, source] of pending.entries()) {
+          const item = imported[index]
+          if (item?.status === 'success' && item.feed) {
+            known.set(normalizeFeedURL(source.url), item.feed)
+            created.push(item.feed)
+            result.added++
+          } else if (item?.status === 'duplicate') result.skipped++
+          else result.failed++
+        }
+        if (created.length && !existing.length) {
+          emitFunnelOnce('first_subscribe')
+          markCurrentUserActivated()
+        }
+      } catch {
+        if (!active()) return stop()
+        // A concurrent tab or an unconfirmed request may already have saved the batch.
         try {
-          const feed = await within(addFeed(source.url), 15000)
+          const current = await within(getFeeds(), 5000) || []
           if (!active()) return stop()
-          known.set(key, feed)
-          created.push(feed)
-          result.added++
-          if (!existing.length) {
-            emitFunnelOnce('first_subscribe')
-            markCurrentUserActivated()
-          }
-        } catch {
-          if (!active()) return stop()
-          // A concurrent tab may already have subscribed, or a timed-out POST
-          // may have committed. Reconcile before reporting a source as failed.
-          try {
-            const current = await within(getFeeds(), 5000) || []
-            if (!active()) return stop()
-            const found = current.find(feed => normalizeFeedURL(feed.url) === key)
-            if (found) { known.set(key, found); result.skipped++ }
-            else result.failed++
-          } catch { if (!active()) return stop(); result.failed++ }
+          for (const feed of current) known.set(normalizeFeedURL(feed.url), feed)
+        } catch { if (!active()) return stop() }
+        for (const source of pending) {
+          if (known.has(normalizeFeedURL(source.url))) result.skipped++
+          else result.failed++
         }
       }
-      options.onProgress?.(result.added + result.skipped + result.failed)
     }
+    options.onProgress?.(result.added + result.skipped + result.failed)
     if (!active()) return stop()
     window.dispatchEvent(new Event('subscriptions-changed'))
     const first = created[0] ?? pack.feeds.map(feed => known.get(normalizeFeedURL(feed.url))).find(Boolean)

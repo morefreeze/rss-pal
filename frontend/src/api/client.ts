@@ -754,6 +754,11 @@ export const toggleFeedActive = (id: number, isActive: boolean, title: string) =
 export const fetchFeedNow = (id: number) =>
   api.post<{ message: string; new_articles: number; pending_articles?: boolean; feed_title: string }>(`/feeds/${id}/fetch`, undefined, { timeout: 58000 }).then(res => res.data)
 
+export interface FeedImportEntry { url: string; feed_type?: string; title?: string }
+export interface FeedImportResult { status: 'success' | 'duplicate' | 'failed'; reason?: string; feed?: Feed }
+export const importFeedBatch = (feeds: FeedImportEntry[]) =>
+  api.post<{ results: FeedImportResult[] }>('/feeds/batch', { feeds }, { timeout: 30000 }).then(res => res.data.results)
+
 export const exportOPML = () =>
   api.get('/feeds/export/opml', { responseType: 'blob' }).then(res => res.data as Blob)
 

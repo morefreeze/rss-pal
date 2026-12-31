@@ -8,7 +8,7 @@ import { buildPacksOPML, starterPacks } from '../src/data/starterPacks'
 import { importStarterPack, normalizeFeedURL } from '../src/utils/starterPackImport'
 import { getRoutePageTitle } from '../src/utils/pageTitle'
 
-const mocks = vi.hoisted(() => ({ getFeeds: vi.fn(), addFeed: vi.fn(), fetchFeedNow: vi.fn(), getArticles: vi.fn(), emitFunnel: vi.fn(), emitFunnelOnce: vi.fn(), markCurrentUserActivated: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getFeeds: vi.fn(), importFeedBatch: vi.fn(), fetchFeedNow: vi.fn(), getArticles: vi.fn(), emitFunnel: vi.fn(), emitFunnelOnce: vi.fn(), markCurrentUserActivated: vi.fn() }))
 vi.mock('../src/api/client', async importOriginal => ({ ...await importOriginal<typeof import('../src/api/client')>(), ...mocks }))
 vi.mock('../src/utils/funnel', () => mocks)
 vi.mock('../src/utils/activationState', () => mocks)
@@ -35,7 +35,7 @@ function renderPage(path = '/packs', strict = false) {
 beforeEach(() => {
   localStorage.clear(); vi.resetAllMocks()
   mocks.getFeeds.mockResolvedValue([])
-  mocks.addFeed.mockImplementation(async (url: string) => ({ id: pack.feeds.findIndex(feed => feed.url === url) + 1, url }))
+  mocks.importFeedBatch.mockImplementation(async (entries: { url: string }[]) => entries.map(({ url }) => ({ status: 'success', feed: { id: pack.feeds.findIndex(feed => feed.url === url) + 1, url } })))
   mocks.fetchFeedNow.mockResolvedValue({ new_articles: 0 })
   mocks.getArticles.mockResolvedValue([])
 })
@@ -67,7 +67,7 @@ it.each(starterPacks)('preserves the public CTA and auth navigation intent for $
   fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${item.feeds.length} 个来源）` }))
   expect(screen.getByTestId('location').textContent).toBe(`/register?intent=pack&pack=${item.id}`)
   expect(mocks.emitFunnel).toHaveBeenCalledWith('cta_click', 'landing')
-  expect(mocks.addFeed).not.toHaveBeenCalled()
+  expect(mocks.importFeedBatch).not.toHaveBeenCalled()
 })
 
 it('copies a canonical pack URL with accessible feedback', async () => {
@@ -90,29 +90,29 @@ it('imports in place and makes repeated imports idempotent with normalized URLs'
   signIn(); renderPage('/packs/engineering')
   fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${pack.feeds.length} 个来源）` }))
   await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length} 个来源，跳过 0 个已订阅来源`)
-  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1)
   expect(mocks.emitFunnelOnce).toHaveBeenCalledWith('first_subscribe')
   expect(mocks.markCurrentUserActivated).toHaveBeenCalled()
   mocks.getFeeds.mockResolvedValue(existing.map(feed => ({ ...feed, url: feed.url.replace(/\/$/, '') + '#ignored' })))
   fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${pack.feeds.length} 个来源）` }))
   await screen.findByText('这组来源你已全部订阅')
-  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('link', { name: '进入阅读台 →' }).getAttribute('href')).toBe('/articles')
 })
 
 it('skips existing sources, isolates failures, and does not activate existing subscribers', async () => {
   signIn(); mocks.getFeeds.mockResolvedValue([existing[0]])
-  mocks.addFeed.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValueOnce(existing[2]).mockResolvedValueOnce(existing[3])
+  mocks.importFeedBatch.mockResolvedValueOnce([{ status: 'failed' }, ...existing.slice(2).map(feed => ({ status: 'success', feed }))])
   const result = await importStarterPack(pack)
   expect(result).toMatchObject({ added: 2, skipped: 1, failed: 1, cancelled: false })
-  expect(mocks.addFeed.mock.calls.map(([url]) => url)).toEqual(pack.feeds.slice(1).map(feed => feed.url))
+  expect(mocks.importFeedBatch.mock.calls[0][0].map(({ url }: { url: string }) => url)).toEqual(pack.feeds.slice(1).map(feed => feed.url))
   expect(mocks.emitFunnelOnce).not.toHaveBeenCalled()
   expect(normalizeFeedURL(' HTTPS://GITHUB.BLOG:443/feed/#fragment ')).toBe('https://github.blog/feed')
 })
 
 it('reconciles a concurrent subscription instead of reporting duplicate failure', async () => {
   signIn(); mocks.getFeeds.mockResolvedValueOnce([]).mockResolvedValue(existing)
-  mocks.addFeed.mockRejectedValue(new Error('already subscribed'))
+  mocks.importFeedBatch.mockRejectedValue(new Error('already subscribed'))
   expect(await importStarterPack(pack)).toMatchObject({ added: 0, skipped: pack.feeds.length, failed: 0 })
 })
 
@@ -120,63 +120,63 @@ it('serializes concurrent imports and re-reads server subscriptions', async () =
   signIn()
   const feeds: typeof existing = []
   mocks.getFeeds.mockImplementation(async () => [...feeds])
-  mocks.addFeed.mockImplementation(async (url: string) => { const feed = existing.find(item => item.url === url)!; feeds.push(feed); return feed })
+  mocks.importFeedBatch.mockImplementation(async (entries: { url: string }[]) => entries.map(({ url }) => { const feed = existing.find(item => item.url === url)!; feeds.push(feed); return { status: 'success', feed } }))
   const results = await Promise.all([importStarterPack(pack), importStarterPack(pack)])
   expect(results.map(result => [result.added, result.skipped])).toEqual([[pack.feeds.length, 0], [0, pack.feeds.length]])
-  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1)
 })
 
 it.each(['list', 'add', 'fetch'])('stops requests and UI side effects after account switch during %s', async stage => {
   signIn()
   let release!: (value: unknown) => void
   const deferred = new Promise(resolve => { release = resolve })
-  const target = stage === 'list' ? mocks.getFeeds : stage === 'add' ? mocks.addFeed : mocks.fetchFeedNow
+  const target = stage === 'list' ? mocks.getFeeds : stage === 'add' ? mocks.importFeedBatch : mocks.fetchFeedNow
   target.mockReturnValueOnce(deferred)
   const job = importStarterPack(pack)
   await waitFor(() => expect(target).toHaveBeenCalled())
   signIn(2)
   release(stage === 'list' ? [] : existing[0])
   expect((await job).cancelled).toBe(true)
-  if (stage === 'list') expect(mocks.addFeed).not.toHaveBeenCalled()
-  if (stage === 'add') { expect(mocks.addFeed).toHaveBeenCalledTimes(1); expect(mocks.markCurrentUserActivated).not.toHaveBeenCalled() }
+  if (stage === 'list') expect(mocks.importFeedBatch).not.toHaveBeenCalled()
+  if (stage === 'add') { expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1); expect(mocks.markCurrentUserActivated).not.toHaveBeenCalled() }
   expect(mocks.getArticles).not.toHaveBeenCalled()
 })
 
 it('does not continue a batch after the page unmounts', async () => {
   signIn(); let release!: (value: unknown) => void
-  mocks.addFeed.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+  mocks.importFeedBatch.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
   const view = renderPage('/packs/engineering')
   fireEvent.click(screen.getByRole('button', { name: `一键订阅这组源（${pack.feeds.length} 个来源）` }))
-  await waitFor(() => expect(mocks.addFeed).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1))
   view.unmount()
   await act(async () => release(existing[0]))
-  expect(mocks.addFeed).toHaveBeenCalledTimes(1)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1)
   expect(mocks.fetchFeedNow).not.toHaveBeenCalled()
 })
 
 it('clears a cancelled import after same-route navigation and allows retry', async () => {
   signIn(); let release!: (value: unknown) => void
-  mocks.addFeed.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+  mocks.importFeedBatch.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
   renderPage('/packs')
   const subscribe = screen.getAllByRole('button', { name: '一键订阅这组源' })[1] as HTMLButtonElement
   fireEvent.click(subscribe)
-  await waitFor(() => expect(mocks.addFeed).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1))
   fireEvent.click(screen.getByRole('link', { name: '精选订阅合集' }))
   await act(async () => release(existing[0]))
   await waitFor(() => expect(subscribe.disabled).toBe(false))
   expect(subscribe.textContent).toBe('一键订阅这组源')
   expect(screen.queryByText(/已订阅「/)).toBeNull()
-  expect(mocks.addFeed).toHaveBeenCalledTimes(1)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1)
   expect(mocks.fetchFeedNow).not.toHaveBeenCalled()
   mocks.getFeeds.mockResolvedValue([existing[0]])
   fireEvent.click(subscribe)
   await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length - 1} 个来源，跳过 1 个已订阅来源`)
-  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(2)
 })
 
 it('keeps partial import feedback with retry and article links on the feed page', async () => {
   signIn()
-  mocks.addFeed.mockResolvedValueOnce(existing[0]).mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValueOnce(existing[2]).mockResolvedValueOnce(existing[3])
+  mocks.importFeedBatch.mockResolvedValueOnce([{ status: 'success', feed: existing[0] }, { status: 'failed' }, ...existing.slice(2).map(feed => ({ status: 'success', feed }))])
   mocks.getArticles.mockResolvedValue([{ id: 42 }])
   renderPage('/feeds?pack=engineering')
   await screen.findByText(`已订阅「AI 与工程前沿」中的 ${pack.feeds.length - 1} 个来源，跳过 0 个已订阅来源；1 个来源暂未成功，请重试。`)
@@ -191,7 +191,7 @@ it('consumes post-auth pack intent once in StrictMode and opens an article even 
   renderPage('/feeds?pack=engineering', true)
   await screen.findByText('first article destination')
   expect(screen.getByTestId('location').textContent).toBe('/articles/42')
-  expect(mocks.addFeed).toHaveBeenCalledTimes(pack.feeds.length)
+  expect(mocks.importFeedBatch).toHaveBeenCalledTimes(1)
 })
 
 it('strips the intent while preserving other URL state and shows a slow-fetch success summary', async () => {
@@ -217,6 +217,6 @@ it('does not resume an old import or redirect after leaving and returning to the
 it.each(['unknown', 'engineering&pack=product', '%ZZ'])('rejects invalid post-auth pack input %s', async query => {
   signIn(); renderPage(`/feeds?pack=${query}`)
   await screen.findByText('未找到这个订阅合集，请浏览精选合集重新选择。')
-  expect(mocks.addFeed).not.toHaveBeenCalled()
+  expect(mocks.importFeedBatch).not.toHaveBeenCalled()
   expect(screen.getByTestId('location').textContent).toBe('/feeds')
 })

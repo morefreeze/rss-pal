@@ -203,6 +203,41 @@ func TestSubscribeBatchCommitsAllOrRollsBackAll(t *testing.T) {
 	}
 }
 
+func TestSubscribeBatchSeedsOnlyRecentArticlesAndCannotRefillViaSingle(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	now := time.Now().UTC()
+	owner := seedSubscribeUser(t, db, "batch-window")
+	a := seedSubscribeSource(t, db, owner, "https://batch-old.example/feed", "Old", "valid", now)
+	b := seedSubscribeSource(t, db, owner, "https://batch-new.example/feed", "New", "valid", now)
+	for _, item := range []struct {
+		source int
+		name   string
+		date   *time.Time
+	}{
+		{a, "old", ptrTimeForBatchTest(now.Add(-8 * 24 * time.Hour))}, {b, "new", ptrTimeForBatchTest(now.Add(-time.Hour))}, {b, "undated", nil},
+	} {
+		if _, err := db.Exec(`INSERT INTO explore_articles(source_id,url,normalized_url,title,published_at) VALUES ($1,$2,$2,$3,$4)`, item.source, "https://article.example/"+item.name, item.name, item.date); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := NewSubscribeService(db, func() time.Time { return now })
+	got, err := service.Subscribe(owner, []int{a, b})
+	if err != nil || len(got) != 2 || got[0].CopiedArticles != 0 || got[1].CopiedArticles != 1 {
+		t.Fatalf("batch: %+v %v", got, err)
+	}
+	var left int
+	if err := db.QueryRow(`SELECT batch_initial_remaining FROM feeds WHERE id=$1`, got[1].FeedID).Scan(&left); err != nil || left != 149 {
+		t.Fatalf("shared budget left %d, %v", left, err)
+	}
+	single, err := service.SubscribeOne(owner, b)
+	if err != nil || single.CopiedArticles != 0 {
+		t.Fatalf("batch duplicated by single subscribe: %+v %v", single, err)
+	}
+}
+
+func ptrTimeForBatchTest(t time.Time) *time.Time { return &t }
+
 func TestSubscribeOwnsFeedAndConcurrentCallsConverge(t *testing.T) {
 	db, cleanup := testdb.New(t)
 	defer cleanup()

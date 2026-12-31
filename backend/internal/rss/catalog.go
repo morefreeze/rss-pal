@@ -1,7 +1,6 @@
 package rss
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -12,11 +11,17 @@ import (
 // platform transport boundary used by preview. It never falls back to HTML.
 func (f *Fetcher) CheckFeed(ctx context.Context, rawURL string) error {
 	target, route := f.resolveTarget(rawURL)
-	resp, err := f.getFeedResponse(ctx, route, target, func(r *http.Request) { r.Header.Set("User-Agent", userAgent) })
+	resp, err := f.getFeedResponse(ctx, route, target, func(r *http.Request) {
+		r.Header.Set("User-Agent", userAgent)
+		r.Header.Set("Accept", feedAccept)
+	})
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if responseFeedChallenge(resp) {
+		return ErrFeedHumanVerification
+	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("RSS HTTP status %d", resp.StatusCode)
 	}
@@ -28,7 +33,10 @@ func (f *Fetcher) CheckFeed(ctx context.Context, rawURL string) error {
 	if len(data) > limit {
 		return fmt.Errorf("RSS response exceeds 2 MiB")
 	}
-	feed, err := f.parser.Parse(bytes.NewReader(data))
+	if feedChallenge(resp.Header, data) {
+		return ErrFeedHumanVerification
+	}
+	feed, err := f.parseFeedDocument(data)
 	if err != nil {
 		return fmt.Errorf("RSS parse failed: %w", err)
 	}

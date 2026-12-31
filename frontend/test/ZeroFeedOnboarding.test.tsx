@@ -4,14 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ZeroFeedOnboarding from '../src/components/ZeroFeedOnboarding'
 import StarterSamplePreview from '../src/components/StarterSamplePreview'
 import { starterPacks } from '../src/data/starterPacks'
-const api = vi.hoisted(() => ({ addFeed: vi.fn(), fetchFeedNow: vi.fn(), getArticles: vi.fn() }))
+const api = vi.hoisted(() => ({ addFeed: vi.fn(), importFeedBatch: vi.fn(), fetchFeedNow: vi.fn(), getArticles: vi.fn() }))
 vi.mock('../src/api/client', () => api)
 function Location() { return <output>{useLocation().pathname}</output> }
 function view() { return render(<MemoryRouter initialEntries={['/articles']}><Location /><Link to="/settings">离开</Link><ZeroFeedOnboarding /></MemoryRouter>) }
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.clear()
   localStorage.setItem('token', 'test'); localStorage.setItem('user', JSON.stringify({ id: 19 }))
-  api.addFeed.mockImplementation(async url => ({ id: starterPacks.flatMap(pack => pack.feeds).findIndex(feed => feed.url === url) + 1 }))
+  api.importFeedBatch.mockImplementation(async (entries: { url: string }[]) => entries.map(({ url }) => ({ status: 'success', feed: { id: starterPacks.flatMap(pack => pack.feeds).findIndex(feed => feed.url === url) + 1 } })))
   api.fetchFeedNow.mockResolvedValue({ new_articles: 1 })
   api.getArticles.mockResolvedValue([{ id: 42 }])
 })
@@ -25,15 +25,17 @@ it('shows all curated packs and changes selection without subscribing', () => {
   fireEvent.click(screen.getByRole('button', { name: 'AI 与工程前沿' }))
   expect(screen.getByRole('button', { name: '确认订阅所选来源 (4)' })).toBeTruthy()
   expect(screen.getByLabelText(/The GitHub Blog/)).toBeTruthy()
-  expect(api.addFeed).not.toHaveBeenCalled()
+  expect(api.importFeedBatch).not.toHaveBeenCalled()
 })
 it('subscribes only checked sources on explicit confirmation and opens the first article once', async () => {
   view()
   fireEvent.click(screen.getByLabelText(/少数派/))
   fireEvent.click(screen.getByRole('button', { name: '确认订阅所选来源 (3)' }))
   await screen.findByText('/articles/42')
-  expect(api.addFeed).toHaveBeenCalledTimes(3)
-  expect(api.addFeed).not.toHaveBeenCalledWith('https://sspai.com/feed', 'rss')
+  expect(api.importFeedBatch).toHaveBeenCalledTimes(1)
+  expect(api.importFeedBatch.mock.calls[0][0]).toHaveLength(3)
+  expect(api.importFeedBatch.mock.calls[0][0]).not.toContainEqual({ url: 'https://sspai.com/feed' })
+  expect(api.addFeed).not.toHaveBeenCalled()
   expect(api.fetchFeedNow).toHaveBeenCalledTimes(3)
   expect(api.getArticles).toHaveBeenCalledWith({ feed_id: 1, limit: 1 })
   expect(localStorage.getItem('rsspal:activated:19')).toBe('1')
@@ -50,7 +52,7 @@ it('keeps a persistent actionable fallback when fetch returns no articles', asyn
   expect(screen.getByRole('link', { name: '去订阅管理添加其他源' })).toBeTruthy()
 })
 it('opens a fast source without waiting for a slow or failed source', async () => {
-  api.addFeed.mockRejectedValueOnce(new Error('unreachable'))
+  api.importFeedBatch.mockResolvedValueOnce([{ status: 'failed' }, ...[2, 3, 4].map(id => ({ status: 'success', feed: { id } }))])
   api.fetchFeedNow.mockImplementation(id => id === 2 ? new Promise(() => {}) : Promise.resolve({ new_articles: 1 }))
   view()
   fireEvent.click(screen.getByRole('button', { name: '确认订阅所选来源 (4)' }))

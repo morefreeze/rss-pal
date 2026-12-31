@@ -447,6 +447,7 @@ func main() {
 		apiGroup.GET("/feeds/export/opml", feedHandler.ExportOPML)
 		apiGroup.GET("/feeds/:id", feedHandler.GetByID)
 		apiGroup.POST("/feeds", feedHandler.Create)
+		apiGroup.POST("/feeds/batch", feedHandler.CreateBatch)
 		apiGroup.POST("/feeds/preview", feedHandler.Preview)
 		apiGroup.POST("/feeds/oneoff_link_set", feedHandler.CreateOneoffLinkSet)
 		apiGroup.PUT("/feeds/:id", feedHandler.Update)

@@ -1,7 +1,7 @@
 import { emitFunnelOnce } from '../utils/funnel'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { addFeed } from '../api/client'
+import { addFeed, importFeedBatch, type FeedImportResult } from '../api/client'
 import { starterPacks } from '../data/starterPacks'
 import { progressAccountId } from '../utils/progressSaveQueue'
 import { markCurrentUserActivated } from '../utils/activationState'
@@ -30,9 +30,18 @@ export default function ZeroFeedOnboarding({ onComplete }: { onComplete?: () => 
     const owner = progressAccountId()
     let added = 0, failed = 0, opened = false
     const created = new Set<string>()
-    await Promise.all(selected.map(async url => {
+    let responses: FeedImportResult[] = []
+    try {
+      responses = selected.length === 1
+        ? [{ status: 'success', feed: await within(addFeed(selected[0], 'rss'), 15000) }]
+        : await within(importFeedBatch(selected.map(url => ({ url }))), 15000)
+    } catch { /* Preserve the selected feeds for retry. */ }
+    await Promise.all(selected.map(async (url, index) => {
+      const response = responses[index]
+      if (response?.status === 'duplicate') { created.add(url); return }
+      const feed = response?.feed
+      if (response?.status !== 'success' || !feed) { failed++; return }
       try {
-        const feed = await within(addFeed(url, 'rss'), 15000)
         added++
         created.add(url)
         if (progressAccountId() !== owner) return

@@ -252,6 +252,10 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "订阅地址无效，请重新添加有效的 http/https RSS 地址"})
 		return
 	}
+	if err := feedRepo.LoadBatchImport(feed); err != nil {
+		c.JSON(500, gin.H{"error": "无法读取订阅导入状态"})
+		return
+	}
 	log.Printf("Manual fetch triggered for feed: %s", feed.URL)
 	articleRepo := h.articleRepo.WithCtx(c)
 
@@ -267,11 +271,10 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 		}
 		now := time.Now().UTC()
 		isInitialFetch := feed.LastFetchedAt == nil
-		items := htmlFeed.Items
+		initialSnapshot := htmlFeed.Items
+		items := rss.SubscriptionFeedItems(*feed, initialSnapshot, now)
 		var subsequentCutoff time.Time
-		if isInitialFetch {
-			items = rss.SelectInitialFeedItems(items, now)
-		} else {
+		if !isInitialFetch {
 			subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
 		}
 		newCount := 0
@@ -292,6 +295,9 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 				continue
 			}
 			pubAt := publishedTime(item.PublishedParsed, item.UpdatedParsed)
+			if feed.BatchObservedAt != nil && rss.BatchHistoricalItem(item, *feed.BatchObservedAt, feed.BatchUndatedKeys) {
+				continue
+			}
 			if !isInitialFetch {
 				if pubAt != nil && pubAt.UTC().Before(subsequentCutoff) {
 					continue
@@ -321,7 +327,13 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 				newCount++
 			}
 		}
-		if err := feedRepo.CompleteFetch(feed.ID, "", "", pending); err != nil {
+		var completeErr error
+		if feed.BatchInitialRemaining != nil && feed.BatchObservedAt == nil {
+			completeErr = feedRepo.CompleteBatchInitialFetch(feed.ID, "", "", now, rss.BatchUndatedKeys(initialSnapshot))
+		} else {
+			completeErr = feedRepo.CompleteFetch(feed.ID, "", "", pending)
+		}
+		if completeErr != nil {
 			c.JSON(500, gin.H{"error": "无法记录订阅检查结果"})
 			return
 		}
@@ -357,11 +369,10 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 
 	now := time.Now().UTC()
 	isInitialFetch := feed.LastFetchedAt == nil
-	items := result.Feed.Items
+	initialSnapshot := result.Feed.Items
+	items := rss.SubscriptionFeedItems(*feed, initialSnapshot, now)
 	var subsequentCutoff time.Time
-	if isInitialFetch {
-		items = rss.SelectInitialFeedItems(items, now)
-	} else {
+	if !isInitialFetch {
 		subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
 	}
 
@@ -416,6 +427,9 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 		}
 
 		pubAt := publishedTime(item.PublishedParsed, item.UpdatedParsed)
+		if feed.BatchObservedAt != nil && rss.BatchHistoricalItem(item, *feed.BatchObservedAt, feed.BatchUndatedKeys) {
+			continue
+		}
 		if !isInitialFetch {
 			if pubAt != nil && pubAt.UTC().Before(subsequentCutoff) {
 				continue
@@ -465,7 +479,13 @@ func (h *FeedHandler) FetchNow(c *gin.Context) {
 		}
 	}
 
-	if err := feedRepo.CompleteFetch(feed.ID, result.ETag, result.LastModified, pending); err != nil {
+	var completeErr error
+	if feed.BatchInitialRemaining != nil && feed.BatchObservedAt == nil {
+		completeErr = feedRepo.CompleteBatchInitialFetch(feed.ID, result.ETag, result.LastModified, now, rss.BatchUndatedKeys(initialSnapshot))
+	} else {
+		completeErr = feedRepo.CompleteFetch(feed.ID, result.ETag, result.LastModified, pending)
+	}
+	if completeErr != nil {
 		c.JSON(500, gin.H{"error": "无法记录订阅检查结果"})
 		return
 	}
@@ -607,6 +627,8 @@ func (h *FeedHandler) UpdateWeight(c *gin.Context) {
 func classifyPreviewError(err error) string {
 	s := err.Error()
 	switch {
+	case errors.Is(err, rss.ErrFeedHumanVerification):
+		return "源站要求人机验证，未返回可订阅的 RSS/Atom 内容"
 	case strings.Contains(s, "server returned 429"):
 		return "源站限流，请稍后重试（HTTP 429）"
 	case strings.Contains(s, "server returned 503"):

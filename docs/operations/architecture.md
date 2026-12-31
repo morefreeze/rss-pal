@@ -44,9 +44,9 @@ Backend layering (no ORM, handwritten SQL with `$1, $2, ...` positional paramete
 
 PostgreSQL 15.
 
-- **Migration head**: `backend/migrations/` holds 95 `.sql` files; the highest-numbered migration is `089_article_toc.sql`. Five numbers are used twice (`046`, `047`, `048`, `083`, `084`), so the directory listing order — not the number alone — decides ordering. There is no single-file "head" to bump blindly; check `ls backend/migrations/` before adding a new script.
+- **Migration head**: `backend/migrations/` holds 96 `.sql` files; the highest-numbered migration is `090_batch_feed_import.sql`. Five numbers are used twice (`046`, `047`, `048`, `083`, `084`), so the directory listing order — not the number alone — decides ordering. There is no single-file "head" to bump blindly; check `ls backend/migrations/` before adding a new script.
 - **First start**: the Docker entrypoint (`/docker-entrypoint-initdb.d`) auto-runs migrations only on a fresh volume.
-- **Existing volumes**: Compose's one-shot `status-migrate` service (`docker-compose.yml`) applies `037_service_heartbeats.sql` through `089_article_toc.sql` in explicit order before `api` and `worker` start; both wait on `service_completed_successfully`. Any new migration must also be appended to that `command` list, otherwise existing deployments never see it.
+- **Existing volumes**: Compose's one-shot `status-migrate` service (`docker-compose.yml`) applies `037_service_heartbeats.sql` through `090_batch_feed_import.sql` in explicit order before `api` and `worker` start; both wait on `service_completed_successfully`. Any new migration must also be appended to that `command` list, otherwise existing deployments never see it.
 - **Known gap**: `053_explore_retry_states.sql` exists on disk but is absent from the `status-migrate` command list; it is also non-idempotent on blind replay (see [`backend/migrations/README.md`](../../backend/migrations/README.md)), so verify its applied state instead of replaying it blindly.
 - **Manual form**: `psql -U postgres -d rsspal -f backend/migrations/001_init.sql`.
 

@@ -175,7 +175,7 @@ func main() {
 	}()
 	startExploreWorker(exploreCtx, explore)
 
-	fetcher := rss.NewFetcher(cfg.RSSHub.BaseURL)
+	fetcher := rss.NewPublicFetcher(cfg.RSSHub.BaseURL)
 	contentFetcher := rss.NewContentFetcher()
 
 	englifeService, err := englife.NewService(englife.NewSQLStore(db), cfg.EnglifeSessionKey)
@@ -618,6 +618,10 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 		_ = feedRepo.RecordFetchFailure(feed.ID, "订阅地址无效，请删除后重新添加有效的 http/https RSS 地址")
 		return
 	}
+	if err := feedRepo.LoadBatchImport(&feed); err != nil {
+		log.Printf("Failed to load batch policy for feed %d: %v", feed.ID, err)
+		return
+	}
 	log.Printf("Fetching feed: %s", feed.URL)
 
 	if feed.FeedType == "html" {
@@ -654,11 +658,10 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 
 	now := time.Now().UTC()
 	isInitialFetch := feed.LastFetchedAt == nil
-	items := result.Feed.Items
+	initialSnapshot := result.Feed.Items
+	items := rss.SubscriptionFeedItems(feed, initialSnapshot, now)
 	var subsequentCutoff time.Time
-	if isInitialFetch {
-		items = rss.SelectInitialFeedItems(items, now)
-	} else {
+	if !isInitialFetch {
 		subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
 	}
 
@@ -715,6 +718,9 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 			continue
 		}
 
+		if feed.BatchObservedAt != nil && rss.BatchHistoricalItem(item, *feed.BatchObservedAt, feed.BatchUndatedKeys) {
+			continue
+		}
 		if !isInitialFetch {
 			pubAt := parsePublishedTime(item.PublishedParsed, item.UpdatedParsed)
 			if pubAt != nil && pubAt.UTC().Before(subsequentCutoff) {
@@ -800,6 +806,10 @@ func processFeed(ctx context.Context, feedRepo *repository.FeedRepository, artic
 	wg.Wait()
 	if storageFailed.Load() {
 		_ = feedRepo.RecordFetchFailure(feed.ID, "文章入库失败，稍后重试")
+	} else if feed.BatchInitialRemaining != nil && feed.BatchObservedAt == nil {
+		if err := feedRepo.CompleteBatchInitialFetch(feed.ID, result.ETag, result.LastModified, now, rss.BatchUndatedKeys(initialSnapshot)); err != nil {
+			log.Printf("Failed to acknowledge batch feed %d: %v", feed.ID, err)
+		}
 	} else if err := feedRepo.CompleteFetch(feed.ID, result.ETag, result.LastModified, pending); err != nil {
 		log.Printf("Failed to acknowledge feed: %v", err)
 	}
@@ -828,11 +838,10 @@ func processHTMLFeed(ctx context.Context, feedRepo *repository.FeedRepository, a
 
 	now := time.Now().UTC()
 	isInitialFetch := feed.LastFetchedAt == nil
-	items := htmlFeed.Items
+	initialSnapshot := htmlFeed.Items
+	items := rss.SubscriptionFeedItems(feed, initialSnapshot, now)
 	var subsequentCutoff time.Time
-	if isInitialFetch {
-		items = rss.SelectInitialFeedItems(items, now)
-	} else {
+	if !isInitialFetch {
 		subsequentCutoff = rss.SubsequentFetchCutoff(feed.CreatedAt, now)
 	}
 
@@ -859,6 +868,9 @@ func processHTMLFeed(ctx context.Context, feedRepo *repository.FeedRepository, a
 		if exists {
 			seenStored = true
 			articleRepo.UpdatePublishedAtIfNull(feed.ID, item.Link, publishedAt)
+			continue
+		}
+		if feed.BatchObservedAt != nil && rss.BatchHistoricalItem(item, *feed.BatchObservedAt, feed.BatchUndatedKeys) {
 			continue
 		}
 		if !isInitialFetch {
@@ -903,6 +915,10 @@ func processHTMLFeed(ctx context.Context, feedRepo *repository.FeedRepository, a
 	wg.Wait()
 	if storageFailed.Load() {
 		_ = feedRepo.RecordFetchFailure(feed.ID, "文章入库失败，稍后重试")
+	} else if feed.BatchInitialRemaining != nil && feed.BatchObservedAt == nil {
+		if err := feedRepo.CompleteBatchInitialFetch(feed.ID, "", "", now, rss.BatchUndatedKeys(initialSnapshot)); err != nil {
+			log.Printf("Failed to acknowledge batch feed %d: %v", feed.ID, err)
+		}
 	} else if err := feedRepo.CompleteFetch(feed.ID, "", "", pending); err != nil {
 		log.Printf("Failed to acknowledge HTML feed: %v", err)
 	}

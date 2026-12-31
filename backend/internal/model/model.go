@@ -191,27 +191,30 @@ type ExploreArticleEvent struct {
 }
 
 type Feed struct {
-	LastAttemptAt    *time.Time `json:"last_attempt_at"`
-	NextAttemptAt    *time.Time `json:"next_attempt_at"`
-	FetchError       string     `json:"fetch_error"`
-	FetchFailures    int        `json:"fetch_failures"`
-	ID               int        `json:"id" db:"id"`
-	URL              string     `json:"url" db:"url"`
-	Title            string     `json:"title" db:"title"`
-	LastFetchedAt    *time.Time `json:"last_fetched_at" db:"last_fetched_at"`
-	FetchIntervalMin int        `json:"fetch_interval_minutes" db:"fetch_interval_minutes"`
-	ETag             string     `json:"etag" db:"etag"`
-	LastModified     string     `json:"last_modified" db:"last_modified"`
-	IsActive         bool       `json:"is_active" db:"is_active"`
-	OwnerID          *int       `json:"owner_id" db:"owner_id"`
-	FeedType         string     `json:"feed_type" db:"feed_type"` // "rss" or "html"
-	Status           string     `json:"status" db:"status"`
-	PriorityWeight   float64    `json:"priority_weight" db:"priority_weight"`
-	CreatedAt        time.Time  `json:"created_at" db:"created_at"`
-	ArticleCount     int        `json:"article_count" db:"article_count"`
-	UnreadCount      int        `json:"unread_count" db:"unread_count"`
-	ExpandLinks      bool       `json:"expand_links" db:"expand_links"`
-	ProviderSourceID *string    `json:"provider_source_id,omitempty" db:"provider_source_id"`
+	BatchInitialRemaining *int       `json:"-"`
+	BatchObservedAt       *time.Time `json:"-"`
+	BatchUndatedKeys      []string   `json:"-"`
+	LastAttemptAt         *time.Time `json:"last_attempt_at"`
+	NextAttemptAt         *time.Time `json:"next_attempt_at"`
+	FetchError            string     `json:"fetch_error"`
+	FetchFailures         int        `json:"fetch_failures"`
+	ID                    int        `json:"id" db:"id"`
+	URL                   string     `json:"url" db:"url"`
+	Title                 string     `json:"title" db:"title"`
+	LastFetchedAt         *time.Time `json:"last_fetched_at" db:"last_fetched_at"`
+	FetchIntervalMin      int        `json:"fetch_interval_minutes" db:"fetch_interval_minutes"`
+	ETag                  string     `json:"etag" db:"etag"`
+	LastModified          string     `json:"last_modified" db:"last_modified"`
+	IsActive              bool       `json:"is_active" db:"is_active"`
+	OwnerID               *int       `json:"owner_id" db:"owner_id"`
+	FeedType              string     `json:"feed_type" db:"feed_type"` // "rss" or "html"
+	Status                string     `json:"status" db:"status"`
+	PriorityWeight        float64    `json:"priority_weight" db:"priority_weight"`
+	CreatedAt             time.Time  `json:"created_at" db:"created_at"`
+	ArticleCount          int        `json:"article_count" db:"article_count"`
+	UnreadCount           int        `json:"unread_count" db:"unread_count"`
+	ExpandLinks           bool       `json:"expand_links" db:"expand_links"`
+	ProviderSourceID      *string    `json:"provider_source_id,omitempty" db:"provider_source_id"`
 }
 
 type Article struct {
