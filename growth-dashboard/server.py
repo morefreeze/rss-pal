@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from db_client import ProdDBClient
 from ops_parser import load_ops_state
+from review_insight import build_growth_insight
 from publish_queue import (
     ASSETS_DIRNAME,
     create_queue_item,
@@ -102,16 +103,28 @@ def assemble_dashboard_payload(
     funnel_7d = _build_funnel_summary((db_data or {}).get("funnel_7d", []))
     funnel_30d = _build_funnel_summary((db_data or {}).get("funnel_30d", []))
 
+    goal_block = {
+        **goal,
+        "total_users": total_users,
+        "net_new": net_new,
+        "remaining": max(0, goal["target_users"] - total_users),
+        "progress_pct": progress_pct,
+    }
+    db_source = "snapshot" if used_fallback else db_result["source"]
+    insight = build_growth_insight(
+        now_cst,
+        publish_queue,
+        goal_block,
+        db_data,
+        db_source=db_source,
+        stale=bool(used_fallback or db_result["stale"]),
+        fetched_at_cst=(db_data or {}).get("fetched_at_cst"),
+    )
+
     return {
         "server_time_cst": now_cst.strftime("%Y-%m-%d %H:%M:%S"),
         "server_time_iso": now_cst.isoformat(),
-        "goal": {
-            **goal,
-            "total_users": total_users,
-            "net_new": net_new,
-            "remaining": max(0, goal["target_users"] - total_users),
-            "progress_pct": progress_pct,
-        },
+        "goal": goal_block,
         "db": {
             "status": "fallback" if used_fallback else db_result["status"],
             "source": "snapshot_fallback" if used_fallback else db_result["source"],
@@ -129,6 +142,7 @@ def assemble_dashboard_payload(
             "funnel_7d": funnel_7d,
             "funnel_30d": funnel_30d,
         },
+        "insight": insight,
         "ops": {
             "captured_at": ops["captured_at"],
             "log_updated_label": ops["log_updated_label"],
@@ -185,6 +199,38 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
             self.end_headers()
             self.wfile.write(body)
 
+        def _review_insight(self) -> dict[str, Any]:
+            """KPI + 12-day release series for the review bootstrap, zero network I/O.
+
+            The approval page renders from the dashboard's last successful
+            production fetch (`peek_metrics`) and falls back to the frozen
+            snapshot exactly like `assemble_dashboard_payload` does, so
+            `/review/<id>` stays instant and its edit/approve flow is untouched.
+            A cold cache only means the client asks `/api/dashboard` to refresh
+            in the background after the page is already visible.
+            """
+            now = datetime.now(CST)
+            queue = load_queue(orca_dir, now_cst=now)
+            ops = load_ops_state(orca_dir, now_cst=now)
+            peek = getattr(db_client, "peek_metrics", None)
+            metrics = peek() if callable(peek) else None
+            data = (metrics or {}).get("data")
+            source = (metrics or {}).get("source") or "live_cache"
+            stale = bool((metrics or {}).get("stale"))
+            if not isinstance(data, dict) and isinstance(ops.get("fallback_db"), dict):
+                data, source, stale = ops["fallback_db"], "snapshot", True
+            if not isinstance(data, dict):
+                data, source, stale = None, "unavailable", True
+            return build_growth_insight(
+                now,
+                queue,
+                ops["goal"],
+                data,
+                db_source=source,
+                stale=stale,
+                fetched_at_cst=(data or {}).get("fetched_at_cst"),
+            )
+
         def _serve_review_page(self, item_id: str) -> None:
             full_path = os.path.abspath(os.path.join(static_dir, "review.html"))
             if not os.path.isfile(full_path):
@@ -198,6 +244,7 @@ def create_handler(db_client: ProdDBClient, orca_dir: str, static_dir: str = STA
                     bootstrap["item"] = get_queue_item(orca_dir, item_id)
                 except KeyError as exc:
                     bootstrap["error"] = str(exc)
+            bootstrap["insight"] = self._review_insight()
             safe_json = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
             inject = f"<script>window.__REVIEW_BOOTSTRAP__ = {safe_json};</script>\n    <script src=\"/review.js\"></script>"
             html_doc = html_doc.replace('<script src="/review.js"></script>', inject, 1)

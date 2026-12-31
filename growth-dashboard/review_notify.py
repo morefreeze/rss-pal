@@ -133,6 +133,40 @@ def plain_text(text):
     return {"tag": "plain_text", "content": text}
 
 
+def publish_target_fields(item):
+    """(title, url) of the destination an outbound post will land on."""
+    title = str(item.get("target_title") or "").strip()
+    url = _safe_md_url(item.get("target_url"))
+    return title, url
+
+
+def has_publish_target(item):
+    title, url = publish_target_fields(item)
+    return bool(title or url)
+
+
+def publish_target_elements(item):
+    """Show the destination for non-comment items too.
+
+    A Reddit long_form draft belongs to a specific subreddit (r/rss, r/selfhosted),
+    a Zhihu/Juejin post to a question or column. Reviewers must see that target
+    before approving, so it can no longer be rendered only for comments.
+    """
+    title, url = publish_target_fields(item)
+    label = title or (url or "未填写发布目标")
+    if url:
+        content = f"**发布目标** [{_md_text(label)}]({url})"
+    else:
+        content = f"**发布目标** {_md_text(label)}"
+    elements = [{"tag": "div", "text": {"tag": "lark_md", "content": content}}]
+    if title and url:
+        elements.append({"tag": "div", "text": plain_text("目标链接 · " + url)})
+    author = str(item.get("target_author") or "").strip()
+    if author:
+        elements.append({"tag": "div", "text": plain_text("目标作者 · " + author)})
+    return elements
+
+
 def _coerce_int(value, default=0):
     try:
         return int(value or 0)
@@ -260,6 +294,9 @@ class Feishu:
             elements.extend(comment_target_elements(item))
             elements.append({"tag": "div",
                               "text": plain_text("拟发评论草稿 · 通过后才会对外发送")})
+        elif has_publish_target(item):
+            # reddit / zhihu / juejin long-form drafts carry target_title + target_url
+            elements.extend(publish_target_elements(item))
         if item.get("platform") == "blog":
             for key, label in (("slug", "URL 标识"), ("category", "分类"), ("description", "SEO 摘要")):
                 value = item.get(key) or ("projects" if key == "category" else "未填写")

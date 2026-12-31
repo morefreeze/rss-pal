@@ -32,13 +32,28 @@
   }
 
   function targetBlock(it) {
-    if (!isComment(it)) return "";
-    const url = String(it.target_url || "");
+    const title = String(it.target_title || "").trim();
+    const url = String(it.target_url || "").trim();
+    if (!title && !url) return "";
     const safeUrl = /^https?:\/\//i.test(url) ? url : "";
+    const link = (label) => safeUrl
+      ? `<a href="${esc(safeUrl)}" target="_blank" rel="noreferrer noopener">${esc(label)}</a>`
+      : esc(label);
+    if (!isComment(it)) {
+      // Long-form/short posts (Reddit, Zhihu, Juejin, ...) can carry a target too:
+      // reviewers must see the destination subreddit/question before approving.
+      const label = title || safeUrl;
+      const rows = [
+        ["目标位置", link(label)],
+        ...(title && safeUrl ? [["目标链接", link(safeUrl)]] : []),
+      ];
+      return `<section class="comment-target" aria-label="发布目标">
+        <h2>发布目标</h2>
+        <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+      </section>`;
+    }
     const rows = [
-      ["目标原帖", safeUrl
-        ? `<a href="${esc(safeUrl)}" target="_blank" rel="noreferrer noopener">${esc(it.target_title || safeUrl)}</a>`
-        : esc(it.target_title || "未填写原帖标题")],
+      ["目标原帖", safeUrl ? link(it.target_title || safeUrl) : esc(it.target_title || "未填写原帖标题")],
       ["原帖作者", esc(it.target_author || "-")],
       ["原帖 ID", esc(it.target_id || "-")],
     ];
@@ -94,6 +109,251 @@
     const weekday = WEEKDAY_CN[date.getUTCDay()];
     const base = `${match[1]}-${match[2]}-${match[3]}（${weekday}）`;
     return match[4] === undefined ? base : `${base}${match[4]}:${match[5]}`;
+  }
+
+  // ---- Key growth numbers + 12-day publish/approval chart ----------------
+  // Everything below renders the compact band at the top of /review and
+  // /review/<id> from `window.__REVIEW_BOOTSTRAP__.insight` (server-side KPI
+  // and 12-day series). The old approval-state board is deliberately gone:
+  // there is no `#review-board` / `.review-board` markup left anywhere, only
+  // the KPI strip plus the native SVG chart.
+  const INSIGHT_FALLBACK = "—";
+  let insightState = null;
+  let insightCompact = null;
+  let insightResizeTimer = 0;
+
+  function fmtNum(value, suffix = "") {
+    if (value === null || value === undefined || value === "") return INSIGHT_FALLBACK;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return INSIGHT_FALLBACK;
+    return String(num) + suffix;
+  }
+
+  function fmtSigned(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return INSIGHT_FALLBACK;
+    return num > 0 ? "+" + num : String(num);
+  }
+
+  function chartCompact() {
+    return (window.innerWidth || 1024) < 600;
+  }
+
+  function niceMax(value) {
+    // multiples of four keep the five gridline labels integers
+    const steps = [4, 8, 12, 16, 20, 24, 32, 40, 48, 60, 80, 100];
+    for (const step of steps) if (value <= step) return step;
+    return Math.ceil(value / 40) * 40;
+  }
+
+  function insightKpiMarkup(ins) {
+    const k = ins.kpi || {};
+    const pct = Math.max(0, Math.min(100, Number(k.progress_pct) || 0));
+    const stamp = k.fetched_at_cst ? " · 更新于 " + esc(k.fetched_at_cst) : "";
+    return `<div class="insight-head">
+        <div>
+          <h2>关键增长数字</h2>
+          <p class="insight-sub">实时生产库仍在原缓存/降级链路里，审批这一页就能看清进度。</p>
+        </div>
+        <span class="insight-source" id="kpi-source">${esc(k.source_label || INSIGHT_FALLBACK)}${stamp}</span>
+      </div>
+      <div class="kpi-row">
+        <div class="kpi-cell">
+          <span class="kpi-label">当前总用户</span>
+          <strong class="kpi-number" id="kpi-total-users">${fmtNum(k.total_users)}</strong>
+          <span class="kpi-note">基线 ${fmtNum(k.baseline_users)} · 净增 <b class="is-up" id="kpi-net-new">${fmtSigned(k.net_new)}</b></span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">新增用户</span>
+          <strong class="kpi-number" id="kpi-new-users">${fmtNum(k.new_24h)}<em>/ ${fmtNum(k.new_7d)}</em></strong>
+          <span class="kpi-note">近 24h / 近 7 天 · 落地页 UV 今日 <b id="kpi-landing-today">${fmtNum(k.landing_uv_today)}</b> · 近 7 天 <b id="kpi-landing-week">${fmtNum(k.landing_uv_7d)}</b></span>
+        </div>
+        <div class="kpi-cell">
+          <span class="kpi-label">目标 ${fmtNum(k.target_users)} 总用户</span>
+          <strong class="kpi-number" id="kpi-target">${pct.toFixed(1).replace(/\.0$/, "")}<em>%</em></strong>
+          <div class="kpi-progress" role="progressbar" aria-label="净增目标进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+            <div class="kpi-progress-fill" id="kpi-progress-fill" style="width:${pct}%"></div>
+          </div>
+          <span class="kpi-note">净增目标 ${fmtNum(k.goal_net_new)} · 距目标还差 ${fmtNum(k.remaining)} 位</span>
+        </div>
+      </div>`;
+  }
+
+  function insightLegendMarkup(ins) {
+    const counts = ins.counts || {};
+    const rows = [
+      ["published", "已发布", "近 7 天 " + fmtNum(counts.published_past)],
+      ["approved", "已审批", "未来 5 天 " + fmtNum(counts.approved_future)],
+      ["pending", "待审批", "未来 5 天 " + fmtNum(counts.pending_future)],
+    ];
+    return rows.map(([key, label, value]) =>
+      `<span class="legend-item" data-series="${key}"><i class="legend-swatch is-${key}"></i>${label}<b>${value}</b></span>`
+    ).join("");
+  }
+
+  function chartSvgMarkup(ins, compact) {
+    const dates = Array.isArray(ins.dates) ? ins.dates : [];
+    const series = ins.series || {};
+    const published = Array.isArray(series.published) ? series.published : [];
+    const approved = Array.isArray(series.approved) ? series.approved : [];
+    const pending = Array.isArray(series.pending) ? series.pending : [];
+    const n = dates.length || 12;
+    const W = compact ? 460 : 760;
+    const H = compact ? 228 : 268;
+    const padL = compact ? 26 : 38;
+    const padR = compact ? 12 : 18;
+    const padT = 48;
+    const padB = compact ? 38 : 42;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const top = niceMax(Math.max(1, ...published, ...approved, ...pending));
+    const step = plotW / n;
+    const cx = i => padL + step * (i + 0.5);
+    const cy = v => padT + plotH - (v / top) * plotH;
+    const todayIndex = Number.isInteger(ins.window && ins.window.today_index) ? ins.window.today_index : 6;
+    const todayBoundary = padL + step * (todayIndex + 1);
+    const todayBandX = padL + step * todayIndex;
+    const labelEvery = compact ? 2 : 1;
+
+    const grid = [0, 0.25, 0.5, 0.75, 1].map(ratio => {
+      const y = padT + plotH - ratio * plotH;
+      return `<line class="chart-grid-line" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" />`
+        + `<text class="chart-axis-tick" x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${Math.round(ratio * top)}</text>`;
+    }).join("");
+
+    const zones = `<rect class="chart-today-band" x="${todayBandX.toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH}" />`
+      + `<line class="chart-today-line" x1="${todayBoundary.toFixed(1)}" y1="${padT - 14}" x2="${todayBoundary.toFixed(1)}" y2="${padT + plotH}" />`
+      + `<text class="chart-zone-label" x="${padL + 4}" y="18">过去 7 天</text>`
+      + `<text class="chart-zone-label is-future" x="${(todayBoundary + W - padR) / 2}" y="18" text-anchor="middle">未来 5 天</text>`
+      + `<rect class="chart-today-pill" x="${(todayBoundary - 21).toFixed(1)}" y="26" width="42" height="17" rx="8.5" />`
+      + `<text class="chart-today-badge" x="${todayBoundary.toFixed(1)}" y="38" text-anchor="middle">今天</text>`;
+
+    const linePath = vals => vals.map((v, i) => `${i ? "L" : "M"}${cx(i).toFixed(1)} ${cy(v).toFixed(1)}`).join(" ");
+    const markers = (vals, className) => vals.map((v, i) => v > 0
+      ? `<circle class="chart-dot ${className}" cx="${cx(i).toFixed(1)}" cy="${cy(v).toFixed(1)}" r="${compact ? 3 : 3.6}" />`
+      : "").join("");
+    const publishedLabels = compact ? "" : published.map((v, i) => v > 0
+      ? `<text class="chart-value is-published" x="${cx(i).toFixed(1)}" y="${(cy(v) - 9).toFixed(1)}" text-anchor="middle">${v}</text>`
+      : "").join("");
+
+    const lines = `<path class="chart-line is-approved" d="${linePath(approved)}" />`
+      + `<path class="chart-line is-pending" d="${linePath(pending)}" />`
+      + `<path class="chart-line is-published" d="${linePath(published)}" />`
+      + markers(approved, "is-approved") + markers(pending, "is-pending") + markers(published, "is-published") + publishedLabels;
+
+    const axis = dates.map((day, i) => {
+      const x = cx(i);
+      const showLabel = i % labelEvery === 0 || day.is_today;
+      const dateLabel = showLabel
+        ? `<text class="chart-date-label${day.is_today ? " is-today" : ""}" x="${x.toFixed(1)}" y="${padT + plotH + 15}" text-anchor="middle">${esc(day.short || "")}</text>`
+        : "";
+      const weekday = showLabel && !compact
+        ? `<text class="chart-weekday-label${day.is_today ? " is-today" : ""}" x="${x.toFixed(1)}" y="${padT + plotH + 28}" text-anchor="middle">${esc(day.weekday || "")}</text>`
+        : "";
+      return dateLabel + weekday;
+    }).join("");
+
+    const hits = dates.map((day, i) =>
+      `<rect class="chart-hit" data-chart-index="${i}" data-x="${cx(i).toFixed(1)}" x="${(padL + step * i).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH + padB}" tabindex="0" aria-label="${esc(day.label || "")}" />`
+    ).join("");
+
+    return `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="最近 7 天与未来 5 天的发布与审批折线图">`
+      + zones + grid + lines + axis + hits + `</svg>`;
+  }
+
+  function insightChartMarkup(ins) {
+    const compact = chartCompact();
+    insightCompact = compact;
+    const note = "已发布按实际发布日期；已审批/待审批按计划排期日，已审批含已发已审与已批待发。";
+    return `<div class="chart-head">
+        <div class="chart-legend" id="review-chart-legend">${insightLegendMarkup(ins)}</div>
+        <span class="chart-note">${esc(note)}</span>
+      </div>
+      <div class="chart-frame" id="review-chart-frame">
+        ${chartSvgMarkup(ins, compact)}
+        <div class="chart-tooltip" id="review-chart-tooltip" hidden></div>
+      </div>`;
+  }
+
+  function bindChartInteractions(ins) {
+    const frame = byId("review-chart-frame");
+    const tip = byId("review-chart-tooltip");
+    if (!frame || !tip) return;
+    const days = Array.isArray(ins.days) ? ins.days : [];
+    const svg = frame.querySelector("svg");
+
+    const position = (hit) => {
+      const viewWidth = Number((svg.getAttribute("viewBox") || "").split(/\s+/)[2]) || 1;
+      const box = svg.getBoundingClientRect();
+      const scale = box.width > 0 ? box.width / viewWidth : 1;
+      const frameWidth = frame.clientWidth || box.width || 0;
+      const tipWidth = tip.getBoundingClientRect().width || 168;
+      let left = Number(hit.dataset.x || 0) * scale;
+      left = Math.min(Math.max(left, tipWidth / 2 + 6), Math.max(tipWidth / 2 + 6, frameWidth - tipWidth / 2 - 6));
+      tip.style.left = left + "px";
+      tip.style.top = "0px";
+    };
+
+    const show = (index, hit) => {
+      const day = days[index];
+      if (!day) return;
+      const names = key => {
+        const ids = day[key] || [];
+        if (!ids.length) return "";
+        const more = ids.length > 4 ? " 等 " + ids.length + " 篇" : "";
+        return `<div class="tip-ids">${esc(ids.slice(0, 4).join("、"))}${more}</div>`;
+      };
+      tip.innerHTML = `<div class="tip-date">${esc(day.label || "")}${day.is_today ? " · 今天" : ""}</div>
+        <div class="tip-line"><i class="legend-swatch is-published"></i>已发布<b>${fmtNum(day.published)}</b></div>${names("published_items")}
+        <div class="tip-line"><i class="legend-swatch is-approved"></i>已审批<b>${fmtNum(day.approved)}</b></div>${names("approved_items")}
+        <div class="tip-line"><i class="legend-swatch is-pending"></i>待审批<b>${fmtNum(day.pending)}</b></div>${names("pending_items")}`;
+      tip.hidden = false;
+      position(hit);
+    };
+    const hide = () => { tip.hidden = true; };
+
+    frame.querySelectorAll(".chart-hit").forEach(hit => {
+      const index = Number(hit.dataset.chartIndex);
+      hit.addEventListener("pointerenter", () => show(index, hit));
+      hit.addEventListener("click", () => (tip.hidden ? show(index, hit) : hide()));
+      hit.addEventListener("focus", () => show(index, hit));
+      hit.addEventListener("blur", hide);
+      hit.addEventListener("keydown", event => {
+        if (event.key === "Escape") hide();
+        if (event.key === "Enter" || event.key === " ") show(index, hit);
+      });
+    });
+    frame.addEventListener("pointerleave", hide);
+  }
+
+  function renderInsight(ins) {
+    const section = byId("review-insight");
+    if (!section) return;
+    if (!ins || !Array.isArray(ins.dates) || !ins.dates.length) {
+      section.hidden = true;
+      return;
+    }
+    insightState = ins;
+    byId("review-kpi").innerHTML = insightKpiMarkup(ins);
+    byId("review-chart").innerHTML = insightChartMarkup(ins);
+    section.hidden = false;
+    bindChartInteractions(ins);
+  }
+
+  // The bootstrap never blocks on the production DB. If it only had the
+  // snapshot (cold cache) the page is already visible, so ask the dashboard's
+  // cached endpoint to fill live numbers in the background and leave the
+  // approval/edit flow untouched on failure.
+  function refreshInsightInBackground(ins) {
+    if (embed) return;
+    const source = String((ins && ins.kpi && ins.kpi.db_source) || "");
+    if (source === "live" || source === "live_cache") return;
+    fetch("/api/dashboard", {cache: "no-store"})
+      .then(resp => (resp.ok ? resp.json() : null))
+      .then(payload => {
+        if (payload && payload.insight) renderInsight(payload.insight);
+      })
+      .catch(() => {});
   }
 
   function getItemId() {
@@ -509,6 +769,18 @@
   modal.onclick = e => { if (e.target === modal) byId("lightbox-close").click(); };
   document.addEventListener("keydown", e => { if (e.key === "Escape") byId("lightbox-close").click(); });
   const boot = window.__REVIEW_BOOTSTRAP__;
+  if (!embed && boot?.insight) renderInsight(boot.insight);
+  if (!embed) refreshInsightInBackground(boot?.insight);
+  window.addEventListener("resize", () => {
+    clearTimeout(insightResizeTimer);
+    insightResizeTimer = setTimeout(() => {
+      const section = byId("review-insight");
+      if (!insightState || !section || section.hidden) return;
+      if (chartCompact() === insightCompact) return;
+      byId("review-chart").innerHTML = insightChartMarkup(insightState);
+      bindChartInteractions(insightState);
+    }, 160);
+  });
   if (boot?.item) {
     render(boot.item);
     signal("ready");

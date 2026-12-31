@@ -128,3 +128,68 @@ textarea { resize:vertical }
 .comment-target dd { margin:0; overflow-wrap:anywhere }
 .comment-target p { margin:12px 0 0; color:#3c4a5f; line-height:1.7; max-height:14em; overflow:auto; white-space:pre-wrap }
 .comment-draft-title { font-size:var(--text-sm); color:var(--muted); margin:26px 0 12px }
+
+/* ---- 关键增长数字：KPI 条 + 12 天 SVG 折线 ---- */
+.review-insight { display:grid; gap:18px; margin-bottom:28px }
+.insight-kpis, .insight-chart { background:white; border:1px solid var(--border); border-radius:12px }
+.insight-kpis { padding:20px 24px 22px }
+.insight-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px 16px; flex-wrap:wrap; margin-bottom:16px }
+.insight-head h2 { font-size:var(--text-heading); letter-spacing:-.01em }
+.insight-sub { margin:6px 0 0; color:var(--muted); font-size:var(--text-sm); line-height:1.6 }
+.insight-source { font-size:var(--text-sm); color:var(--muted); white-space:nowrap; padding:4px 10px; border-radius:999px; background:#f4f6fa; border:1px solid var(--border) }
+.kpi-row { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px }
+.kpi-cell { padding:14px 16px; border-radius:10px; background:#f7f9fc; display:flex; flex-direction:column; gap:5px; min-width:0 }
+.kpi-label { font-size:var(--text-sm); color:var(--muted) }
+.kpi-number { font-size:clamp(26px,3vw,34px); font-weight:750; letter-spacing:-.03em; line-height:1.1; color:var(--ink); margin:0 }
+.kpi-number em { font-style:normal; font-size:var(--text-sm); font-weight:600; color:var(--muted); margin-left:6px; letter-spacing:0 }
+.kpi-note { font-size:var(--text-sm); color:var(--ink-secondary); line-height:1.6 }
+.kpi-note b { font-weight:700 }
+.kpi-note b.is-up { color:var(--ok) }
+.kpi-progress { height:6px; border-radius:999px; background:#e6ebf3; overflow:hidden; margin:4px 0 2px }
+.kpi-progress-fill { height:100%; border-radius:999px; background:linear-gradient(90deg,#2f7d6d,var(--ok)); min-width:2px }
+
+.insight-chart { padding:16px 20px 12px }
+.chart-head { display:flex; justify-content:space-between; align-items:center; gap:8px 18px; flex-wrap:wrap }
+.chart-legend { display:flex; flex-wrap:wrap; gap:8px 18px; font-size:var(--text-sm); color:var(--ink-secondary) }
+.legend-item { display:inline-flex; align-items:center; gap:7px }
+.legend-item b { font-weight:650; color:var(--ink) }
+.legend-swatch { width:16px; height:3px; border-radius:2px; background:var(--muted); display:inline-block }
+.legend-swatch.is-published { background:var(--ok) }
+.legend-swatch.is-approved { background:var(--accent) }
+.legend-swatch.is-pending { background:none; height:0; border-top:3px dashed var(--warn); border-radius:0 }
+.chart-note { font-size:var(--text-sm); color:var(--muted); line-height:1.5 }
+.chart-frame { position:relative; margin-top:4px }
+.chart-svg { width:100%; height:auto; display:block }
+.chart-grid-line { stroke:#e6ebf3; stroke-width:1 }
+.chart-axis-tick, .chart-date-label, .chart-weekday-label { font-size:11px; fill:var(--muted) }
+.chart-weekday-label { fill:#8a94a3 }
+.chart-date-label.is-today, .chart-weekday-label.is-today { fill:var(--accent); font-weight:700 }
+.chart-today-band { fill:#fff8e8 }
+.chart-today-line { stroke:var(--warn); stroke-width:1.5; stroke-dasharray:4 4 }
+.chart-zone-label { font-size:11px; fill:var(--muted); letter-spacing:.08em }
+.chart-zone-label.is-future { fill:#8a94a3 }
+.chart-today-pill { fill:#fdf1d8; stroke:#eedbb2; stroke-width:1 }
+.chart-today-badge { font-size:11px; fill:#8a5b00; font-weight:700 }
+.chart-line { fill:none; stroke-width:2; stroke-linejoin:round; stroke-linecap:round }
+.chart-line.is-published { stroke:var(--ok) }
+.chart-line.is-approved { stroke:var(--accent); stroke-width:1.8 }
+.chart-line.is-pending { stroke:var(--warn); stroke-width:1.6; stroke-dasharray:6 4 }
+.chart-dot { stroke:white; stroke-width:1.5 }
+.chart-dot.is-published { fill:var(--ok) }
+.chart-dot.is-approved { fill:var(--accent) }
+.chart-dot.is-pending { fill:var(--warn) }
+.chart-value { font-size:11px; font-weight:700; fill:var(--ok) }
+.chart-hit { fill:transparent; cursor:pointer; outline:none }
+.chart-hit:hover, .chart-hit:focus-visible { fill:rgba(20,71,184,.06) }
+.chart-tooltip { position:absolute; transform:translateX(-50%); pointer-events:none; z-index:4; min-width:150px; max-width:240px; padding:10px 12px; border-radius:9px; background:white; border:1px solid var(--border-strong); box-shadow:0 8px 24px rgba(15,23,42,.14); font-size:var(--text-sm) }
+.chart-tooltip .tip-date { font-weight:700; margin-bottom:6px; color:var(--ink) }
+.chart-tooltip .tip-line { display:flex; align-items:center; gap:6px; line-height:1.7; color:var(--ink-secondary) }
+.chart-tooltip .tip-line b { margin-left:auto; font-weight:700; color:var(--ink) }
+.chart-tooltip .tip-ids { color:var(--muted); font-size:12px; margin:-2px 0 2px 22px; overflow-wrap:anywhere }
+@media(max-width:860px) { .kpi-row { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+@media(max-width:600px) {
+  .kpi-row { grid-template-columns:minmax(0,1fr); gap:12px }
+  .insight-kpis { padding:16px }
+  .insight-chart { padding:14px 12px 8px }
+  .insight-source { white-space:normal }
+}

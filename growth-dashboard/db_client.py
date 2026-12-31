@@ -368,6 +368,28 @@ class ProdDBClient:
             except OSError:
                 pass
 
+    def peek_metrics(self) -> dict[str, Any] | None:
+        """Return the in-memory snapshot without any network I/O.
+
+        The approval page must open instantly even when the cache is cold, so
+        it renders whatever the last successful fetch produced and lets the
+        dashboard fetch refresh in the background. ``None`` means nothing has
+        been fetched yet in this process.
+        """
+        with self._lock:
+            if self._cache_data is None:
+                return None
+            age = time.monotonic() - self._cache_ts
+            fresh = age < self.cache_ttl_seconds
+            return {
+                "status": "ok",
+                "source": "live_cache" if fresh else "live_stale_cache",
+                "stale": not fresh,
+                "error": self._last_error,
+                "last_attempt_cst": self._last_attempt_cst,
+                "data": self._cache_data,
+            }
+
     def get_metrics(self, force_refresh: bool = False) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:

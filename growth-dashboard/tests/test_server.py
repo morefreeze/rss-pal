@@ -17,6 +17,12 @@ class FakeDBClient:
     def is_configured(self) -> bool:
         return True
 
+    def peek_metrics(self):
+        # /review must never block on ssh: it reads this cached snapshot only.
+        payload = self.get_metrics(force_refresh=False)
+        payload["status"] = "ok"
+        return payload
+
     def get_metrics(self, force_refresh: bool = False):
         if force_refresh:
             self.force_calls += 1
@@ -70,6 +76,29 @@ class ServerTest(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         self.tmpdir.cleanup()
+
+    def test_review_page_injects_kpi_and_twelve_day_series(self) -> None:
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/review") as resp:
+            self.assertEqual(resp.status, 200)
+            html = resp.read().decode("utf-8")
+        self.assertIn('id="review-insight"', html)
+        self.assertNotIn("审批看板", html)
+        marker = "window.__REVIEW_BOOTSTRAP__ = "
+        payload = html.split(marker, 1)[1].split(";</script>", 1)[0]
+        bootstrap = json.loads(payload)
+        insight = bootstrap["insight"]
+        self.assertEqual(len(insight["dates"]), 12)
+        self.assertEqual(insight["window"]["past_days"], 7)
+        self.assertEqual(insight["window"]["future_days"], 5)
+        self.assertEqual(insight["window"]["today_index"], 6)
+        self.assertEqual(len(insight["series"]["published"]), 12)
+        self.assertEqual(insight["kpi"]["total_users"], 14)
+        self.assertEqual(insight["kpi"]["net_new"], 2)
+        self.assertEqual(insight["kpi"]["baseline_users"], 12)
+        self.assertEqual(insight["kpi"]["target_users"], 112)
+        self.assertEqual(insight["kpi"]["progress_pct"], 2.0)
+        # cached metrics, never a live ssh call on page open
+        self.assertEqual(self.db_client.force_calls, 0)
 
     def test_health_and_dashboard_endpoints(self) -> None:
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/health") as resp:

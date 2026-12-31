@@ -45,6 +45,43 @@ class ReviewTests(unittest.TestCase):
         Notifier(self.root, self.api).tick(at(14, 8))
         self.assertEqual(self.api.card.call_count, 9)
 
+    def test_reddit_long_form_card_shows_subreddit_target(self):
+        api = Feishu()
+        api.reviewer = "ou_test"
+        state = dict(version="a" * 64, images=[])
+        item = create_queue_item(self.root, dict(
+            id="item-reddit-rss", platform="reddit", content_type="long_form",
+            title="把 RSS 阅读器搬到自建服务器", body="正文",
+            target_title="r/rss",
+            target_url="https://www.reddit.com/r/rss/submit",
+            scheduled_at="2026-12-15 10:00"), at(13, 9))
+        self.assertEqual(item["content_type"], "long_form")
+        self.assertEqual(item["target_title"], "r/rss")
+        card = api.build_card(item, state)
+        rendered = json.dumps(card["elements"], ensure_ascii=False)
+        # Reviewers must see the destination even when the item is not a comment.
+        self.assertIn("发布目标", rendered)
+        self.assertIn("r/rss", rendered)
+        self.assertIn("https://www.reddit.com/r/rss/submit", rendered)
+        self.assertNotIn("目标原帖", rendered)
+        self.assertNotIn("拟发评论草稿", rendered)
+        target = [e for e in card["elements"] if "发布目标" in json.dumps(e, ensure_ascii=False)]
+        self.assertEqual(target[0]["text"]["tag"], "lark_md")
+        self.assertIn("**发布目标** [r/rss]", target[0]["text"]["content"])
+
+    def test_comment_card_still_labels_the_target_thread(self):
+        api = Feishu()
+        api.reviewer = "ou_test"
+        state = dict(version="a" * 64, images=[])
+        item = self.add(2, platform="reddit")
+        item["content_type"] = "comment"
+        item["target_title"] = "求推荐支持全文的 RSS 阅读器"
+        item["target_url"] = "https://www.reddit.com/r/rss/comments/abc"
+        rendered = json.dumps(api.build_card(item, state)["elements"], ensure_ascii=False)
+        self.assertIn("目标原帖", rendered)
+        self.assertIn("拟发评论草稿", rendered)
+        self.assertNotIn("发布目标", rendered)
+
     def test_web_review_link_only_on_active_pending_card(self):
         api = Feishu()
         api.reviewer = "ou_test"

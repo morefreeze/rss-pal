@@ -4,11 +4,12 @@
 Vanilla HTML/JS frontend assets for the RSS Pal Growth Console. Provides the main operational dashboard (`index.html` + `app.js`) for growth KPIs, conversion funnels, SVG trend charts, channel/XHS compliance monitoring, patrol cooldowns, ops logs, and scheduled publish queue management, plus a standalone draft inspection and review page (`review.html` + `review.js`).
 
 ## Interface
+- Review page KPI band: `[review.html:review-insight]` mounts `#review-kpi` (headline numbers: total users/net-new, 24h/7d signups + landing UV, 100-user goal progress) and `#review-chart` (native SVG with three series, legend, today divider, weekday labels, and hover/focus tooltips). `[review.js:renderInsight]` paints it from `window.__REVIEW_BOOTSTRAP__.insight` and `[review.js:refreshInsightInBackground]` only re-fetches `/api/dashboard` when the bootstrap held a stale/snapshot source; `[review.js:targetBlock]` now renders a 「发布目标」 block for any item carrying `target_title`/`target_url` (Reddit/Zhihu/Juejin long-form), not just comments.
 - Static page entrypoints:
   - `[index.html:script]` loads `/styles.css` and `/app.js`; `[review.html:script]` loads `/styles.css`, `/review.css` and `/review.js`. Both scripts execute in strict IIFEs and export no globals.
 - Route and SSR bootstrap hooks:
   - `[review.js:getItemId]` resolves draft ID from `/review/:id` pathname (`decodeURIComponent`) or `?id=` query parameter.
-  - `[review.js:window.__REVIEW_BOOTSTRAP__]` consumes optional server-injected `{ item, error }` before falling back to `GET /api/queue/:id`.
+  - `[review.js:window.__REVIEW_BOOTSTRAP__]` consumes optional server-injected `{ item, error, insight }` before falling back to `GET /api/queue/:id`.
   - `[app.js:renderPublishQueue]` links queue cards to `/review/<encoded-id>` (`target="_blank" rel="noopener"`).
 - Backend HTTP API calls:
   - `GET /api/dashboard` and `POST /api/refresh` (`[app.js:loadDashboard]`).
@@ -26,6 +27,7 @@ Vanilla HTML/JS frontend assets for the RSS Pal Growth Console. Provides the mai
 - Filter and aggregation rules: default state is `windowKey="7d"`, `chartTab="traffic"`, `platformFilter="all"`, `queueFilter="upcoming"` (`[app.js:state]`); `"upcoming"` excludes `"published"` and `"awaiting_qr"`, `"approved"` matches `"approved" | "ai_approved"`, `"rejected"` matches `"rejected" | "ai_rejected"`, and `"published"` matches `"published" | "awaiting_qr"` (`[app.js:renderPublishQueue]`); XHS metric totals aggregate only `!n.deprecated` notes (`[app.js:renderChannels]`).
 - Finality and confirmation rules: statuses `"published"` and `"ai_reviewing"` suppress edit/review/delete controls (`[app.js:renderPublishQueue]`, `[review.js:render]`); dashboard reject requires `window.prompt` (aborting on `null`) and delete requires `window.confirm` (`[app.js:queue-list]`, `[review.js:bindActions]`).
 - Form normalization and error checks: create/edit forms normalize `scheduled_at` via `.replace("T", " ")`, trim text inputs, and always send `reopen: true` (`[app.js:queue-form]`, `[review.js:bindActions]`); queue API callers verify both `resp.ok` and `data.ok` (`[app.js:submitQueueReview]`, `[review.js:submit]`).
+- Insight band is read-only: it never triggers a live `psql` call on page open (server uses `[db_client.py:ProdDBClient.peek_metrics]`), stays hidden in iframe `?embed` mode, and the SVG has no third-party charting/CDN dependency (`[review.js:chartSvgMarkup]`).
 - Local-only countdown tick: a 15-second `setInterval` updates cooldown and publish-queue countdowns locally using `elapsedSinceLoadSec()` without background network polling (`[app.js:950-955]`, `[app.js:elapsedSinceLoadSec]`).
 
 ## Side Effects
