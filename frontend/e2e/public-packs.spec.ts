@@ -45,12 +45,15 @@ test('public pack index, details, copied link, and recovery fit desktop and mobi
 test('logged-out CTA keeps pack intent through registration and password login, then auto-imports once', async ({ page, app }) => {
   const feeds: { id: number; title: string; url: string; feed_type: string }[] = []
   await page.route('**/api/auth/registration-config', route => route.fulfill({ json: { available: false } }))
-  await page.route('**/api/feeds', route => {
-    if (route.request().method() === 'POST') {
-      const feed = { id: feeds.length + 1, title: '合集测试源', url: route.request().postDataJSON().url, feed_type: 'rss' }
-      feeds.push(feed); return route.fulfill({ json: feed })
-    }
-    return route.fulfill({ json: feeds })
+  await page.route('**/api/feeds', route => route.fulfill({ json: feeds }))
+  await page.route('**/api/feeds/batch', route => {
+    const { feeds: entries } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    const results = entries.map(({ url }) => {
+      const feed = { id: feeds.length + 1, title: '合集测试源', url, feed_type: 'rss' }
+      feeds.push(feed)
+      return { status: 'success', feed }
+    })
+    return route.fulfill({ json: { results } })
   })
   await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
   await page.goto('/packs/engineering')
@@ -74,13 +77,16 @@ test('logged-in import skips existing sources and leaves an actionable summary w
   await app.signIn()
   const feeds = [{ id: 1, title: 'Existing GitHub', url: 'https://github.blog/feed', feed_type: 'rss' }]
   let posts = 0
-  await page.route('**/api/feeds', route => {
-    if (route.request().method() === 'POST') {
-      posts++
-      const feed = { id: feeds.length + 1, title: 'New feed', url: route.request().postDataJSON().url, feed_type: 'rss' }
-      feeds.push(feed); return route.fulfill({ json: feed })
-    }
-    return route.fulfill({ json: feeds })
+  await page.route('**/api/feeds', route => route.fulfill({ json: feeds }))
+  await page.route('**/api/feeds/batch', route => {
+    posts++
+    const { feeds: entries } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    const results = entries.map(({ url }) => {
+      const feed = { id: feeds.length + 1, title: 'New feed', url, feed_type: 'rss' }
+      feeds.push(feed)
+      return { status: 'success', feed }
+    })
+    return route.fulfill({ json: { results } })
   })
   await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
   await page.route('**/api/articles?*', route => route.fulfill({ json: [] }))
@@ -92,19 +98,22 @@ test('logged-in import skips existing sources and leaves an actionable summary w
   await expect(page.getByRole('link', { name: '进入阅读台 →' })).toHaveAttribute('href', '/articles')
   await subscribe.click()
   await expect(page.getByText('这组来源你已全部订阅')).toBeVisible()
-  expect(posts).toBe(3)
+  expect(posts).toBe(1)
   await noOverflow(page)
 })
 
 test('post-auth feed page consumes pack once and keeps a success banner when fetching is pending', async ({ page, app }) => {
   await app.signIn()
   const feeds: { id: number; title: string; url: string; feed_type: string }[] = []
-  await page.route('**/api/feeds', route => {
-    if (route.request().method() === 'POST') {
-      const feed = { id: feeds.length + 1, title: '合集测试源', url: route.request().postDataJSON().url, feed_type: 'rss' }
-      feeds.push(feed); return route.fulfill({ json: feed })
-    }
-    return route.fulfill({ json: feeds })
+  await page.route('**/api/feeds', route => route.fulfill({ json: feeds }))
+  await page.route('**/api/feeds/batch', route => {
+    const { feeds: entries } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    const results = entries.map(({ url }) => {
+      const feed = { id: feeds.length + 1, title: '合集测试源', url, feed_type: 'rss' }
+      feeds.push(feed)
+      return { status: 'success', feed }
+    })
+    return route.fulfill({ json: { results } })
   })
   await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
   await page.route('**/api/articles?*', route => route.fulfill({ json: [] }))
@@ -124,15 +133,17 @@ test('same-route pack navigation cancels the batch and restores the subscribe bu
   let posts = 0
   let release!: () => void
   const deferred = new Promise<void>(resolve => { release = resolve })
-  await page.route('**/api/feeds', async route => {
-    if (route.request().method() === 'POST') {
-      posts++
-      if (posts === 1) await deferred
-      const feed = { id: feeds.length + 1, title: '合集测试源', url: route.request().postDataJSON().url, feed_type: 'rss' }
+  await page.route('**/api/feeds', route => route.fulfill({ json: feeds }))
+  await page.route('**/api/feeds/batch', async route => {
+    posts++
+    if (posts === 1) await deferred
+    const { feeds: entries } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    const results = entries.map(({ url }) => {
+      const feed = { id: feeds.length + 1, title: '合集测试源', url, feed_type: 'rss' }
       feeds.push(feed)
-      return route.fulfill({ json: feed })
-    }
-    return route.fulfill({ json: feeds })
+      return { status: 'success', feed }
+    })
+    return route.fulfill({ json: { results } })
   })
   await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
   await page.route('**/api/articles?*', route => route.fulfill({ json: [] }))
@@ -148,8 +159,9 @@ test('same-route pack navigation cancels the batch and restores the subscribe bu
   await expect(card.getByRole('status', { includeHidden: true })).toBeEmpty()
   expect(posts).toBe(1)
   await subscribe.click()
-  await expect(card.getByText('已订阅「AI 与工程前沿」中的 3 个来源，跳过 1 个已订阅来源')).toBeVisible()
-  expect(posts).toBe(4)
+  await expect(card.getByText('这组来源你已全部订阅')).toBeVisible()
+  expect(posts).toBe(1)
+  expect(feeds).toHaveLength(4)
   await noOverflow(page)
 })
 
@@ -157,16 +169,17 @@ test('partial post-auth import retains counts and working retry/read links despi
   await app.signIn()
   const feeds: { id: number; title: string; url: string; feed_type: string }[] = []
   let posts = 0
-  await page.route('**/api/feeds', route => {
-    if (route.request().method() === 'POST') {
-      posts++
-      const url = route.request().postDataJSON().url
-      if (url === urls[1]) return route.fulfill({ status: 503, json: { error: 'temporarily unavailable' } })
+  await page.route('**/api/feeds', route => route.fulfill({ json: feeds }))
+  await page.route('**/api/feeds/batch', route => {
+    posts++
+    const { feeds: entries } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    const results = entries.map(({ url }) => {
+      if (url === urls[1]) return { status: 'failed', reason: 'temporarily unavailable' }
       const feed = { id: feeds.length + 1, title: '合集测试源', url, feed_type: 'rss' }
       feeds.push(feed)
-      return route.fulfill({ json: feed })
-    }
-    return route.fulfill({ json: feeds })
+      return { status: 'success', feed }
+    })
+    return route.fulfill({ json: { results } })
   })
   await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
   await page.goto('/feeds?pack=engineering')
@@ -174,7 +187,7 @@ test('partial post-auth import retains counts and working retry/read links despi
   await expect(banner).toBeVisible()
   await expect(banner).toContainText('已订阅「AI 与工程前沿」中的 3 个来源，跳过 0 个已订阅来源；1 个来源暂未成功，请重试。')
   await expect(page).toHaveURL(/\/feeds$/)
-  expect(posts).toBe(4)
+  expect(posts).toBe(1)
   expect(feeds).toHaveLength(3)
   const retry = banner.getByRole('link', { name: '重试这个合集' })
   const read = banner.getByRole('link', { name: '进入阅读台 →' })
@@ -186,5 +199,5 @@ test('partial post-auth import retains counts and working retry/read links despi
   await page.goBack()
   // Revisiting the already-consumed feed URL must not start another import.
   await expect(page).toHaveURL(/\/feeds$/)
-  expect(posts).toBe(4)
+  expect(posts).toBe(1)
 })
