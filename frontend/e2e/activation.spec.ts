@@ -9,13 +9,15 @@ test('zero-feed activation previews a sample and opens the first article without
   await page.route('**/api/auth/me', route => route.fulfill({ json: { ...user, needs_password: true, needs_nickname: true } }))
   const feeds: { id: number; url: string; title: string; feed_type: string }[] = []
   let ready = false
-  await page.route('**/api/feeds', route => {
-    if (route.request().method() === 'POST') {
-      const feed = { id: feeds.length + 1, url: route.request().postDataJSON().url, title: '新订阅', feed_type: 'rss' }
+  await page.route('**/api/feeds', route => route.fulfill({ json: feeds }))
+  await page.route('**/api/feeds/batch', route => {
+    const { feeds: entries } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    const results = entries.map(({ url }) => {
+      const feed = { id: feeds.length + 1, url, title: '新订阅', feed_type: 'rss' }
       feeds.push(feed)
-      return route.fulfill({ json: feed })
-    }
-    return route.fulfill({ json: feeds })
+      return { status: 'success', feed }
+    })
+    return route.fulfill({ json: { results } })
   })
   await page.route('**/api/feeds/*/fetch', route => { ready = true; return route.fulfill({ json: { new_articles: 1 } }) })
   await page.route('**/api/articles?*', route => route.fulfill({ json: ready ? articles : [] }))
@@ -50,7 +52,11 @@ test('zero-feed activation previews a sample and opens the first article without
 test('zero-feed slow fetch retains its status and actionable links without overflow', async ({ page, app }) => {
   await app.signIn()
   let id = 0
-  await page.route('**/api/feeds', route => route.fulfill({ json: route.request().method() === 'POST' ? { id: ++id } : [] }))
+  await page.route('**/api/feeds', route => route.fulfill({ json: [] }))
+  await page.route('**/api/feeds/batch', route => {
+    const { feeds } = route.request().postDataJSON() as { feeds: { url: string }[] }
+    return route.fulfill({ json: { results: feeds.map(feed => ({ status: 'success', feed: { ...feed, id: ++id } })) } })
+  })
   await page.route('**/api/feeds/*/fetch', route => route.fulfill({ json: { new_articles: 0 } }))
   await page.route('**/api/articles?*', route => route.fulfill({ json: [] }))
   await page.route('**/api/articles', route => route.fulfill({ json: [] }))
