@@ -123,7 +123,7 @@ func TestAdminAIBudgetsHandlerContractAndAuth(t *testing.T) {
 	do("PUT", `{"revision":0,"unknown_field":1}`, 400)
 
 	// 3. Valid PUT updates both AI and system buckets and increments revision.
-	w = do("PUT", `{"revision":0,"overrides":{"ai_auto":{"global_daily":2000,"daily":100,"global_concurrent":4,"concurrent":2},"subscription_fetch":{"global_daily":9000,"daily":800,"global_concurrent":8,"concurrent":3},"ai_manual":null}}`, 200)
+	w = do("PUT", `{"revision":0,"overrides":{"ai_auto":{"global_daily":2000,"daily":1000,"global_concurrent":4,"concurrent":2},"subscription_fetch":{"global_daily":9000,"daily":800,"global_concurrent":8,"concurrent":3},"ai_manual":null}}`, 200)
 	var updated AdminAIBudgetsResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestAdminAIBudgetsHandlerContractAndAuth(t *testing.T) {
 	if updated.Revision != 1 {
 		t.Fatalf("revision=%d want 1", updated.Revision)
 	}
-	if !updated.Buckets[0].Overridden || updated.Buckets[0].Effective.GlobalDaily != 2000 || updated.Buckets[0].Default.GlobalDaily != 10000 {
+	if !updated.Buckets[0].Overridden || updated.Buckets[0].Effective.GlobalDaily != 2000 || updated.Buckets[0].Default.GlobalDaily != 10000 || updated.Buckets[0].Default.Daily != 1000 {
 		t.Fatalf("ai_auto not updated properly: %+v", updated.Buckets[0])
 	}
 	if updated.Buckets[1].Overridden {

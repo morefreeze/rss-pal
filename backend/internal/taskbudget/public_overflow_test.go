@@ -95,7 +95,7 @@ func TestLoadPoliciesAIAutoGlobalDailyDefault(t *testing.T) {
 	if got := policies["ai_manual"].GlobalDaily; got != 1000 {
 		t.Fatalf("ai_manual global daily default = %d, want 1000", got)
 	}
-	if policies["ai_auto"].Daily != 100 || policies["ai_auto"].GlobalConcurrent != 4 || policies["ai_auto"].Concurrent != 2 {
+	if policies["ai_auto"].Daily != 1000 || policies["ai_auto"].GlobalConcurrent != 4 || policies["ai_auto"].Concurrent != 2 {
 		t.Fatalf("unexpected ai_auto defaults: %+v", policies["ai_auto"])
 	}
 	// The environment override must stay authoritative over the default.

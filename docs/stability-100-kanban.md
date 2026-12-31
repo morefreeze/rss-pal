@@ -44,7 +44,7 @@
 
 ### 3. AI 生成链路（P0-4, P1-1, P2-2）
 - **现状证据**（详见 `.orca-workflow/reports/pi-2-ai-pipeline.txt`）：
-  - 已有 `ai_auto` / `ai_manual` 双桶 DB 限流（个人并发 2 / 全站 4，日额度 100 / 20），但无跨用户内容去重。
+  - 已有 `ai_auto` / `ai_manual` 双桶 DB 限流（个人并发 2 / 全站 4，日额度 1000 / 20），但无跨用户内容去重。
   - 摘要回填与分类队列按 `fetched_at` 全局排序，无 owner 公平性；失败作业无最大重试上限。
   - 无供应商级 fallback 或多 Key 轮换。
 - **验收标准**：

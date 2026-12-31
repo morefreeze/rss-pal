@@ -15,7 +15,7 @@ func TestAutomaticAndManualAIPoolsAreIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if policies["ai_auto"].Daily != 100 || policies["ai_manual"].Daily != 20 {
+	if policies["ai_auto"].Daily != 1000 || policies["ai_manual"].Daily != 20 {
 		t.Fatalf("wrong pools: auto=%+v manual=%+v", policies["ai_auto"], policies["ai_manual"])
 	}
 	db, done := testdb.New(t)
@@ -26,7 +26,7 @@ func TestAutomaticAndManualAIPoolsAreIndependent(t *testing.T) {
 	if _, err = db.Exec(`INSERT INTO task_budget_daily VALUES(1,'ai',(clock_timestamp() AT TIME ZONE 'UTC')::date,50)`); err != nil {
 		t.Fatal(err)
 	}
-	auto, e := s.Acquire(ctx, 1, "ai_auto", 100, policies["ai_auto"])
+	auto, e := s.Acquire(ctx, 1, "ai_auto", 1000, policies["ai_auto"])
 	if e != nil {
 		t.Fatal(e)
 	}
