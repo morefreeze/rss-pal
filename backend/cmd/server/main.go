@@ -347,6 +347,14 @@ func main() {
 		api.TaskBudgetMiddleware(taskBudgets, policies),
 		extensionIngestHandler.Ingest)
 
+	// E-ink desk display bitmap (416x240 1-bit monochrome, 12,480 bytes).
+	// Accepts either ?token=<bookmarklet_token>, Authorization: Bearer <token>,
+	// or a standard HS256 JWT via PublicTokenMiddleware + RLS transaction.
+	einkHandler := api.NewEinkHandler(articleRepo, cfg.JWT.Secret)
+	router.GET("/api/eink/rss.bin",
+		api.PublicTokenMiddleware(db, einkHandler.ResolveOwner),
+		einkHandler.GetRSSBitmap)
+
 	// Public-token authentication plus admin check precedes shared catalog writes.
 	redditBrowserHandler := api.NewRedditBrowserHandler(extensionIngestHandler, repository.NewRedditBrowserRepository(adminDB))
 	router.POST("/api/extension/reddit-subreddits", redditBrowserHandler.RegisterSubreddit)

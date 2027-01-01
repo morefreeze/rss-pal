@@ -21,6 +21,7 @@ func ResponseCompression() gin.HandlerFunc {
 			"/api/articles/.*/summary$",
 			"/api/articles/.*/summary/stream",
 			"/api/media/youtube/.*",
+			"^/api/eink/.*",
 		}),
 	)
 	return func(c *gin.Context) {

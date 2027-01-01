@@ -42,7 +42,8 @@ RUN sed -i -E "s@https?://(dl-cdn|cdn)\.alpinelinux\.org(/alpine)?@https://${ALP
     poppler-utils \
     tesseract-ocr \
     tesseract-ocr-data-eng \
-    tesseract-ocr-data-chi_sim
+    tesseract-ocr-data-chi_sim \
+    font-noto-cjk
 
 ARG BGUTIL_PROVIDER_VERSION=1.3.1
 ARG BGUTIL_PROVIDER_SHA256=b8ceec7f76143da172aaf5ebeec0c2d218e5680c063b931586bca48567069b38

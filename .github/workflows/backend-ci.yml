@@ -54,9 +54,10 @@ jobs:
       - name: Install PDF tooling
         # pdfextract and the bookmarklet PDF capture tests shell out to
         # poppler-utils and tesseract, which hosted runners do not preinstall.
+        # fonts-noto-cjk provides CJK glyph rendering for /api/eink/rss.bin.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr
+          sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr fonts-noto-cjk
       - name: Download modules
         run: go mod download
       - name: Vet
