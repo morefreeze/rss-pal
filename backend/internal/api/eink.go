@@ -23,6 +23,7 @@ const einkMaxArticles = 5
 type einkArticleStore interface {
 	GetUnreadCount(userID int) (int, error)
 	GetAll(limit, offset int, feedID *int, unreadOnly bool, savedOnly bool, userID int, tagID *int, untagged bool, sort repository.SortMode, dir repository.SortDir) ([]model.Article, error)
+	GetByID(id, userID int) (*model.Article, error)
 	WithCtx(c ctxkey.CtxGetter) einkArticleStore
 }
 
@@ -36,6 +37,10 @@ func (a einkArticleRepoAdapter) GetUnreadCount(userID int) (int, error) {
 
 func (a einkArticleRepoAdapter) GetAll(limit, offset int, feedID *int, unreadOnly bool, savedOnly bool, userID int, tagID *int, untagged bool, sort repository.SortMode, dir repository.SortDir) ([]model.Article, error) {
 	return a.repo.GetAll(limit, offset, feedID, unreadOnly, savedOnly, userID, tagID, untagged, sort, dir)
+}
+
+func (a einkArticleRepoAdapter) GetByID(id, userID int) (*model.Article, error) {
+	return a.repo.GetByID(id, userID)
 }
 
 func (a einkArticleRepoAdapter) WithCtx(c ctxkey.CtxGetter) einkArticleStore {
@@ -151,6 +156,11 @@ func (h *EinkHandler) resolveJWT(c *gin.Context, tokenStr string) (int, bool) {
 // Fetches up to 5 latest unread articles (falling back to the latest 5 articles
 // when the user has no unread items) and renders an exact 12,480-byte 416x240
 // 1-bit monochrome bitmap (row-major, 52 bytes/row, MSB-first, 1=white, 0=black).
+//
+// Optional query parameters:
+//   - sel: 0-indexed selected article (default 0, clamped to 0..len-1)
+//   - view: "summary" renders the AI summary detail view for the selected article;
+//     any other value renders the default article list view.
 func (h *EinkHandler) GetRSSBitmap(c *gin.Context) {
 	userID := getUserID(c)
 	repo := h.articleRepo.WithCtx(c)
@@ -177,27 +187,70 @@ func (h *EinkHandler) GetRSSBitmap(c *gin.Context) {
 		showingFallback = len(articles) > 0
 	}
 
-	items := make([]eink.ArticleItem, 0, len(articles))
-	for _, a := range articles {
-		ts := a.FetchedAt
-		if a.PublishedAt != nil && !a.PublishedAt.IsZero() {
-			ts = *a.PublishedAt
+	rawSel := 0
+	if s := strings.TrimSpace(c.Query("sel")); s != "" {
+		if parsed, err := strconv.Atoi(s); err == nil {
+			rawSel = parsed
 		}
-		items = append(items, eink.ArticleItem{
-			Title:       a.Title,
-			FeedTitle:   a.FeedTitle,
-			PublishedAt: ts,
-			IsRead:      a.IsRead,
-		})
+	}
+	sel := eink.ClampSelection(rawSel, len(articles))
+	view := "list"
+	if strings.EqualFold(strings.TrimSpace(c.Query("view")), "summary") {
+		view = "summary"
 	}
 
-	buf := h.renderer.RenderBitmap(eink.ScreenData{
-		Now:             h.now(),
-		UnreadCount:     unreadCount,
-		Articles:        items,
-		ShowingFallback: showingFallback,
-		WiFiConnected:   true,
-	})
+	var buf []byte
+	if view == "summary" {
+		summaryData := eink.SummaryScreenData{
+			Now:   h.now(),
+			Index: sel,
+			Total: len(articles),
+		}
+		if len(articles) > 0 {
+			selected := articles[sel]
+			if full, err := repo.GetByID(selected.ID, userID); err == nil && full != nil {
+				selected = *full
+			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load article summary"})
+				return
+			}
+			ts := selected.FetchedAt
+			if selected.PublishedAt != nil && !selected.PublishedAt.IsZero() {
+				ts = *selected.PublishedAt
+			}
+			summaryData.HasArticle = true
+			summaryData.Title = selected.Title
+			summaryData.FeedTitle = selected.FeedTitle
+			summaryData.PublishedAt = ts
+			summaryData.SummaryBrief = selected.SummaryBrief
+			summaryData.SummaryDetailed = selected.SummaryDetailed
+			summaryData.Content = selected.Content
+		}
+		buf = h.renderer.RenderSummaryBitmap(summaryData)
+	} else {
+		items := make([]eink.ArticleItem, 0, len(articles))
+		for _, a := range articles {
+			ts := a.FetchedAt
+			if a.PublishedAt != nil && !a.PublishedAt.IsZero() {
+				ts = *a.PublishedAt
+			}
+			items = append(items, eink.ArticleItem{
+				Title:       a.Title,
+				FeedTitle:   a.FeedTitle,
+				PublishedAt: ts,
+				IsRead:      a.IsRead,
+			})
+		}
+
+		buf = h.renderer.RenderBitmap(eink.ScreenData{
+			Now:             h.now(),
+			UnreadCount:     unreadCount,
+			Articles:        items,
+			ShowingFallback: showingFallback,
+			WiFiConnected:   true,
+			SelectedIndex:   sel,
+		})
+	}
 
 	sum := sha256.Sum256(buf)
 	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
@@ -206,6 +259,8 @@ func (h *EinkHandler) GetRSSBitmap(c *gin.Context) {
 	c.Header("ETag", etag)
 	c.Header("X-Eink-Width", strconv.Itoa(eink.Width))
 	c.Header("X-Eink-Height", strconv.Itoa(eink.Height))
+	c.Header("X-Eink-View", view)
+	c.Header("X-Eink-Selected", strconv.Itoa(sel))
 	c.Header("X-Unread-Count", strconv.Itoa(unreadCount))
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)

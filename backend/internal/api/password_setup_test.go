@@ -98,8 +98,13 @@ func TestFirstPasswordSetup(t *testing.T) {
 		}
 	})
 	t.Run("accepts verified email after password setup", func(t *testing.T) {
-		for _, email := range []string{"password-setup@example.com", " Password-Setup@Example.COM "} {
-			body, _ := json.Marshal(map[string]string{"username": email, "password": "new-password"})
+		for _, payload := range []map[string]string{
+			{"username": "password-setup@example.com", "password": "new-password"},
+			{"username": " Password-Setup@Example.COM ", "password": "new-password"},
+			{"email": "password-setup@example.com", "password": "new-password"},
+			{"email": "PASSWORD-SETUP@EXAMPLE.COM", "password": "new-password"},
+		} {
+			body, _ := json.Marshal(payload)
 			w := request("POST", "/login", string(body), "")
 			var result struct {
 				User struct {
@@ -110,7 +115,7 @@ func TestFirstPasswordSetup(t *testing.T) {
 				t.Fatal(err)
 			}
 			if w.Code != http.StatusOK || result.User.ID != uid {
-				t.Fatalf("email login did not return the same account: %d %s", w.Code, w.Body.String())
+				t.Fatalf("email login (%v) did not return the same account: %d %s", payload, w.Code, w.Body.String())
 			}
 		}
 	})

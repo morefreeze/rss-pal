@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/bytedance/rss-pal/internal/model"
@@ -92,9 +93,13 @@ func (r *UserRepository) FindByUsername(username string) (*model.User, error) {
 
 // FindByVerifiedEmail resolves only email identities created by code verification.
 func (r *UserRepository) FindByVerifiedEmail(email string) (*model.User, error) {
+	normalized := strings.ToLower(strings.TrimSpace(email))
+	if normalized == "" {
+		return nil, nil
+	}
 	var id int
 	err := r.db.QueryRow(
-		`SELECT user_id FROM account_identities WHERE provider = 'email' AND subject = $1`, email,
+		`SELECT user_id FROM account_identities WHERE provider = 'email' AND LOWER(subject) = $1 LIMIT 1`, normalized,
 	).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil, nil

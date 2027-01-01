@@ -110,14 +110,20 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	identifier := loginIdentifier(req.Username, req.Email)
+	if strings.TrimSpace(identifier) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写用户名或邮箱"})
+		return
+	}
+
 	userRepo := h.userRepo.WithCtx(c)
-	user, err := userRepo.FindByUsername(req.Username)
+	user, err := userRepo.FindByUsername(identifier)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	validPassword := user != nil && userRepo.VerifyPassword(user, req.Password)
-	email := normalizeLoginIdentifier(req.Username)
+	email := normalizeLoginIdentifier(identifier)
 	if !validPassword && strings.Contains(email, "@") {
 		emailUser, err := userRepo.FindByVerifiedEmail(email)
 		if err != nil {

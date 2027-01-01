@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -31,12 +32,26 @@ func (s *stubEinkArticleStore) GetAll(limit, offset int, feedID *int, unreadOnly
 		if unreadOnly && a.IsRead {
 			continue
 		}
-		out = append(out, a)
+		// Mirror ArticleRepository.GetAll which omits TOASTed Content and SummaryDetailed.
+		projected := a
+		projected.Content = ""
+		projected.SummaryDetailed = ""
+		out = append(out, projected)
 		if len(out) >= limit {
 			break
 		}
 	}
 	return out, nil
+}
+
+func (s *stubEinkArticleStore) GetByID(id, userID int) (*model.Article, error) {
+	for _, a := range s.articlesByUser[userID] {
+		if a.ID == id {
+			copyA := a
+			return &copyA, nil
+		}
+	}
+	return nil, sql.ErrNoRows
 }
 
 func (s *stubEinkArticleStore) WithCtx(c ctxkey.CtxGetter) einkArticleStore {
@@ -209,5 +224,141 @@ func TestEinkHandlerUnit_AuthBitmapETagAndFallback(t *testing.T) {
 				t.Fatalf("status=%d want 401", w.Code)
 			}
 		})
+	}
+}
+
+func TestEinkHandlerUnit_SelectionAndSummaryView(t *testing.T) {
+	now := time.Date(2027, 1, 1, 9, 15, 0, 0, time.UTC)
+	t1 := now.Add(-15 * time.Minute)
+	t2 := now.Add(-2 * time.Hour)
+	t3 := now.Add(-5 * time.Hour)
+	store := &stubEinkArticleStore{
+		unreadByUser: map[int]int{1: 3, 2: 0},
+		articlesByUser: map[int][]model.Article{
+			1: {
+				{
+					ID:           101,
+					Title:        "Go 1.25 性能实测",
+					FeedTitle:    "Go 博客",
+					PublishedAt:  &t1,
+					SummaryBrief: "• Go 1.25 显著降低 GC 停顿时间。\n• 容器场景下默认 GOMAXPROCS 自动感知 cgroup 配额。",
+				},
+				{
+					ID:              102,
+					Title:           "ESP32-C3 E-Ink Desk Calendar",
+					FeedTitle:       "Hackaday",
+					PublishedAt:     &t2,
+					SummaryDetailed: "Detailed summary explaining how ESP32-C3 fetches 1-bit monochrome bitmaps over Wi-Fi.",
+				},
+				{
+					ID:          103,
+					Title:       "无摘要文章正文节选回退",
+					FeedTitle:   "技术周刊",
+					PublishedAt: &t3,
+					Content:     "<p>这篇文章还没有生成 AI 摘要，应当回退展示清洗后的正文节选内容。</p>",
+				},
+			},
+		},
+	}
+	const secret = "unit-test-eink-summary-secret"
+	tokens := map[string]int{"tok_user": 1, "tok_empty": 2}
+	r := newUnitEinkRouter(t, store, tokens, secret, now)
+
+	get := func(path string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// Default omitted sel equals ?sel=0 (backward compatible).
+	wDefault := get("/api/eink/rss.bin?token=tok_user", nil)
+	wSel0 := get("/api/eink/rss.bin?token=tok_user&sel=0", nil)
+	wSelNeg := get("/api/eink/rss.bin?token=tok_user&sel=-4", nil)
+	wSelBad := get("/api/eink/rss.bin?token=tok_user&sel=abc", nil)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"default": wDefault, "sel=0": wSel0, "sel=-4": wSelNeg, "sel=abc": wSelBad,
+	} {
+		if w.Code != http.StatusOK || w.Body.Len() != eink.BufferSize || w.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("%s: status=%d len=%d enc=%q", name, w.Code, w.Body.Len(), w.Header().Get("Content-Encoding"))
+		}
+		if w.Header().Get("X-Eink-View") != "list" || w.Header().Get("X-Eink-Selected") != "0" {
+			t.Fatalf("%s: view=%q sel=%q", name, w.Header().Get("X-Eink-View"), w.Header().Get("X-Eink-Selected"))
+		}
+		if !bytes.Equal(w.Body.Bytes(), wDefault.Body.Bytes()) {
+			t.Fatalf("%s body differed from default sel=0", name)
+		}
+	}
+
+	// ?sel=1 highlights second article and changes bitmap + ETag.
+	wSel1 := get("/api/eink/rss.bin?token=tok_user&sel=1", nil)
+	if wSel1.Code != http.StatusOK || wSel1.Body.Len() != eink.BufferSize {
+		t.Fatalf("sel=1 status=%d len=%d", wSel1.Code, wSel1.Body.Len())
+	}
+	if wSel1.Header().Get("X-Eink-Selected") != "1" {
+		t.Fatalf("sel=1 X-Eink-Selected=%q want 1", wSel1.Header().Get("X-Eink-Selected"))
+	}
+	if bytes.Equal(wSel1.Body.Bytes(), wDefault.Body.Bytes()) || wSel1.Header().Get("ETag") == wDefault.Header().Get("ETag") {
+		t.Fatalf("expected sel=1 bitmap and ETag to differ from sel=0")
+	}
+
+	// ?sel=99 clamps to len-1 (index 2).
+	wSel2 := get("/api/eink/rss.bin?token=tok_user&sel=2", nil)
+	wSel99 := get("/api/eink/rss.bin?token=tok_user&sel=99", nil)
+	if wSel99.Header().Get("X-Eink-Selected") != "2" || !bytes.Equal(wSel99.Body.Bytes(), wSel2.Body.Bytes()) {
+		t.Fatalf("sel=99 did not clamp to sel=2: header=%q", wSel99.Header().Get("X-Eink-Selected"))
+	}
+
+	// ?view=summary&sel=0 renders AI summary detail bitmap (12,480 bytes, uncompressed).
+	wSum0 := get("/api/eink/rss.bin?token=tok_user&view=summary&sel=0", nil)
+	if wSum0.Code != http.StatusOK || wSum0.Body.Len() != eink.BufferSize || wSum0.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("summary sel=0: status=%d len=%d enc=%q", wSum0.Code, wSum0.Body.Len(), wSum0.Header().Get("Content-Encoding"))
+	}
+	if wSum0.Header().Get("X-Eink-View") != "summary" || wSum0.Header().Get("X-Eink-Selected") != "0" {
+		t.Fatalf("summary sel=0 headers: view=%q sel=%q", wSum0.Header().Get("X-Eink-View"), wSum0.Header().Get("X-Eink-Selected"))
+	}
+	if bytes.Equal(wSum0.Body.Bytes(), wDefault.Body.Bytes()) {
+		t.Fatalf("summary view bitmap must differ from list view")
+	}
+
+	// Conditional GET on summary view ETag returns 304 Not Modified.
+	wSum0NotMod := get("/api/eink/rss.bin?token=tok_user&view=summary&sel=0", map[string]string{
+		"If-None-Match": wSum0.Header().Get("ETag"),
+	})
+	if wSum0NotMod.Code != http.StatusNotModified || wSum0NotMod.Body.Len() != 0 {
+		t.Fatalf("summary If-None-Match status=%d len=%d want 304/0", wSum0NotMod.Code, wSum0NotMod.Body.Len())
+	}
+
+	// ?view=summary&sel=1 (detailed summary via GetByID) and ?view=summary&sel=2 (content excerpt via GetByID)
+	// must all render distinct 12,480-byte bitmaps, and ?sel=50 clamps to sel=2.
+	wSum1 := get("/api/eink/rss.bin?token=tok_user&view=summary&sel=1", nil)
+	wSum2 := get("/api/eink/rss.bin?token=tok_user&view=summary&sel=2", nil)
+	wSumClamped := get("/api/eink/rss.bin?token=tok_user&view=summary&sel=50", nil)
+	for name, w := range map[string]*httptest.ResponseRecorder{"sum1": wSum1, "sum2": wSum2, "sum50": wSumClamped} {
+		if w.Code != http.StatusOK || w.Body.Len() != eink.BufferSize {
+			t.Fatalf("%s status=%d len=%d", name, w.Code, w.Body.Len())
+		}
+	}
+	if bytes.Equal(wSum0.Body.Bytes(), wSum1.Body.Bytes()) || bytes.Equal(wSum1.Body.Bytes(), wSum2.Body.Bytes()) {
+		t.Fatalf("expected distinct summary bitmaps for sel=0, sel=1, sel=2")
+	}
+	if wSumClamped.Header().Get("X-Eink-Selected") != "2" || !bytes.Equal(wSumClamped.Body.Bytes(), wSum2.Body.Bytes()) {
+		t.Fatalf("summary sel=50 did not clamp to sel=2")
+	}
+
+	// Empty user in summary view still returns valid 12,480-byte bitmap.
+	wEmptySum := get("/api/eink/rss.bin?token=tok_empty&view=summary&sel=2", nil)
+	if wEmptySum.Code != http.StatusOK || wEmptySum.Body.Len() != eink.BufferSize || wEmptySum.Header().Get("X-Eink-Selected") != "0" {
+		t.Fatalf("empty summary: status=%d len=%d sel=%q", wEmptySum.Code, wEmptySum.Body.Len(), wEmptySum.Header().Get("X-Eink-Selected"))
+	}
+
+	// Unauthenticated summary request still returns 401.
+	wUnauth := get("/api/eink/rss.bin?view=summary&sel=0", nil)
+	if wUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth summary status=%d want 401", wUnauth.Code)
 	}
 }

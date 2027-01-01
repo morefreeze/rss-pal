@@ -29,6 +29,11 @@ const (
 	bodyTop      = 27
 	rowHeight    = 39
 	maxArticles  = 5
+
+	// ListFooterHint is the right-aligned gesture hint on the article list view.
+	ListFooterHint = "1x:Mode 2x:Next Hold:AI"
+	// SummaryFooterHint is the right-aligned gesture hint on the AI summary detail view.
+	SummaryFooterHint = "1x:Mode  Hold:Back"
 )
 
 var shanghaiTZ = time.FixedZone("Asia/Shanghai", 8*3600)
@@ -61,6 +66,7 @@ type ScreenData struct {
 	Articles        []ArticleItem
 	ShowingFallback bool
 	WiFiConnected   bool
+	SelectedIndex   int
 }
 
 // Renderer paints RSS Pal digest screens into 416x240 1-bit bitmaps.
@@ -228,6 +234,18 @@ func (c *Canvas) DrawHLine(x0, x1, y int, black bool) {
 	}
 }
 
+func (c *Canvas) DrawRect(x, y, w, h int, black bool) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	c.DrawHLine(x, x+w-1, y, black)
+	c.DrawHLine(x, x+w-1, y+h-1, black)
+	for yy := y; yy < y+h; yy++ {
+		c.SetPixel(x, yy, black)
+		c.SetPixel(x+w-1, yy, black)
+	}
+}
+
 func (c *Canvas) DrawDottedHLine(x0, x1, y int, step int, black bool) {
 	if step < 2 {
 		step = 2
@@ -315,6 +333,39 @@ func (c *Canvas) drawArticleDot(x, y int, unread bool) {
 	c.FillRect(x+1, y+1, 2, 2, false)
 }
 
+// drawSelectionArrow draws a crisp 5x9 right-pointing triangle at (x, y).
+func (c *Canvas) drawSelectionArrow(x, y int, black bool) {
+	pattern := []string{
+		"#....",
+		"##...",
+		"###..",
+		"####.",
+		"#####",
+		"####.",
+		"###..",
+		"##...",
+		"#....",
+	}
+	for dy, row := range pattern {
+		for dx, ch := range row {
+			if ch == '#' {
+				c.SetPixel(x+dx, y+dy, black)
+			}
+		}
+	}
+}
+
+// ClampSelection clamps sel to [0, count-1], returning 0 when count <= 0.
+func ClampSelection(sel, count int) int {
+	if count <= 0 || sel < 0 {
+		return 0
+	}
+	if sel >= count {
+		return count - 1
+	}
+	return sel
+}
+
 // RenderBitmap paints data into a 416x240 1-bit monochrome bitmap (12,480 bytes).
 func (r *Renderer) RenderBitmap(data ScreenData) []byte {
 	canvas := NewCanvas()
@@ -376,32 +427,44 @@ func (r *Renderer) RenderBitmap(data ScreenData) []byte {
 		msgW := font.MeasureString(titleFace, msg).Ceil()
 		canvas.DrawText(titleFace, (Width-msgW)/2, 126, msg, true, 90)
 	} else {
+		selectedIndex := ClampSelection(data.SelectedIndex, len(articles))
 		for i, a := range articles {
 			rowY := bodyTop + i*rowHeight
-			canvas.drawArticleDot(8, rowY+10, !a.IsRead)
+			selected := i == selectedIndex
+
+			rightEdge := Width - 8
+			if selected {
+				// Solid black left selection tab with white ▶ marker + crisp 1px outer box.
+				canvas.DrawRect(2, rowY+1, Width-4, rowHeight-3, true)
+				canvas.FillRect(2, rowY+1, 11, rowHeight-3, true)
+				canvas.drawSelectionArrow(5, rowY+15, false)
+				rightEdge = Width - 10
+			} else {
+				canvas.drawArticleDot(8, rowY+10, !a.IsRead)
+			}
 
 			title := cleanSingleLine(a.Title)
 			if title == "" {
 				title = "(无标题)"
 			}
-			title = TruncateToWidth(titleFace, title, Width-17-8)
+			title = TruncateToWidth(titleFace, title, rightEdge-17)
 			canvas.DrawText(titleFace, 17, rowY+16, title, true, 92)
 
 			relTime := FormatRelativeTime(a.PublishedAt, nowLocal)
 			relW := font.MeasureString(metaFace, relTime).Ceil()
-			canvas.DrawText(metaFace, Width-8-relW, rowY+32, relTime, true, 88)
+			canvas.DrawText(metaFace, rightEdge-relW, rowY+32, relTime, true, 88)
 
 			feedName := cleanSingleLine(a.FeedTitle)
 			if feedName == "" {
 				feedName = "RSS"
 			}
-			maxFeedW := (Width - 8 - relW - 12) - 17
+			maxFeedW := (rightEdge - relW - 12) - 17
 			if maxFeedW > 20 {
 				feedName = TruncateToWidth(metaFace, feedName, maxFeedW)
 				canvas.DrawText(metaFace, 17, rowY+32, feedName, true, 88)
 			}
 
-			if i < len(articles)-1 {
+			if i < len(articles)-1 && !selected && i+1 != selectedIndex {
 				canvas.DrawDottedHLine(8, Width-9, rowY+rowHeight-1, 3, true)
 			}
 		}
@@ -414,7 +477,7 @@ func (r *Renderer) RenderBitmap(data ScreenData) []byte {
 		leftFooter = "暂无未读 · 显示最新文章"
 	}
 	canvas.DrawText(footerFace, 8, footerTop+13, leftFooter, true, 88)
-	canvas.DrawTextRight(footerFace, Width-8, footerTop+13, "短按刷新 · 长按切换", true, 88)
+	canvas.DrawTextRight(footerFace, Width-8, footerTop+13, ListFooterHint, true, 88)
 
 	return canvas.Bytes()
 }

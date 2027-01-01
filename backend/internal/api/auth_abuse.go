@@ -77,6 +77,13 @@ func normalizeLoginIdentifier(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+func loginIdentifier(username, email string) string {
+	if strings.TrimSpace(username) != "" {
+		return username
+	}
+	return email
+}
+
 func (g *AuthAbuseGuard) takeLoginAccount(c *gin.Context, identifier string) bool {
 	return g.take(c, "login-account", normalizeLoginIdentifier(identifier), 10, 15*time.Minute)
 }
@@ -117,6 +124,7 @@ func (g *AuthAbuseGuard) Middleware(action string) gin.HandlerFunc {
 		}
 		var identity struct {
 			Username     string `json:"username"`
+			Email        string `json:"email"`
 			RefreshToken string `json:"refresh_token"`
 		}
 		if len(body) > 0 {
@@ -136,7 +144,7 @@ func (g *AuthAbuseGuard) Middleware(action string) gin.HandlerFunc {
 			if !g.take(c, "login-ip", ip, 30, 15*time.Minute) {
 				return
 			}
-			if !g.takeLoginAccount(c, identity.Username) {
+			if !g.takeLoginAccount(c, loginIdentifier(identity.Username, identity.Email)) {
 				return
 			}
 		case "verified":
