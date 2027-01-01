@@ -8,22 +8,36 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	namepolicy "github.com/bytedance/rss-pal/internal/nickname"
+	"github.com/lib/pq"
 )
 
-var ErrAccountAuth = errors.New("authentication request invalid or expired")
-var ErrAccountRateLimit = errors.New("please wait before requesting another code")
+var (
+	ErrAccountAuth              = errors.New("authentication request invalid or expired")
+	ErrAccountRateLimit         = errors.New("please wait before requesting another code")
+	ErrEmailAlreadyBound        = errors.New("email belongs to another account")
+	ErrEmailAlreadyBoundSelf    = errors.New("email belongs to this account")
+	ErrEmailAccountAlreadyBound = errors.New("account already has another email identity")
+	ErrEmailCodeExpired         = errors.New("email challenge expired or unavailable")
+	ErrEmailCodeIncorrect       = errors.New("incorrect email code")
+)
 
 type AccountAuthRepository struct{ db *sql.DB }
 
 func NewAccountAuthRepository(db *sql.DB) *AccountAuthRepository {
 	return &AccountAuthRepository{db: db}
 }
+func lockIdentitySubject(ctx context.Context, tx *sql.Tx, provider, subject string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, provider+":"+subject)
+	return err
+}
+
 func resolveIdentity(ctx context.Context, tx *sql.Tx, provider, subject, email string, bind int, signup bool) (int, bool, error) {
 	// Serialize a provider subject (and each target user's provider slot) before resolving.
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, provider+":"+subject); err != nil {
+	if err := lockIdentitySubject(ctx, tx, provider, subject); err != nil {
 		return 0, false, err
 	}
 	var uid int
@@ -96,6 +110,47 @@ func (r *AccountAuthRepository) ResolveQQIdentity(ctx context.Context, subject s
 	return id, created, nil
 }
 
+// CheckEmailBinding is a preflight for authenticated binding only. Public
+// email login must never use it to disclose whether an identity exists.
+func (r *AccountAuthRepository) CheckEmailBinding(ctx context.Context, email string, bind int) error {
+	return checkEmailBinding(ctx, r.db, email, bind)
+}
+
+func checkEmailBinding(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, email string, bind int) error {
+	var same, other, occupied bool
+	err := q.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM account_identities WHERE provider='email' AND subject=$1 AND user_id=$2),
+		EXISTS(SELECT 1 FROM account_identities WHERE provider='email' AND subject=$1 AND user_id<>$2),
+		EXISTS(SELECT 1 FROM account_identities WHERE provider='email' AND user_id=$2)`, email, bind).Scan(&same, &other, &occupied)
+	switch {
+	case err != nil:
+		return err
+	case same:
+		return ErrEmailAlreadyBoundSelf
+	case other:
+		return ErrEmailAlreadyBound
+	case occupied:
+		return ErrEmailAccountAlreadyBound
+	default:
+		return nil
+	}
+}
+
+func emailBindingInsertError(err error) error {
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.Constraint {
+		case "account_identities_pkey":
+			return ErrEmailAlreadyBound
+		case "account_identities_user_id_provider_key":
+			return ErrEmailAccountAlreadyBound
+		}
+	}
+	return err
+}
+
 func (r *AccountAuthRepository) CreateEmailChallenge(ctx context.Context, id, email, hash, ip string, bind int) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -138,8 +193,30 @@ func (r *AccountAuthRepository) VerifyEmailChallenge(ctx context.Context, id, ha
 	var expires time.Time
 	var consumed bool
 	err = tx.QueryRowContext(ctx, `SELECT email,code_hash,bind_user_id,attempts,expires_at,consumed FROM account_email_challenges WHERE id=$1 FOR UPDATE`, id).Scan(&email, &want, &owner, &attempts, &expires, &consumed)
-	if err != nil || owner != bind || consumed || attempts >= 5 || !time.Now().Before(expires) {
-		return 0, false, ErrAccountAuth
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, err
+	}
+	if errors.Is(err, sql.ErrNoRows) || owner != bind || consumed || attempts >= 5 || !time.Now().Before(expires) {
+		return 0, false, ErrEmailCodeExpired
+	}
+	if bind > 0 {
+		// The email comes only from the owned challenge, never from the verify request.
+		// Lock in the same order as resolveIdentity, so public signup and competing
+		// binds cannot change either unique key between preflight and insert.
+		email = strings.ToLower(strings.TrimSpace(email))
+		if err := lockIdentitySubject(ctx, tx, "email", email); err != nil {
+			return 0, false, err
+		}
+		var uid int
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, bind).Scan(&uid); err != nil {
+			return 0, false, err
+		}
+		if err := checkEmailBinding(ctx, tx, email, bind); err != nil {
+			return 0, false, err
+		}
+		if !time.Now().Before(expires) {
+			return 0, false, ErrEmailCodeExpired
+		}
 	}
 	if subtle.ConstantTimeCompare([]byte(hash), []byte(want)) != 1 {
 		if _, err = tx.ExecContext(ctx, `UPDATE account_email_challenges SET attempts=attempts+1 WHERE id=$1`, id); err != nil {
@@ -148,11 +225,19 @@ func (r *AccountAuthRepository) VerifyEmailChallenge(ctx context.Context, id, ha
 		if err = tx.Commit(); err != nil {
 			return 0, false, err
 		}
-		return 0, false, ErrAccountAuth
+		return 0, false, ErrEmailCodeIncorrect
 	}
-	uid, created, err := resolveIdentity(ctx, tx, "email", email, email, bind, signup)
-	if err != nil {
-		return 0, false, err
+	uid, created := bind, false
+	if bind > 0 {
+		_, err = tx.ExecContext(ctx, `INSERT INTO account_identities(provider,subject,user_id,email) VALUES('email',$1,$2,$1)`, email, bind)
+		if err != nil {
+			return 0, false, emailBindingInsertError(err)
+		}
+	} else {
+		uid, created, err = resolveIdentity(ctx, tx, "email", email, email, bind, signup)
+		if err != nil {
+			return 0, false, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE account_email_challenges SET consumed=true WHERE id=$1`, id); err != nil {
 		return 0, false, err

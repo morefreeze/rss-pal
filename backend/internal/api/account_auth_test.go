@@ -3,14 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"github.com/bytedance/rss-pal/internal/config"
-	"github.com/bytedance/rss-pal/internal/repository"
-	"github.com/bytedance/rss-pal/internal/repository/testdb"
-	"github.com/gin-gonic/gin"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bytedance/rss-pal/internal/config"
+	"github.com/bytedance/rss-pal/internal/model"
+	"github.com/bytedance/rss-pal/internal/repository"
+	"github.com/bytedance/rss-pal/internal/repository/testdb"
+	"github.com/gin-gonic/gin"
 )
 
 func TestPublicAccountMethodsFailClosed(t *testing.T) {
@@ -188,6 +191,158 @@ func TestEmailReadinessRequiresConfiguredHumanVerification(t *testing.T) {
 	h := NewAccountAuthHandler(NewAuthHandler(cfg, nil, nil), nil)
 	if h.emailReady() {
 		t.Fatal("email advertised with unconfigured human verification")
+	}
+}
+
+func TestEmailBindingPreciseErrors(t *testing.T) {
+	db, cleanup := testdb.New(t)
+	defer cleanup()
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: "test"}}
+	cfg.Auth.PublicOrigin = "https://example.com"
+	cfg.Auth.OTPSecret = strings.Repeat("s", 32)
+	cfg.Auth.SMTPHost = "smtp.example.com"
+	cfg.Auth.SMTPFrom = "sender@example.com"
+	cfg.Auth.TurnstileSiteKey = "site"
+	cfg.Auth.TurnstileSecret = "secret"
+	cfg.Auth.TurnstileHostnames = []string{"example.com"}
+	users := repository.NewUserRepository(db)
+	newOwner := func(name string) *model.User {
+		t.Helper()
+		u, err := users.CreateAdmin(name, "password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	owner, other, fresh := newOwner("binding-owner"), newOwner("binding-other"), newOwner("binding-fresh")
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO account_identities(provider,subject,user_id,email) VALUES('email','bound@example.com',$1,'bound@example.com'),('email','owned@example.com',$2,'owned@example.com')`, other.ID, owner.ID)
+	auth := NewAuthHandler(cfg, users, nil)
+	auth.registrationVerifier = &proofVerifier{}
+	repo := repository.NewAccountAuthRepository(db)
+	h := NewAccountAuthHandler(auth, repo)
+	var delivered []string
+	var sentCode string
+	h.sendEmail = func(_ context.Context, email, code string) error {
+		delivered = append(delivered, email)
+		sentCode = code
+		return nil
+	}
+	r := gin.New()
+	r.POST("/bind/send", auth.AuthMiddleware(), h.BindEmailCode)
+	r.POST("/bind/verify", auth.AuthMiddleware(), h.BindEmailVerify)
+	r.POST("/public/send", h.EmailCode)
+	r.POST("/public/verify", h.EmailVerify)
+	post := func(path string, user *model.User, body string, status int, code string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if user != nil {
+			token, err := auth.generateToken(user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var resp map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != status || (code != "" && (resp["code"] != code || resp["error"] == "")) {
+			t.Fatalf("%s: got %d %s, want %d %s", path, w.Code, w.Body, status, code)
+		}
+		return resp
+	}
+	post("/bind/send", fresh, `{"email":" Bound@Example.COM "}`, 409, "email_already_bound")
+	post("/bind/send", owner, `{"email":" Owned@Example.COM "}`, 409, "email_already_bound_self")
+	post("/bind/send", owner, `{"email":"unused@example.com"}`, 409, "email_account_already_bound")
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM account_email_challenges`).Scan(&count); err != nil || count != 0 || len(delivered) != 0 {
+		t.Fatalf("conflicting send created challenges=%d deliveries=%v err=%v", count, delivered, err)
+	}
+	// Public login can still send to and resolve this already bound address.
+	public := post("/public/send", nil, `{"email":"Bound@Example.COM","captcha_response":"fresh-proof"}`, 200, "")
+	post("/public/verify", nil, fmt.Sprintf(`{"challenge_id":%q,"code":%q}`, public["challenge_id"], sentCode), 200, "")
+	newChallenge := func(email string, ownerID int) string {
+		t.Helper()
+		id := randomAuthToken()
+		exec(`INSERT INTO account_email_challenges(id,email,code_hash,ip_hash,bind_user_id) VALUES($1,$2,$3,'fixture',$4)`, id, email, h.keyedHash(id+":123456"), ownerID)
+		return id
+	}
+	verify := func(user *model.User, id, otp string, status int, code string) {
+		t.Helper()
+		post("/bind/verify", user, fmt.Sprintf(`{"challenge_id":%q,"code":%q}`, id, otp), status, code)
+	}
+	checkState := func(id string, wantAttempts int, wantConsumed bool) {
+		t.Helper()
+		var attempts int
+		var consumed bool
+		if err := db.QueryRow(`SELECT attempts, consumed FROM account_email_challenges WHERE id=$1`, id).Scan(&attempts, &consumed); err != nil || attempts != wantAttempts || consumed != wantConsumed {
+			t.Fatalf("attempts=%d consumed=%v err=%v", attempts, consumed, err)
+		}
+	}
+	conflict := newChallenge(" Bound@Example.COM ", fresh.ID)
+	verify(owner, conflict, "123456", 400, "email_code_expired")
+	verify(fresh, conflict, "000000", 409, "email_already_bound")
+	checkState(conflict, 0, false)
+	self := newChallenge("owned@example.com", owner.ID)
+	verify(owner, self, "123456", 409, "email_already_bound_self")
+	checkState(self, 0, false)
+	slot := newChallenge("another@example.com", owner.ID)
+	verify(owner, slot, "123456", 409, "email_account_already_bound")
+	checkState(slot, 0, false)
+	verify(fresh, "missing", "123456", 400, "email_code_expired")
+	expired := newChallenge("expired@example.com", fresh.ID)
+	exec(`UPDATE account_email_challenges SET expires_at=now()-interval '1 second' WHERE id=$1`, expired)
+	verify(fresh, expired, "123456", 400, "email_code_expired")
+	checkState(expired, 0, false)
+
+	// Force a competing insert after the preflight reads. The real unique
+	// constraint rejects the second insert and both writes must roll back.
+	exec(fmt.Sprintf(`CREATE FUNCTION email_binding_test_race() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF pg_trigger_depth() = 1 AND NEW.subject = 'race@example.com' THEN
+			INSERT INTO account_identities(provider,subject,user_id,email) VALUES(NEW.provider,NEW.subject,%d,NEW.email);
+		ELSIF pg_trigger_depth() = 1 AND NEW.subject = 'slot-race@example.com' THEN
+			INSERT INTO account_identities(provider,subject,user_id,email) VALUES(NEW.provider,'competing@example.com',NEW.user_id,'competing@example.com');
+		END IF; RETURN NEW; END; $$;
+		CREATE TRIGGER email_binding_test_race BEFORE INSERT ON account_identities FOR EACH ROW EXECUTE FUNCTION email_binding_test_race()`, newOwner("binding-race").ID))
+	race := newChallenge("race@example.com", fresh.ID)
+	verify(fresh, race, "123456", 409, "email_already_bound")
+	checkState(race, 0, false)
+	if err := db.QueryRow(`SELECT count(*) FROM account_identities WHERE subject='race@example.com'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("race should roll back, count=%d err=%v", count, err)
+	}
+
+	slotRace := newChallenge("slot-race@example.com", fresh.ID)
+	verify(fresh, slotRace, "123456", 409, "email_account_already_bound")
+	checkState(slotRace, 0, false)
+
+	free := post("/bind/send", fresh, `{"email":" Unused@Example.COM "}`, 200, "")["challenge_id"].(string)
+	if len(delivered) != 2 || delivered[1] != "unused@example.com" {
+		t.Fatalf("wrong deliveries: %v", delivered)
+	}
+	post("/bind/send", fresh, `{"email":"unused@example.com"}`, 429, "email_code_rate_limited")
+	verify(fresh, free, "abcdef", 400, "email_code_incorrect")
+	checkState(free, 0, false)
+	wrong := "000000"
+	if wrong == sentCode {
+		wrong = "000001"
+	}
+	verify(fresh, free, wrong, 400, "email_code_incorrect")
+	checkState(free, 1, false)
+	verify(fresh, free, sentCode, 200, "")
+	checkState(free, 1, true)
+	verify(fresh, free, sentCode, 400, "email_code_expired")
+	var normalized string
+	if err := db.QueryRow(`SELECT subject FROM account_identities WHERE provider='email' AND user_id=$1`, fresh.ID).Scan(&normalized); err != nil || normalized != "unused@example.com" {
+		t.Fatalf("binding=%q err=%v", normalized, err)
 	}
 }
 

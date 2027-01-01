@@ -192,6 +192,38 @@ it('binds the existing owner without replacing their session and allows retry af
   await waitFor(() => expect(bound).toHaveBeenCalledTimes(1))
   expect(mocks.persist).not.toHaveBeenCalled()
 })
+it('shows the server conflict when requesting a binding code', async () => {
+  mocks.owner.mockReturnValue(7)
+  mocks.send.mockRejectedValueOnce({
+    response: { status: 409, data: { code: 'email_already_bound', error: '该邮箱已被其他账号绑定' } },
+  })
+  render(<VerifiedAccountAccess methods={methods} mode="bind" returnTo="/settings" />)
+  fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'owner@example.com' } })
+  fireEvent.click(screen.getByRole('button', { name: '发送验证码' }))
+  expect((await screen.findByRole('alert')).textContent).toBe('该邮箱已被其他账号绑定')
+})
+
+it.each([
+  [409, 'email_already_bound_self', '当前账号已绑定该邮箱'],
+  [409, 'email_account_already_bound', '当前账号已绑定其他邮箱'],
+  [400, 'email_code_incorrect', '验证码错误'],
+  [400, 'email_code_expired', '验证码已过期或失效'],
+  [429, 'email_code_rate_limited', '操作过于频繁，请在 60 秒后重试'],
+  [500, undefined, '暂时无法绑定邮箱，请稍后重试'],
+])('shows the binding verification failure for %s (%s)', async (status, code, message) => {
+  mocks.owner.mockReturnValue(7)
+  mocks.verify.mockRejectedValueOnce({
+    response: { status, headers: { 'retry-after': '60' }, data: code && { code, error: message } },
+  })
+  render(<VerifiedAccountAccess methods={methods} mode="bind" returnTo="/settings" />)
+  fireEvent.change(screen.getByLabelText('邮箱'), { target: { value: 'owner@example.com' } })
+  fireEvent.click(screen.getByRole('button', { name: '发送验证码' }))
+  await screen.findByRole('button', { name: /秒后重发/ })
+  fireEvent.change(screen.getByLabelText('邮箱验证码'), { target: { value: '123456' } })
+  fireEvent.click(screen.getByRole('button', { name: '验证并绑定' }))
+  expect((await screen.findByRole('alert')).textContent).toBe(message)
+})
+
 it('rejects email binding after switching accounts between send and verify', async () => {
   mocks.owner.mockReturnValue(7)
   render(

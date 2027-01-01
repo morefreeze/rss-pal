@@ -10,8 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/bytedance/rss-pal/internal/repository"
-	"github.com/gin-gonic/gin"
 	"math/big"
 	"net"
 	"net/http"
@@ -21,6 +19,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bytedance/rss-pal/internal/repository"
+	"github.com/gin-gonic/gin"
 )
 
 type AccountAuthHandler struct {
@@ -140,6 +141,12 @@ func (h *AccountAuthHandler) emailCode(c *gin.Context, bind int) {
 			c.JSON(401, gin.H{"error": "请重新登录"})
 			return
 		}
+		if err := h.repo.CheckEmailBinding(c.Request.Context(), email, bind); err != nil {
+			if !writeEmailBindingError(c, err) {
+				c.JSON(503, gin.H{"code": "email_binding_unavailable", "error": "暂时无法发送验证码，请稍后重试"})
+			}
+			return
+		}
 	}
 	id := randomAuthToken()
 	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
@@ -151,7 +158,11 @@ func (h *AccountAuthHandler) emailCode(c *gin.Context, bind int) {
 	err = h.repo.CreateEmailChallenge(c.Request.Context(), id, email, h.keyedHash(id+":"+code), h.keyedHash("ip:"+c.ClientIP()), bind)
 	if errors.Is(err, repository.ErrAccountRateLimit) {
 		c.Header("Retry-After", "60")
-		c.JSON(429, gin.H{"error": "发送过于频繁，请稍后重试", "retry_after": 60})
+		resp := gin.H{"error": "发送过于频繁，请稍后重试", "retry_after": 60}
+		if bind > 0 {
+			resp["code"] = "email_code_rate_limited"
+		}
+		c.JSON(429, resp)
 		return
 	}
 	if err != nil {
@@ -185,13 +196,34 @@ func (h *AccountAuthHandler) emailVerify(c *gin.Context, bind int) {
 		Code     string `json:"code"`
 		Remember bool   `json:"remember"`
 	}
-	if c.ShouldBindJSON(&req) != nil || len(req.ID) > 128 || len(req.Code) != 6 {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		if bind > 0 {
+			c.JSON(400, gin.H{"code": "invalid_request", "error": "请求格式无效"})
+		} else {
+			c.JSON(400, gin.H{"error": "验证码无效"})
+		}
+		return
+	}
+	if bind > 0 {
+		if req.ID == "" || len(req.ID) > 128 {
+			writeEmailBindingError(c, repository.ErrEmailCodeExpired)
+			return
+		}
+		if len(req.Code) != 6 || strings.Trim(req.Code, "0123456789") != "" {
+			writeEmailBindingError(c, repository.ErrEmailCodeIncorrect)
+			return
+		}
+	} else if len(req.ID) > 128 || len(req.Code) != 6 {
 		c.JSON(400, gin.H{"error": "验证码无效"})
 		return
 	}
 	uid, created, e := h.repo.VerifyEmailChallenge(c.Request.Context(), req.ID, h.keyedHash(req.ID+":"+req.Code), bind, h.auth.cfg.Auth.PublicRegistration)
 	if e != nil {
-		c.JSON(400, gin.H{"error": "验证码无效或已过期"})
+		if bind == 0 {
+			c.JSON(400, gin.H{"error": "验证码无效或已过期"})
+		} else if !writeEmailBindingError(c, e) {
+			c.JSON(503, gin.H{"code": "email_binding_unavailable", "error": "暂时无法绑定邮箱，请稍后重试"})
+		}
 		return
 	}
 	if bind != 0 {
@@ -200,6 +232,27 @@ func (h *AccountAuthHandler) emailVerify(c *gin.Context, bind int) {
 	}
 	h.respondSession(c, uid, req.Remember, "", created)
 }
+func writeEmailBindingError(c *gin.Context, err error) bool {
+	var status int
+	var code, message string
+	switch {
+	case errors.Is(err, repository.ErrEmailAlreadyBound):
+		status, code, message = 409, "email_already_bound", "该邮箱已被其他账号绑定"
+	case errors.Is(err, repository.ErrEmailAlreadyBoundSelf):
+		status, code, message = 409, "email_already_bound_self", "当前账号已绑定该邮箱"
+	case errors.Is(err, repository.ErrEmailAccountAlreadyBound):
+		status, code, message = 409, "email_account_already_bound", "当前账号已绑定其他邮箱"
+	case errors.Is(err, repository.ErrEmailCodeIncorrect):
+		status, code, message = 400, "email_code_incorrect", "验证码错误"
+	case errors.Is(err, repository.ErrEmailCodeExpired):
+		status, code, message = 400, "email_code_expired", "验证码已过期或失效"
+	default:
+		return false
+	}
+	c.JSON(status, gin.H{"code": code, "error": message})
+	return true
+}
+
 func (h *AccountAuthHandler) respondSession(c *gin.Context, uid int, remember bool, ret string, created bool) {
 	user, e := h.auth.userRepo.FindByID(uid)
 	if e != nil || user == nil {

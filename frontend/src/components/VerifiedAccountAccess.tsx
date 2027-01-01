@@ -162,7 +162,7 @@ export default function VerifiedAccountAccess({
       }
     } catch (e) {
       if (generation.current === run && currentAccountID() === owner)
-        setError(authErrorMessage(e, '验证码无效或已过期，请重试'))
+        setError(authErrorMessage(e, binding ? '暂时无法绑定邮箱，请稍后重试' : '验证码无效或已过期，请重试'))
     } finally {
       if (generation.current === run) {
         inflight.current = false

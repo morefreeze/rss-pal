@@ -67,7 +67,7 @@ func (g *AuthAbuseGuard) take(c *gin.Context, scope, value string, limit int, wi
 		at := time.Now().Add(retry)
 		g.monitor.Record(opsmonitor.Event{Kind: "limit", Reason: reason, TaskType: c.GetString("monitor_action"), RetryAt: &at})
 		c.Header("Retry-After", strconv.Itoa(max(1, int(retry.Seconds()))))
-		c.AbortWithStatusJSON(429, gin.H{"error": "操作过于频繁，请稍后重试"})
+		c.AbortWithStatusJSON(429, gin.H{"code": "auth_rate_limited", "error": "操作过于频繁，请稍后重试"})
 		return false
 	}
 	return true
@@ -102,7 +102,7 @@ func (g *AuthAbuseGuard) Middleware(action string) gin.HandlerFunc {
 		default:
 			g.monitor.Record(opsmonitor.Event{Kind: "limit", Reason: "global_concurrency", TaskType: action})
 			c.Header("Retry-After", "5")
-			c.AbortWithStatusJSON(429, gin.H{"error": "认证请求较多，请稍后重试"})
+			c.AbortWithStatusJSON(429, gin.H{"code": "auth_rate_limited", "error": "认证请求较多，请稍后重试"})
 			return
 		}
 		ip := authClientNetwork(c.ClientIP())
