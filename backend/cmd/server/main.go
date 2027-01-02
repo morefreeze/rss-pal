@@ -133,6 +133,12 @@ func main() {
 	if err := summarizer.ConfigureFailover(cfg.AI.Failover); err != nil {
 		log.Fatal(err)
 	}
+	if err := summarizer.ConfigureAdaption(cfg.AI.Adaption); err != nil {
+		log.Fatal(err)
+	}
+	if cfg.AI.Adaption.Enabled() {
+		log.Printf("Adaption AI priority channel enabled (model=%s)", cfg.AI.Adaption.Model)
+	}
 	summarizer.SetVisionModel(cfg.AI.Vision.Model)
 	summarizer.SetArticleResolver(articleAI.Resolve)
 	summarizerService := service.NewSummarizerService(summarizer)

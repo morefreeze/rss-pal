@@ -61,3 +61,50 @@ func TestValidateFailoverRejectsPartialOrUnsafeConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAdaptionDefaultsAndOverrides(t *testing.T) {
+	for _, k := range []string{"ADAPTION_API_KEY", "ADAPTION_BASE_URL", "ADAPTION_MODEL"} {
+		t.Setenv(k, "")
+	}
+	c := Load().AI.Adaption
+	if c.Enabled() || c.Validate() != nil || c.BaseURL != DefaultAdaptionBaseURL || c.Model != DefaultAdaptionModel {
+		t.Fatalf("unexpected adaption defaults: %+v", c)
+	}
+
+	t.Setenv("ADAPTION_API_KEY", " key-one , key-two ")
+	t.Setenv("ADAPTION_BASE_URL", " https://custom.adaption.test/api/v1/ ")
+	t.Setenv("ADAPTION_MODEL", " qwen4-35b-a3b ")
+	c = Load().AI.Adaption
+	if !c.Enabled() || c.Validate() != nil || c.BaseURL != "https://custom.adaption.test/api/v1" || c.Model != "qwen4-35b-a3b" {
+		t.Fatalf("unexpected adaption override: %+v", c)
+	}
+
+	// Whitespace-only overrides fall back to defaults.
+	t.Setenv("ADAPTION_BASE_URL", "   ")
+	t.Setenv("ADAPTION_MODEL", "   ")
+	c = Load().AI.Adaption
+	if !c.Enabled() || c.Validate() != nil || c.BaseURL != DefaultAdaptionBaseURL || c.Model != DefaultAdaptionModel {
+		t.Fatalf("whitespace overrides did not fall back to defaults: %+v", c)
+	}
+}
+
+func TestValidateAdaptionRejectsUnsafeConfigOnlyWhenEnabled(t *testing.T) {
+	// Disabled config ignores bad URL/model.
+	disabled := AdaptionConfig{APIKey: " , ", BaseURL: "file:///bad", Model: "bad model"}
+	if disabled.Enabled() || disabled.Validate() != nil {
+		t.Fatalf("disabled config should be valid: %v", disabled.Validate())
+	}
+
+	for _, c := range []AdaptionConfig{
+		{APIKey: "k", BaseURL: "https://user:pass@adaption.test/v1"},
+		{APIKey: "k", BaseURL: "https://adaption.test/v1?token=secret"},
+		{APIKey: "k", BaseURL: "https://adaption.test/v1#frag"},
+		{APIKey: "k", BaseURL: "file:///etc/passwd"},
+		{APIKey: "k", BaseURL: "not-a-url"},
+		{APIKey: "k", BaseURL: DefaultAdaptionBaseURL, Model: "bad model"},
+	} {
+		if c.Validate() == nil {
+			t.Fatalf("invalid adaption config accepted: %+v", c)
+		}
+	}
+}

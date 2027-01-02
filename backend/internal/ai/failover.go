@@ -204,6 +204,46 @@ func safeRequestError(err error) error {
 
 func (s *Summarizer) doAdmitted(req *http.Request) (*http.Response, error) {
 	r := s.resilience
+	if s.adaption != nil {
+		var adaptionErr error
+		if s.adaptionActive() {
+			resp, err, fallback := s.tryAdaption(req, r)
+			if !fallback {
+				if req.Body != nil {
+					req.Body.Close()
+				}
+				return resp, err
+			}
+			adaptionErr = err
+		}
+		if req.Context().Err() != nil {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, req.Context().Err()
+		}
+		if !s.hasPrimaryChannel() {
+			if s.hasFallbackChannel() {
+				if req.Body != nil {
+					defer req.Body.Close()
+				}
+				return s.tryFallback(req, r)
+			}
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			if s.adaption.isDisabled() {
+				return nil, &availabilityError{cause: ErrAdaptionExhausted}
+			}
+			if adaptionErr != nil {
+				return nil, adaptionErr
+			}
+			if s.routingErr != nil {
+				return nil, s.routingErr
+			}
+			return nil, &availabilityError{cause: ErrAdaptionExhausted}
+		}
+	}
 	if r == nil || len(config.SplitAPIKeys(s.apiKey)) <= 1 && !r.config.Enabled() {
 		resp, err := s.doAdmittedOnce(req)
 		if err != nil {
@@ -222,10 +262,15 @@ func (s *Summarizer) doAdmitted(req *http.Request) (*http.Response, error) {
 	if !eligible || !r.config.Enabled() || req.Context().Err() != nil {
 		return resp, err
 	}
+	return s.tryFallback(req, r)
+}
+
+func (s *Summarizer) tryFallback(req *http.Request, r *resilience) (*http.Response, error) {
 	fallback := *s
 	fallback.baseURL, fallback.apiKey, fallback.model = r.config.BaseURL, r.config.APIKey, r.config.Model
 	fallback.providerProtocol = r.config.Provider
 	fallback.articleRouted = true // disallow redirecting credentials
+	fallback.adaption = nil
 	if req.GetBody == nil {
 		return nil, errors.New("AI fallback request cannot be replayed")
 	}
@@ -251,7 +296,7 @@ func (s *Summarizer) doAdmitted(req *http.Request) (*http.Response, error) {
 	}
 	next.Header = req.Header.Clone()
 	defer next.Body.Close()
-	resp, err, _ = fallback.tryProvider(next, r)
+	resp, err, _ := fallback.tryProvider(next, r)
 	if s.generation != nil {
 		s.lastSummaryRequest = fallback.lastSummaryRequest
 	}

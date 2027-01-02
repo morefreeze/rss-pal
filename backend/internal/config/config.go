@@ -111,6 +111,7 @@ type ClaudeConfig struct {
 type AIConfig struct {
 	Vision   VisionConfig
 	Failover FailoverConfig
+	Adaption AdaptionConfig
 	Reader   ReaderConfig
 }
 
@@ -237,6 +238,7 @@ func Load() *Config {
 		},
 		AI: AIConfig{
 			Failover: loadFailover(),
+			Adaption: loadAdaption(),
 			Reader: ReaderConfig{
 				APIKey: getEnv("ZAI_READER_API_KEY", ""),
 				MCPURL: getEnv("ZAI_READER_MCP_URL", ""),

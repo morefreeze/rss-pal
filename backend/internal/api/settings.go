@@ -22,8 +22,10 @@ type SettingsHandler struct {
 
 func NewSettingsHandler(cfg *config.Config, templateRepo *repository.TemplateRepository, userRepo *repository.UserRepository) *SettingsHandler {
 	var summarizer *ai.Summarizer
-	if cfg.Claude.APIKey != "" {
+	if cfg.Claude.APIKey != "" || cfg.AI.Adaption.Enabled() {
 		summarizer = ai.NewSummarizerWithModel(cfg.Claude.APIKey, cfg.Claude.BaseURL, cfg.Claude.Model)
+		_ = summarizer.ConfigureFailover(cfg.AI.Failover)
+		_ = summarizer.ConfigureAdaption(cfg.AI.Adaption)
 	}
 	return &SettingsHandler{cfg: cfg, templateRepo: templateRepo, userRepo: userRepo, summarizer: summarizer}
 }

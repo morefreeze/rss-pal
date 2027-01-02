@@ -37,6 +37,11 @@ func (s *Summarizer) redactStreamError(err error) error {
 		secrets = append(secrets, c.BaseURL, c.APIKey)
 		secrets = append(secrets, config.SplitAPIKeys(c.APIKey)...)
 	}
+	if s.adaption != nil {
+		c := s.adaption.cfg
+		secrets = append(secrets, c.BaseURL, c.APIKey)
+		secrets = append(secrets, config.SplitAPIKeys(c.APIKey)...)
+	}
 	for _, secret := range secrets {
 		if secret != "" {
 			message = strings.ReplaceAll(message, secret, "[redacted]")

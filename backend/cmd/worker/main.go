@@ -195,11 +195,17 @@ func main() {
 	if err := summarizer.ConfigureFailover(cfg.AI.Failover); err != nil {
 		log.Fatal(err)
 	}
+	if err := summarizer.ConfigureAdaption(cfg.AI.Adaption); err != nil {
+		log.Fatal(err)
+	}
+	if cfg.AI.Adaption.Enabled() {
+		log.Printf("Adaption AI priority channel enabled (model=%s)", cfg.AI.Adaption.Model)
+	}
 	summarizer.SetVisionModel(cfg.AI.Vision.Model)
 	summarizer.SetArticleResolver(articleAI.Resolve)
 	log.Println("Article AI uses admin provider configuration")
 
-	if cfg.Claude.APIKey != "" {
+	if cfg.Claude.APIKey != "" || cfg.AI.Adaption.Enabled() {
 		stopCron := scheduleDailyInterestCron(interestCronDeps{
 			userRepo:          userRepo,
 			prefRepo:          prefRepo,
@@ -212,7 +218,7 @@ func main() {
 		defer stopCron()
 	}
 
-	if cfg.Claude.APIKey != "" {
+	if cfg.Claude.APIKey != "" || cfg.AI.Adaption.Enabled() {
 		stopBriefing := scheduleBriefingCron(briefingDeps{
 			articleRepo: articleRepo,
 			dailyRepo:   dailyDigestRepo,

@@ -95,6 +95,9 @@ x-monitoring-environment: &monitoring-environment
   AI_CIRCUIT_FAILURE_THRESHOLD: ${AI_CIRCUIT_FAILURE_THRESHOLD:-}
   AI_CIRCUIT_COOLDOWN: ${AI_CIRCUIT_COOLDOWN:-}
   AI_KEY_COOLDOWN: ${AI_KEY_COOLDOWN:-}
+  ADAPTION_API_KEY: ${ADAPTION_API_KEY:-}
+  ADAPTION_BASE_URL: ${ADAPTION_BASE_URL:-https://api.prod.adaptionlabs.ai/api/v1}
+  ADAPTION_MODEL: ${ADAPTION_MODEL:-glm-5.3-flash}
 
 x-service-logging: &service-logging
   driver: json-file

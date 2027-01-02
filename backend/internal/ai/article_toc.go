@@ -113,10 +113,10 @@ func (s *Summarizer) GenerateArticleTOC(ctx context.Context, title, content, med
 	}
 
 	s = s.forClassification(ctx).forDefaultSummary()
-	if s.routingErr != nil {
-		return generation, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return generation, err
 	}
-	generation.Model = s.model
+	generation.Model = s.effectiveModel()
 
 	prompt := buildTOCPrompt(title, compressTOCContent(splitTOCInputBlocks(annotated), maxTOCContentRunes))
 	// Charge the interactive request once, only if a model is needed. The

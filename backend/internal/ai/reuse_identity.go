@@ -9,10 +9,11 @@ import (
 // silently reuse a different generator's output. No credentials enter the key.
 func (s *Summarizer) ForDefaultReuse(ctx context.Context, content string) (*Summarizer, string, error) {
 	s = s.forArticle(ctx, content)
-	if s.routingErr != nil {
-		return nil, "", s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, "", err
 	}
-	b, _ := json.Marshal([]any{SummaryPolicyVersion, SummaryPromptVersion, systemGuardrail, s.baseURL, s.model, s.providerProtocol, s.defaultSummaryReasoning})
+	baseURL, modelName, protocol := s.effectiveIdentity()
+	b, _ := json.Marshal([]any{SummaryPolicyVersion, SummaryPromptVersion, systemGuardrail, baseURL, modelName, protocol, s.defaultSummaryReasoning})
 	return s, summaryHash(string(b)), nil
 }
 
@@ -21,9 +22,10 @@ func (s *Summarizer) ForDefaultReuse(ctx context.Context, content string) (*Summ
 // invalidate reuse. No credentials enter the key.
 func (s *Summarizer) ForDefaultClassificationReuse(ctx context.Context) (*Summarizer, string, error) {
 	s = s.forClassification(ctx)
-	if s.routingErr != nil {
-		return nil, "", s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, "", err
 	}
-	b, _ := json.Marshal([]any{classificationSystemGuardrail, maxClassificationContentRunes, s.baseURL, s.model, s.providerProtocol, s.defaultSummaryReasoning})
+	baseURL, modelName, protocol := s.effectiveIdentity()
+	b, _ := json.Marshal([]any{classificationSystemGuardrail, maxClassificationContentRunes, baseURL, modelName, protocol, s.defaultSummaryReasoning})
 	return s, summaryHash(string(b)), nil
 }

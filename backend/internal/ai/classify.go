@@ -109,8 +109,8 @@ func sanitizeClassificationLogSnippet(raw string) string {
 func (s *Summarizer) ClassifyArticle(ctx context.Context, title, content string,
 	recommendedTopics []string) (*model.Classification, error) {
 	s = s.forClassification(ctx).forDefaultSummary()
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	content = prepareClassificationContent(content)
 	prompt := buildClassificationPrompt(title, content, recommendedTopics)

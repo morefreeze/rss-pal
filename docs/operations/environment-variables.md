@@ -14,6 +14,9 @@ when wrong. Code defaults come from `backend/internal/config/config.go`.
 | `CLAUDE_BASE_URL` | `https://api.anthropic.com` | OpenAI-compatible API base URL; `.env.example` ships `https://api.openai.com/v1` |
 | `CLAUDE_MODEL` | `glm-5.3` | Chat model for summaries/classification/digests |
 | `AI_FALLBACK_PROVIDER/BASE_URL/API_KEY/MODEL` | (empty) | Optional platform fallback provider; enable only together |
+| `ADAPTION_API_KEY` | (empty) | Optional Adaption Labs priority channel; auto-disables on credit/quota exhaustion and falls back to default provider |
+| `ADAPTION_BASE_URL` | `https://api.prod.adaptionlabs.ai/api/v1` | Optional override for Adaption Labs OpenAI-compatible base URL |
+| `ADAPTION_MODEL` | `glm-5.3-flash` | Optional override for Adaption Labs model ID |
 | `JWT_SECRET` | `rss-pal-default-secret-change-me` | JWT signing key (change in production; Compose requires it) |
 | `SHARE_SECRET` | (empty; required by Compose) | Separate share-token signing key; minimum 32 bytes and never reuse `JWT_SECRET` |
 | `SHORT_SHARE_ORIGIN` | (empty; required) | Must be exactly `https://r.morefreeze.top` |

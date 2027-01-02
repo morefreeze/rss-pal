@@ -23,6 +23,7 @@ const DefaultModel = "glm-5.3"
 
 type Summarizer struct {
 	resilience              *resilience
+	adaption                *adaptionChannel
 	lastSummaryRequest      *model.SummaryGenerationStage
 	generation              *model.SummaryGeneration
 	defaultSummaryReasoning bool
@@ -253,8 +254,8 @@ type SummaryResult struct {
 func (s *Summarizer) Summarize(ctx context.Context, title, content string) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, "", "")
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	brief, err := s.generateBrief(ctx, title, content)
 	if err != nil {
@@ -275,8 +276,8 @@ func (s *Summarizer) SummarizeStream(ctx context.Context, title, content string,
 	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, "", "")
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	content = s.truncateArticle(content)
 
@@ -322,8 +323,8 @@ func (s *Summarizer) SummarizeWithTemplateStream(ctx context.Context, title, con
 	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, briefPromptTpl, detailedPromptTpl)
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	content = s.truncateArticle(content)
 	briefReplacer := strings.NewReplacer("{title}", title, "{content}", content)
@@ -347,8 +348,8 @@ func (s *Summarizer) SummarizeWithTemplateStream(ctx context.Context, title, con
 
 func (s *Summarizer) generateBrief(ctx context.Context, title, content string) (string, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
-	if s.routingErr != nil {
-		return "", s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return "", err
 	}
 	content = s.truncateArticle(content)
 	prompt := fmt.Sprintf(`请为以下文章提炼核心要点，每个要点用一行表示，以"• "开头：
@@ -365,8 +366,8 @@ func (s *Summarizer) generateBrief(ctx context.Context, title, content string) (
 
 func (s *Summarizer) generateDetailed(ctx context.Context, title, content, brief string) (string, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
-	if s.routingErr != nil {
-		return "", s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return "", err
 	}
 	content = s.truncateArticle(content)
 	content, anchorInstruction := buildDetailedArticlePromptInput(content)
@@ -395,8 +396,8 @@ func buildDetailedTemplatePrompt(title, content, detailedPromptTpl string) strin
 
 func (s *Summarizer) ExtractTopics(ctx context.Context, title, content string) ([]string, error) {
 	s = s.forArticle(ctx, content)
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	content = s.truncateArticle(content)
 	prompt := fmt.Sprintf(`请从以下文章中提取3-5个主题关键词，每个关键词一行：
@@ -428,8 +429,8 @@ func (s *Summarizer) ExtractTopics(ctx context.Context, title, content string) (
 func (s *Summarizer) SummarizeWithTemplate(ctx context.Context, title, content, briefPromptTpl, detailedPromptTpl string) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, briefPromptTpl, detailedPromptTpl)
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	content = s.truncateArticle(content)
 	briefReplacer := strings.NewReplacer("{title}", title, "{content}", content)
@@ -593,8 +594,8 @@ const imageEmbedInstruction = `如果某张附图能直观说明总结中的某�
 func (s *Summarizer) SummarizeWithImages(ctx context.Context, title, content string, imagePaths, imageURLs []string) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, "", "")
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	if len(imagePaths) == 0 {
 		return s.Summarize(ctx, title, content)
@@ -715,8 +716,8 @@ func (s *Summarizer) SummarizeWithImagesStream(ctx context.Context, title, conte
 	onBriefDelta, onDetailedDelta func(string), onBriefReady ...func()) (*SummaryResult, error) {
 	s = s.forArticle(ctx, content).forDefaultSummary()
 	s = s.beginSummary(title, content, "", "")
-	if s.routingErr != nil {
-		return nil, s.routingErr
+	if err := s.effectiveRoutingErr(); err != nil {
+		return nil, err
 	}
 	if len(imagePaths) == 0 {
 		return s.SummarizeStream(ctx, title, content, onBriefDelta, onDetailedDelta, onBriefReady...)
@@ -861,5 +862,5 @@ func (s *Summarizer) GenerateInterests(ctx context.Context, topics []string, rec
 }
 
 func terminalSummaryError(err error) bool {
-	return taskbudget.IsDenied(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isCompletionError(err)
+	return taskbudget.IsDenied(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrAdaptionExhausted) || isCompletionError(err)
 }

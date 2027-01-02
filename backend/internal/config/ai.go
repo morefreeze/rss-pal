@@ -7,6 +7,62 @@ import (
 	"time"
 )
 
+const (
+	DefaultAdaptionBaseURL = "https://api.prod.adaptionlabs.ai/api/v1"
+	DefaultAdaptionModel   = "glm-5.3-flash"
+)
+
+// AdaptionConfig controls the optional zero-UI-config Adaption Labs priority
+// channel. Enabled solely when ADAPTION_API_KEY is non-empty; when unset,
+// existing platform AI routing and fallback behavior remain unchanged.
+type AdaptionConfig struct {
+	APIKey  string
+	BaseURL string
+	Model   string
+}
+
+func loadAdaption() AdaptionConfig {
+	baseURL := strings.TrimRight(strings.TrimSpace(getEnv("ADAPTION_BASE_URL", "")), "/")
+	if baseURL == "" {
+		baseURL = DefaultAdaptionBaseURL
+	}
+	model := strings.TrimSpace(getEnv("ADAPTION_MODEL", ""))
+	if model == "" {
+		model = DefaultAdaptionModel
+	}
+	return AdaptionConfig{
+		APIKey:  getEnv("ADAPTION_API_KEY", ""),
+		BaseURL: baseURL,
+		Model:   model,
+	}
+}
+
+func (c AdaptionConfig) Enabled() bool { return len(SplitAPIKeys(c.APIKey)) > 0 }
+
+// Validate checks AdaptionConfig without echoing any supplied values.
+// When ADAPTION_API_KEY is unset, Adaption is disabled and always valid.
+func (c AdaptionConfig) Validate() error {
+	if !c.Enabled() {
+		return nil
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = DefaultAdaptionBaseURL
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("ADAPTION_BASE_URL must be an HTTP(S) endpoint without credentials, query or fragment")
+	}
+	model := strings.TrimSpace(c.Model)
+	if model == "" {
+		model = DefaultAdaptionModel
+	}
+	if strings.ContainsAny(model, "\r\n\t ") {
+		return errors.New("ADAPTION_MODEL must not contain whitespace")
+	}
+	return nil
+}
+
 // FailoverConfig applies only to platform clients. Personal clients must never
 // inherit the platform's fallback credentials.
 type FailoverConfig struct {
